@@ -23,6 +23,7 @@ import {
   BIOME_SAND,
   BIOME_SOIL,
   BIOME_UNKNOWN,
+  BIOME_WATER,
   COLOR_TEMPLATE_SIZE,
   type BiomeCode,
 } from './mapTypes';
@@ -31,8 +32,14 @@ export interface BiomeTemplateResult {
   biomeMask: Uint8Array;      // gridSize x gridSize
   colorTintSize: number;      // COLOR_TEMPLATE_SIZE (256)
   colorTintRgb: Uint8Array;   // 256 x 256 x 3 smoothed natural palette tint
-  /** Water detection mask strictly for measuring real river width (NEVER displayed). */
+  /** Water detection mask (ocean + coherent inland water) for river-width & water analysis. */
   waterDetectMask: Uint8Array; // 256 x 256 (1 = open water)
+  /** Confirmed edge-connected open sea / ocean mask (256 x 256, 1 = ocean/sea). */
+  oceanMask: Uint8Array;
+  /** Coastal shallow water mask (256 x 256, 1 = ocean pixels near land or turquoise shallows). */
+  coastalShallowMask: Uint8Array;
+  /** Coherent inland water bodies (lakes/wide rivers) not touching map boundary (256 x 256). */
+  inlandWaterMask: Uint8Array;
 }
 
 interface AreaImageStats {
@@ -72,6 +79,7 @@ interface PixelFeatures {
   minElev: number;
   maxElev: number;
   treeLineM: number;
+  nearOcean?: boolean;
   stats: AreaImageStats;
 }
 
@@ -330,6 +338,10 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
   if (isNeutralGrey && slopeDeg > 28 && (rawLum > 82 || relLum > 0.32)) {
     return { code: BIOME_ROCK, rule: 'steep_scree_rock' };
   }
+  // Coastal cliffs meeting open sea directly remain rock (never forest or artificial beach)
+  if (p.nearOcean && slopeDeg >= 14 && nExg < 0.045 && sat < 0.28) {
+    return { code: BIOME_ROCK, rule: 'coastal_cliff_rock' };
+  }
 
   // 3. Clouds on lower / moderate terrain (filled later from nearby vegetation favoring forest)
   const cloudLumCut = Math.max(195, stats.pLum95 - 8);
@@ -560,12 +572,14 @@ function fillUnknownBiomeAndTint(
         if (nx < 0 || nx >= size) continue;
         const ni = nRow + nx;
         const c = biome[ni];
-        if (c !== BIOME_UNKNOWN) {
+        if (c !== BIOME_UNKNOWN && c !== BIOME_WATER) {
           counts[c]++;
           sr += tintRgb[ni * 3];
           sg += tintRgb[ni * 3 + 1];
           sb += tintRgb[ni * 3 + 2];
           found++;
+        } else if (c === BIOME_WATER) {
+          counts[BIOME_WATER]++;
         }
       }
     }
@@ -614,10 +628,17 @@ function fillUnknownBiomeAndTint(
       if (x + 1 < size && biome[idx + 1] === BIOME_UNKNOWN && !queued[idx + 1]) { queued[idx + 1] = 1; queue[tail++] = idx + 1; }
       if (z > 0 && biome[idx - size] === BIOME_UNKNOWN && !queued[idx - size]) { queued[idx - size] = 1; queue[tail++] = idx - size; }
       if (z + 1 < size && biome[idx + size] === BIOME_UNKNOWN && !queued[idx + size]) { queued[idx + size] = 1; queue[tail++] = idx + size; }
+    } else if (counts[BIOME_WATER] >= 4) {
+      // Interior glint/boat speckle completely surrounded by confirmed ocean stays water
+      biome[idx] = BIOME_WATER;
+      if (x > 0 && biome[idx - 1] === BIOME_UNKNOWN && !queued[idx - 1]) { queued[idx - 1] = 1; queue[tail++] = idx - 1; }
+      if (x + 1 < size && biome[idx + 1] === BIOME_UNKNOWN && !queued[idx + 1]) { queued[idx + 1] = 1; queue[tail++] = idx + 1; }
+      if (z > 0 && biome[idx - size] === BIOME_UNKNOWN && !queued[idx - size]) { queued[idx - size] = 1; queue[tail++] = idx - size; }
+      if (z + 1 < size && biome[idx + size] === BIOME_UNKNOWN && !queued[idx + size]) { queued[idx + size] = 1; queue[tail++] = idx + size; }
     }
   }
 
-  // Fallback for any huge cloud-covered/missing area using elevation & slope (never sand)
+  // Fallback for any huge cloud-covered/missing area using elevation & slope (never sand or overwriting water)
   for (let z = 0; z < size; z++) {
     const row = z * size;
     const zn = Math.max(0, z - 1);
@@ -859,12 +880,403 @@ export function buildBiomeAndColorTemplate(
     }
   }
 
+  // 4b. Compute raw luminance 3x3 std-dev (un-amplified texture for separating smooth deep sea vs grainy forest shadows)
+  const tplRawStd = new Float32Array(tplTotal);
+  for (let z = 0; z < tplSize; z++) {
+    const z0 = Math.max(0, z - 1);
+    const z1 = Math.min(tplSize - 1, z + 1);
+    for (let x = 0; x < tplSize; x++) {
+      const idx = z * tplSize + x;
+      if (!tplValid[idx]) continue;
+      const x0 = Math.max(0, x - 1);
+      const x1 = Math.min(tplSize - 1, x + 1);
+      let s1 = 0;
+      let s2 = 0;
+      let cnt = 0;
+      for (let nz = z0; nz <= z1; nz++) {
+        const row = nz * tplSize;
+        for (let nx = x0; nx <= x1; nx++) {
+          const ni = row + nx;
+          if (!tplValid[ni]) continue;
+          const v = tplRawLum[ni];
+          s1 += v;
+          s2 += v * v;
+          cnt++;
+        }
+      }
+      if (cnt > 1) {
+        const mean = s1 / cnt;
+        tplRawStd[idx] = Math.sqrt(Math.max(0, s2 / cnt - mean * mean));
+      }
+    }
+  }
+
   const stats = computeAreaStats(tplCorrLum, tplLocalStd, tplNExg, tplNGB, tplSat, tplValid, tplSize);
   onProgress?.(0.35);
 
+  // 5a. Multi-feature water candidate detection (RGB + blue/cyan dominance + smooth texture + low slope)
+  const rawWaterCand = new Uint8Array(tplTotal);
+  const rawTurquoiseFlag = new Uint8Array(tplTotal);
+  const rawBlueDom = new Float32Array(tplTotal);
+  const rawCyanDom = new Float32Array(tplTotal);
+
+  for (let z = 0; z < tplSize; z++) {
+    const row = z * tplSize;
+    const zn = Math.max(0, z - 1);
+    const zs = Math.min(tplSize - 1, z + 1);
+    for (let x = 0; x < tplSize; x++) {
+      const idx = row + x;
+      if (!tplValid[idx]) continue;
+      const xw = Math.max(0, x - 1);
+      const xe = Math.min(tplSize - 1, x + 1);
+      const slopeDeg = tplSlope[idx];
+      const rawLum = tplRawLum[idx];
+      const rawR = tplRawRgb[idx * 3];
+      const rawG = tplRawRgb[idx * 3 + 1];
+      const rawB = tplRawRgb[idx * 3 + 2];
+      const rawMax = rawR > rawG ? (rawR > rawB ? rawR : rawB) : (rawG > rawB ? rawG : rawB);
+      const rawMin = rawR < rawG ? (rawR < rawB ? rawR : rawB) : (rawG < rawB ? rawG : rawB);
+      const rawSat = rawMax > 0 ? (rawMax - rawMin) / rawMax : 0;
+      const rawSum = Math.max(1, rawR + rawG + rawB);
+      const blueDom = (rawB - rawR) / rawSum;
+      const cyanDom = ((rawG + rawB) * 0.5 - rawR) / rawSum;
+      const rawExg = (2 * rawG - rawR - rawB) / rawSum;
+      const rawStd = tplRawStd[idx];
+      rawBlueDom[idx] = blueDom;
+      rawCyanDom[idx] = cyanDom;
+
+      const localVar =
+        Math.abs(rawLum - tplRawLum[row + xw]) +
+        Math.abs(rawLum - tplRawLum[row + xe]) +
+        Math.abs(rawLum - tplRawLum[zn * tplSize + x]) +
+        Math.abs(rawLum - tplRawLum[zs * tplSize + x]);
+
+      // Reject steep terrain & obvious chlorophyll-dominant forest shadows immediately
+      if (slopeDeg >= 9.5) continue;
+      const isChlorophyllShadow = rawExg > 0.08 && rawB < rawG * 0.90;
+      if (isChlorophyllShadow) continue;
+
+      // 1) Deep navy / dark Mediterranean sea (very smooth, blue >= red, low slope)
+      const isDeepSea =
+        rawLum >= 1 &&
+        rawLum <= 52 &&
+        rawB >= rawR + 3 &&
+        rawB >= rawG * 0.92 &&
+        rawStd < 8.0 &&
+        slopeDeg < 7.0;
+
+      // 2) Standard blue ocean, sea, lake, or river
+      const isBlueWater =
+        rawLum > 10 &&
+        rawLum < 176 &&
+        ((rawB > rawR + 10 && rawB >= rawG * 0.90) || (blueDom > 0.09 && rawB >= rawG * 0.90)) &&
+        rawStd < 16.0 &&
+        slopeDeg < 9.0;
+
+      // 3) Turquoise / aquamarine Mediterranean coastal shallows (green & blue both high and close together)
+      const isTurquoiseWater =
+        rawLum > 22 &&
+        rawLum < 218 &&
+        rawG > rawR + 16 &&
+        rawB > rawR + 16 &&
+        rawB >= rawG * 0.72 &&
+        rawG >= rawB * 0.72 &&
+        cyanDom > 0.095 &&
+        rawStd < 18.0 &&
+        slopeDeg < 8.0;
+
+      // 4) Slate / overcast / murky flat water
+      const isMurkyRiver =
+        rawLum > 10 &&
+        rawLum < 96 &&
+        rawSat < 0.34 &&
+        rawG >= rawR * 0.86 &&
+        rawB >= rawR * 0.78 &&
+        rawExg < 0.05 &&
+        blueDom > -0.02 &&
+        localVar * 0.5 < 16 &&
+        rawStd < 10.0 &&
+        slopeDeg < 7.0;
+      const isSlateWater =
+        rawLum > 10 &&
+        rawLum < 138 &&
+        rawB > rawR + 4 &&
+        rawSat < 0.28 &&
+        rawExg < 0.05 &&
+        slopeDeg < 6.0 &&
+        rawStd < 10.0;
+
+      if (isTurquoiseWater) {
+        rawTurquoiseFlag[idx] = 1;
+      }
+      if (isDeepSea || isBlueWater || isTurquoiseWater || isMurkyRiver || isSlateWater) {
+        rawWaterCand[idx] = 1;
+      }
+    }
+  }
+
+  // Remove isolated 1-pixel candidate speckles (keep continuous rivers, lakes & seas)
+  const cleanCand = new Uint8Array(rawWaterCand);
+  for (let z = 1; z < tplSize - 1; z++) {
+    const row = z * tplSize;
+    for (let x = 1; x < tplSize - 1; x++) {
+      const idx = row + x;
+      if (rawWaterCand[idx] !== 1) continue;
+      const nb =
+        rawWaterCand[idx - 1] +
+        rawWaterCand[idx + 1] +
+        rawWaterCand[idx - tplSize] +
+        rawWaterCand[idx + tplSize];
+      if (nb < 2) cleanCand[idx] = 0;
+    }
+  }
+  rawWaterCand.set(cleanCand);
+
+  // 5b. Connected-component analysis to separate open ocean/sea (edge-connected, low & flat)
+  //     from inland lakes/rivers and reject stray shadows (mountain/forest).
+  const oceanMask = new Uint8Array(tplTotal);
+  const inlandWaterMask = new Uint8Array(tplTotal);
+  const coastalShallowMask = new Uint8Array(tplTotal);
   const waterDetectMask = new Uint8Array(tplTotal);
 
-  // 5. Classify pixels while filtering road-like lines & building-like patches
+  const visited = new Uint8Array(tplTotal);
+  const compQueue = new Int32Array(tplTotal);
+  const minOceanCells = Math.max(256, Math.round(tplTotal * 0.015));
+  const minOceanBorderPx = Math.max(12, Math.round(tplSize * 0.06));
+
+  for (let start = 0; start < tplTotal; start++) {
+    if (visited[start] || rawWaterCand[start] !== 1) continue;
+    let head = 0;
+    let tail = 0;
+    let borderPx = 0;
+    let elevSum = 0;
+    let slopeSum = 0;
+    let stdSum = 0;
+    let lumSum = 0;
+    let blueCyanSum = 0;
+    let turqCnt = 0;
+    const compElevs: number[] = [];
+
+    visited[start] = 1;
+    compQueue[tail++] = start;
+
+    while (head < tail) {
+      const idx = compQueue[head++];
+      const x = idx % tplSize;
+      const z = (idx / tplSize) | 0;
+      if (x === 0 || x === tplSize - 1 || z === 0 || z === tplSize - 1) borderPx++;
+      const el = tplHeights[idx];
+      elevSum += el;
+      compElevs.push(el);
+      slopeSum += tplSlope[idx];
+      stdSum += tplRawStd[idx];
+      lumSum += tplRawLum[idx];
+      blueCyanSum += Math.max(rawBlueDom[idx], rawCyanDom[idx]);
+      if (rawTurquoiseFlag[idx]) turqCnt++;
+
+      if (x > 0 && rawWaterCand[idx - 1] === 1 && !visited[idx - 1]) {
+        visited[idx - 1] = 1;
+        compQueue[tail++] = idx - 1;
+      }
+      if (x + 1 < tplSize && rawWaterCand[idx + 1] === 1 && !visited[idx + 1]) {
+        visited[idx + 1] = 1;
+        compQueue[tail++] = idx + 1;
+      }
+      if (z > 0 && rawWaterCand[idx - tplSize] === 1 && !visited[idx - tplSize]) {
+        visited[idx - tplSize] = 1;
+        compQueue[tail++] = idx - tplSize;
+      }
+      if (z + 1 < tplSize && rawWaterCand[idx + tplSize] === 1 && !visited[idx + tplSize]) {
+        visited[idx + tplSize] = 1;
+        compQueue[tail++] = idx + tplSize;
+      }
+    }
+
+    const count = tail;
+    if (count < 4) continue;
+    const meanSlope = slopeSum / count;
+    const meanStd = stdSum / count;
+    const meanLum = lumSum / count;
+    const meanBlueCyan = blueCyanSum / count;
+    const meanElev = elevSum / count;
+
+    // Sample median elevation cleanly without sorting huge arrays excessively
+    const stride = Math.max(1, Math.floor(compElevs.length / 512));
+    const sampled: number[] = [];
+    for (let k = 0; k < compElevs.length; k += stride) sampled.push(compElevs[k]);
+    sampled.sort((a, b) => a - b);
+    const medElev = sampled[sampled.length >> 1] ?? meanElev;
+
+    // Reject steep mountain shadow pockets or noisy forest shadows
+    const isLikelyShadow =
+      meanSlope >= 7.5 ||
+      meanStd >= 13.0 ||
+      (meanLum < 16 && meanBlueCyan < 0.08) ||
+      (meanBlueCyan < 0.015 && meanLum < 45);
+    if (isLikelyShadow) continue;
+
+    // Open ocean / sea: touches map boundary, substantial coherent area, low flat elevation near sea floor
+    const nearSeaLevel =
+      medElev <= Math.max(25, minElev + 20) &&
+      medElev < Math.max(80, treeLineM * 0.25) &&
+      minElev <= 35;
+    const isOpenOcean =
+      borderPx >= minOceanBorderPx &&
+      count >= minOceanCells &&
+      nearSeaLevel &&
+      meanSlope < 6.5 &&
+      meanStd < 11.5 &&
+      (meanBlueCyan > 0.055 || turqCnt >= count * 0.25);
+
+    if (isOpenOcean) {
+      for (let k = 0; k < count; k++) {
+        const ci = compQueue[k];
+        oceanMask[ci] = 1;
+        waterDetectMask[ci] = 1;
+      }
+    } else if (meanSlope < 7.5 && (meanBlueCyan > 0.025 || meanLum > 18)) {
+      for (let k = 0; k < count; k++) {
+        const ci = compQueue[k];
+        inlandWaterMask[ci] = 1;
+        waterDetectMask[ci] = 1;
+      }
+    }
+  }
+
+  // 5c. Gently expand confirmed ocean into immediately adjacent turquoise/cyan coastal shallows
+  //     (surf/clear shallow water over sand that may have slightly higher luminance or wave variance)
+  let oceanElevSum = 0;
+  let oceanCount = 0;
+  for (let i = 0; i < tplTotal; i++) {
+    if (oceanMask[i] === 1) {
+      oceanElevSum += tplHeights[i];
+      oceanCount++;
+    }
+  }
+  if (oceanCount > 0) {
+    const oceanMeanElev = oceanElevSum / oceanCount;
+    const expandQ = new Int32Array(tplTotal);
+    let eHead = 0;
+    let eTail = 0;
+    for (let z = 0; z < tplSize; z++) {
+      const row = z * tplSize;
+      for (let x = 0; x < tplSize; x++) {
+        const idx = row + x;
+        if (oceanMask[idx] === 1) continue;
+        if (
+          (x > 0 && oceanMask[idx - 1] === 1) ||
+          (x + 1 < tplSize && oceanMask[idx + 1] === 1) ||
+          (z > 0 && oceanMask[idx - tplSize] === 1) ||
+          (z + 1 < tplSize && oceanMask[idx + tplSize] === 1)
+        ) {
+          expandQ[eTail++] = idx;
+        }
+      }
+    }
+    const maxExpand = tplTotal;
+    while (eHead < eTail && eHead < maxExpand) {
+      const idx = expandQ[eHead++];
+      if (oceanMask[idx] === 1 || !tplValid[idx]) continue;
+      const r = tplRawRgb[idx * 3];
+      const g = tplRawRgb[idx * 3 + 1];
+      const b = tplRawRgb[idx * 3 + 2];
+      const lum = tplRawLum[idx];
+      const isShallowEdge =
+        tplSlope[idx] < 8.5 &&
+        tplHeights[idx] <= oceanMeanElev + 10 &&
+        lum > 18 &&
+        lum < 228 &&
+        rawCyanDom[idx] > 0.085 &&
+        b > r + 12 &&
+        g > r + 10 &&
+        b >= g * 0.68;
+      if (!isShallowEdge) continue;
+      oceanMask[idx] = 1;
+      inlandWaterMask[idx] = 0;
+      waterDetectMask[idx] = 1;
+      const x = idx % tplSize;
+      const z = (idx / tplSize) | 0;
+      if (x > 0 && oceanMask[idx - 1] === 0) expandQ[eTail++] = idx - 1;
+      if (x + 1 < tplSize && oceanMask[idx + 1] === 0) expandQ[eTail++] = idx + 1;
+      if (z > 0 && oceanMask[idx - tplSize] === 0) expandQ[eTail++] = idx - tplSize;
+      if (z + 1 < tplSize && oceanMask[idx + tplSize] === 0) expandQ[eTail++] = idx + tplSize;
+    }
+  }
+
+  // 5d. Compute coastal proximity bands:
+  //     - landDistToOcean (<= 5 cells) to protect coastal cliffs meeting the sea directly
+  //     - oceanDistToLand (<= 4 cells) + turquoise/cyan signature -> coastalShallowMask
+  const nearOceanLand = new Uint8Array(tplTotal);
+  if (oceanCount > 0) {
+    const landDist = new Uint8Array(tplTotal);
+    const oceanDist = new Uint8Array(tplTotal);
+    landDist.fill(255);
+    oceanDist.fill(255);
+    const lq = new Int32Array(tplTotal);
+    const oq = new Int32Array(tplTotal);
+    let lh = 0;
+    let lt = 0;
+    let oh = 0;
+    let ot = 0;
+
+    for (let z = 0; z < tplSize; z++) {
+      const row = z * tplSize;
+      for (let x = 0; x < tplSize; x++) {
+        const idx = row + x;
+        if (oceanMask[idx] === 1) {
+          landDist[idx] = 0;
+          lq[lt++] = idx;
+        } else {
+          oceanDist[idx] = 0;
+          oq[ot++] = idx;
+        }
+      }
+    }
+    while (lh < lt) {
+      const idx = lq[lh++];
+      const d = landDist[idx];
+      if (d >= 5) continue;
+      const x = idx % tplSize;
+      const z = (idx / tplSize) | 0;
+      const nd = d + 1;
+      if (x > 0 && landDist[idx - 1] > nd) { landDist[idx - 1] = nd; lq[lt++] = idx - 1; }
+      if (x + 1 < tplSize && landDist[idx + 1] > nd) { landDist[idx + 1] = nd; lq[lt++] = idx + 1; }
+      if (z > 0 && landDist[idx - tplSize] > nd) { landDist[idx - tplSize] = nd; lq[lt++] = idx - tplSize; }
+      if (z + 1 < tplSize && landDist[idx + tplSize] > nd) { landDist[idx + tplSize] = nd; lq[lt++] = idx + tplSize; }
+    }
+    while (oh < ot) {
+      const idx = oq[oh++];
+      const d = oceanDist[idx];
+      if (d >= 4) continue;
+      const x = idx % tplSize;
+      const z = (idx / tplSize) | 0;
+      const nd = d + 1;
+      if (x > 0 && oceanDist[idx - 1] > nd) { oceanDist[idx - 1] = nd; oq[ot++] = idx - 1; }
+      if (x + 1 < tplSize && oceanDist[idx + 1] > nd) { oceanDist[idx + 1] = nd; oq[ot++] = idx + 1; }
+      if (z > 0 && oceanDist[idx - tplSize] > nd) { oceanDist[idx - tplSize] = nd; oq[ot++] = idx - tplSize; }
+      if (z + 1 < tplSize && oceanDist[idx + tplSize] > nd) { oceanDist[idx + tplSize] = nd; oq[ot++] = idx + tplSize; }
+    }
+
+    for (let i = 0; i < tplTotal; i++) {
+      if (oceanMask[i] === 0 && landDist[i] <= 5) {
+        nearOceanLand[i] = 1;
+      }
+      if (oceanMask[i] === 1) {
+        const isShallowColor =
+          rawTurquoiseFlag[i] === 1 ||
+          (tplRawLum[i] > 44 &&
+            rawCyanDom[i] > 0.08 &&
+            tplRawRgb[i * 3 + 1] > tplRawRgb[i * 3] + 12 &&
+            tplRawRgb[i * 3 + 1] >= tplRawRgb[i * 3 + 2] * 0.70);
+        if (oceanDist[i] <= 4 || isShallowColor) {
+          coastalShallowMask[i] = 1;
+        }
+      }
+    }
+  }
+
+  // 5e. Classify pixels: confirmed ocean -> BIOME_WATER, isolated inland water -> UNKNOWN
+  //     (matching existing hydrology-owned inland water contract), roads/buildings -> UNKNOWN, else land.
   for (let z = 0; z < tplSize; z++) {
     const row = z * tplSize;
     const zn = Math.max(0, z - 1);
@@ -875,6 +1287,11 @@ export function buildBiomeAndColorTemplate(
         tplBiome[idx] = BIOME_UNKNOWN;
         continue;
       }
+      if (oceanMask[idx] === 1) {
+        tplBiome[idx] = BIOME_WATER;
+        continue;
+      }
+
       const xw = Math.max(0, x - 1);
       const xe = Math.min(tplSize - 1, x + 1);
       const slopeDeg = tplSlope[idx];
@@ -889,25 +1306,14 @@ export function buildBiomeAndColorTemplate(
       const sat = tplSat[idx];
       const nExg = tplNExg[idx];
 
-      // Local luminance variation (helps detect crisp building rooftops & flat open water)
       const localVar =
         Math.abs(rawLum - tplRawLum[row + xw]) +
         Math.abs(rawLum - tplRawLum[row + xe]) +
         Math.abs(rawLum - tplRawLum[zn * tplSize + x]) +
         Math.abs(rawLum - tplRawLum[zs * tplSize + x]);
 
-      // Water detection strictly for measuring real river width (e.g. wide rivers like the Danube)
-      if (slopeDeg < 9 && rawLum > 10 && rawLum < 168) {
-        const isBlueWater = rawB > rawR + 10 && rawB >= rawG * 0.92 && rawLum < 158;
-        const isMurkyRiver = rawLum < 96 && sat < 0.34 && rawG >= rawR * 0.86 && rawB >= rawR * 0.78 && localVar * 0.5 < 16;
-        const isSlateWater = rawB > rawR + 4 && sat < 0.28 && rawLum < 135 && slopeDeg < 6;
-        if (isBlueWater || isMurkyRiver || isSlateWater) {
-          waterDetectMask[idx] = 1;
-        }
-      }
-
       if (
-        waterDetectMask[idx] === 1 ||
+        inlandWaterMask[idx] === 1 ||
         isRoadLikeLine(tplRawLum, tplSat, tplNExg, slopeDeg, tplSize, x, z) ||
         isBuildingLikePatch(rawR, rawG, rawB, rawLum, sat, nExg, slopeDeg, localVar * 0.5)
       ) {
@@ -934,50 +1340,44 @@ export function buildBiomeAndColorTemplate(
           minElev,
           maxElev,
           treeLineM,
+          nearOcean: nearOceanLand[idx] === 1,
           stats,
         }).code;
       }
     }
   }
-
-  // Remove isolated 1-pixel water-detection speckles (keep genuine rivers & lakes)
-  const cleanWater = new Uint8Array(waterDetectMask);
-  for (let z = 1; z < tplSize - 1; z++) {
-    const row = z * tplSize;
-    for (let x = 1; x < tplSize - 1; x++) {
-      const idx = row + x;
-      if (waterDetectMask[idx] !== 1) continue;
-      const nb =
-        waterDetectMask[idx - 1] +
-        waterDetectMask[idx + 1] +
-        waterDetectMask[idx - tplSize] +
-        waterDetectMask[idx + tplSize];
-      if (nb < 2) cleanWater[idx] = 0;
-    }
-  }
-  waterDetectMask.set(cleanWater);
   onProgress?.(0.6);
 
   // 6. Dilate UNKNOWN mask by 1 cell around detected roads/buildings so edges fade cleanly
-  //    (never erase high-altitude limestone/scree peaks!)
+  //    (NEVER erase confirmed ocean BIOME_WATER, coastal cliffs, or high-altitude limestone/scree peaks!)
   const dil = new Uint8Array(tplBiome);
   for (let z = 1; z < tplSize - 1; z++) {
     const row = z * tplSize;
     for (let x = 1; x < tplSize - 1; x++) {
       const idx = row + x;
       if (tplBiome[idx] === BIOME_UNKNOWN) {
-        const keepRock = (ni: number) => tplBiome[ni] === BIOME_ROCK && tplHeights[ni] >= treeLineM * 0.88;
-        if (!keepRock(idx - 1)) dil[idx - 1] = BIOME_UNKNOWN;
-        if (!keepRock(idx + 1)) dil[idx + 1] = BIOME_UNKNOWN;
-        if (!keepRock(idx - tplSize)) dil[idx - tplSize] = BIOME_UNKNOWN;
-        if (!keepRock(idx + tplSize)) dil[idx + tplSize] = BIOME_UNKNOWN;
+        const keepProtected = (ni: number) =>
+          oceanMask[ni] === 1 ||
+          tplBiome[ni] === BIOME_WATER ||
+          (tplBiome[ni] === BIOME_ROCK && (nearOceanLand[ni] === 1 || tplHeights[ni] >= treeLineM * 0.88));
+        if (!keepProtected(idx - 1)) dil[idx - 1] = BIOME_UNKNOWN;
+        if (!keepProtected(idx + 1)) dil[idx + 1] = BIOME_UNKNOWN;
+        if (!keepProtected(idx - tplSize)) dil[idx - tplSize] = BIOME_UNKNOWN;
+        if (!keepProtected(idx + tplSize)) dil[idx + tplSize] = BIOME_UNKNOWN;
       }
     }
   }
   tplBiome.set(dil);
 
-  // 7. Fill UNKNOWN biome & colour template cells (favouring forest below treeline, never sand)
+  // 7. Fill UNKNOWN biome & colour template cells (favouring forest below treeline, never sand, never overwriting confirmed ocean)
   fillUnknownBiomeAndTint(tplBiome, tplRawRgb, tplHeights, tplSize, tplSpacingM, treeLineM);
+  // Keep oceanMask in sync if isolated interior speckles inside ocean were filled as BIOME_WATER
+  for (let i = 0; i < tplTotal; i++) {
+    if (tplBiome[i] === BIOME_WATER) {
+      oceanMask[i] = 1;
+      waterDetectMask[i] = 1;
+    }
+  }
   onProgress?.(0.8);
 
   // 8. Heavily blur RGB tint so NO imagery shapes/lines ever survive — only regional colour palette
@@ -1009,5 +1409,8 @@ export function buildBiomeAndColorTemplate(
     colorTintSize: tplSize,
     colorTintRgb,
     waterDetectMask,
+    oceanMask,
+    coastalShallowMask,
+    inlandWaterMask,
   };
 }

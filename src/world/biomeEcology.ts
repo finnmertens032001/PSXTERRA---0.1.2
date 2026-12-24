@@ -902,6 +902,21 @@ export function computeBlendedForestViewRgb(
 /**
  * Computes the Biome View RGB color for a single cell (shared between 2D editor and 3D preview).
  */
+/**
+ * Returns distinct PSX Biome View RGB colors for water categories:
+ * - coastal shallows: turquoise-blue
+ * - open ocean / deep sea: deep marine blue
+ * - inland lake / river: standard PSX water blue
+ */
+export function getBiomeViewWaterColor(
+  isOcean: boolean,
+  isShallow = false,
+): readonly [number, number, number] {
+  if (isOcean && isShallow) return [56, 138, 162];
+  if (isOcean) return [28, 72, 126];
+  return [44, 98, 156];
+}
+
 export function getBiomeViewColor(
   biome: BiomeCode,
   bank: BankCode,
@@ -1017,6 +1032,10 @@ export function computeMapEcology(opts: {
   activeWaterSurface?: Float32Array;
   waterSdf?: Float32Array;
   waterSdfSize?: number;
+  oceanMask?: Uint8Array;
+  oceanMaskSize?: number;
+  coastalShallowMask?: Uint8Array;
+  coastalShallowMaskSize?: number;
   lat: number;
   lon?: number;
   treeLineM: number;
@@ -1055,16 +1074,44 @@ export function computeMapEcology(opts: {
   const rawBiome = new Uint8Array(total);
   const protectedMask = new Uint8Array(total);
 
+  const hasOceanMask =
+    !!opts.oceanMask &&
+    (opts.oceanMaskSize ?? 0) >= 2 &&
+    opts.oceanMask.length >= (opts.oceanMaskSize ?? 0) * (opts.oceanMaskSize ?? 0);
+  const oceanN = hasOceanMask ? (opts.oceanMaskSize as number) : 0;
+  const srcOcean = hasOceanMask ? (opts.oceanMask as Uint8Array) : null;
+  const hasShallowMask =
+    hasOceanMask &&
+    !!opts.coastalShallowMask &&
+    (opts.coastalShallowMaskSize ?? oceanN) >= 2 &&
+    opts.coastalShallowMask.length >= (opts.coastalShallowMaskSize ?? oceanN) * (opts.coastalShallowMaskSize ?? oceanN);
+  const shallowN = hasShallowMask ? (opts.coastalShallowMaskSize ?? oceanN) : 0;
+  const srcShallow = hasShallowMask ? (opts.coastalShallowMask as Uint8Array) : null;
+  const ecoOcean = hasOceanMask ? new Uint8Array(total) : undefined;
+  const ecoShallow = hasOceanMask ? new Uint8Array(total) : undefined;
+
   for (let z = 0; z < n; z++) {
     const sz = Math.min(gridSize - 1, Math.round((z / Math.max(1, n - 1)) * (gridSize - 1)));
     const rowS = sz * gridSize;
+    const oz = hasOceanMask ? Math.min(oceanN - 1, Math.round((z / Math.max(1, n - 1)) * (oceanN - 1))) : 0;
+    const shz = hasShallowMask ? Math.min(shallowN - 1, Math.round((z / Math.max(1, n - 1)) * (shallowN - 1))) : 0;
     for (let x = 0; x < n; x++) {
       const sx = Math.min(gridSize - 1, Math.round((x / Math.max(1, n - 1)) * (gridSize - 1)));
       const si = rowS + sx;
       const i = z * n + x;
       const b = biomeMask[si];
       const wSurf = activeWaterSurface ? activeWaterSurface[si] : NaN;
-      const isWater = Number.isFinite(wSurf);
+      let isOcean = false;
+      if (srcOcean && ecoOcean) {
+        const ox = Math.min(oceanN - 1, Math.round((x / Math.max(1, n - 1)) * (oceanN - 1)));
+        isOcean = srcOcean[oz * oceanN + ox] === 1;
+        ecoOcean[i] = isOcean ? 1 : 0;
+        if (srcShallow && ecoShallow && isOcean) {
+          const shx = Math.min(shallowN - 1, Math.round((x / Math.max(1, n - 1)) * (shallowN - 1)));
+          ecoShallow[i] = srcShallow[shz * shallowN + shx] === 1 ? 1 : 0;
+        }
+      }
+      const isWater = Number.isFinite(wSurf) || isOcean;
       elevArr[i] = heights[si];
       bankArr[i] = bankMask[si];
       bankWArr[i] = bankWeight[si];
@@ -1596,6 +1643,8 @@ export function computeMapEcology(opts: {
     typeWeights,
     warpedBiomeMask,
     surfaceRgba,
+    ...(ecoOcean ? { oceanMask: ecoOcean } : {}),
+    ...(ecoShallow ? { coastalShallowMask: ecoShallow } : {}),
   };
 }
 

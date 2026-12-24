@@ -106,6 +106,8 @@ interface CachedArea {
   colorTintSize: number;
   colorTintRgb: Uint8Array;
   imageryWater: ImageryWaterGrid;
+  oceanMask: Uint8Array;
+  coastalShallowMask: Uint8Array;
   previewOriginalHeights: Float32Array;
   previewBiomeMask: Uint8Array;
   flowAnalysis: FlowAnalysis;
@@ -127,6 +129,8 @@ function cloneEcology(eco: MapEcologySnapshot): MapEcologySnapshot {
     typeWeights: eco.typeWeights.slice(),
     warpedBiomeMask: eco.warpedBiomeMask.slice(),
     ...(eco.surfaceRgba ? { surfaceRgba: eco.surfaceRgba.slice() } : {}),
+    ...(eco.oceanMask ? { oceanMask: eco.oceanMask.slice() } : {}),
+    ...(eco.coastalShallowMask ? { coastalShallowMask: eco.coastalShallowMask.slice() } : {}),
   };
 }
 
@@ -143,6 +147,8 @@ function collectEcologyTransfers(eco?: MapEcologySnapshot): Transferable[] {
     eco.warpedBiomeMask.buffer,
   ];
   if (eco.surfaceRgba) list.push(eco.surfaceRgba.buffer);
+  if (eco.oceanMask) list.push(eco.oceanMask.buffer);
+  if (eco.coastalShallowMask) list.push(eco.coastalShallowMask.buffer);
   return list;
 }
 
@@ -249,6 +255,10 @@ function buildPreview(
     activeWaterSurface: res.waterSurface,
     waterSdf: res.waterSdf,
     waterSdfSize: PREVIEW_GRID_SIZE,
+    oceanMask: area.oceanMask,
+    oceanMaskSize: area.colorTintSize,
+    coastalShallowMask: area.coastalShallowMask,
+    coastalShallowMaskSize: area.colorTintSize,
     lat: area.params.lat,
     lon: area.params.lon,
     treeLineM,
@@ -351,6 +361,8 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
           sizeM,
           mask: tpl.waterDetectMask,
         },
+        oceanMask: tpl.oceanMask,
+        coastalShallowMask: tpl.coastalShallowMask,
         previewOriginalHeights,
         previewBiomeMask,
         flowAnalysis,
@@ -572,6 +584,10 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         activeWaterSurface: fullRes.waterSurface,
         waterSdf: fullRes.waterSdf,
         waterSdfSize: fullRes.waterSdfSize,
+        oceanMask: area.oceanMask,
+        oceanMaskSize: area.colorTintSize,
+        coastalShallowMask: area.coastalShallowMask,
+        coastalShallowMaskSize: area.colorTintSize,
         lat: area.params.lat,
         lon: area.params.lon,
         treeLineM,

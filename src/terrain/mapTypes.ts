@@ -242,6 +242,10 @@ export interface MapEcologySnapshot {
   warpedBiomeMask: Uint8Array;
   /** Optional RGBA 4-byte-per-cell surface ecology payload: R=wetland/marsh, G=dry grassland, B=heath/shrubland, A=mountain meadow. */
   surfaceRgba?: Uint8Array;
+  /** Optional confirmed edge-connected open ocean/sea mask aligned to the ecology grid (1 = ocean/sea). */
+  oceanMask?: Uint8Array;
+  /** Optional coastal shallow water mask aligned to the ecology grid (1 = shallow coastal water). */
+  coastalShallowMask?: Uint8Array;
 }
 
 /** Compact 256x256 snapshot for instant (<300ms) live 2D & 3D preview updates. */

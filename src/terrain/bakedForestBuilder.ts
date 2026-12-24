@@ -262,9 +262,10 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         ? computeAlpineZoneWeights(elev, localTl, sampleKrummholzPatchNoise(wx, wz, seed))
         : computeAlpineZoneWeights(elev, localTl, 0.5);
 
-      // Hard safety guards: never spawn inside real water or steep cliffs;
+      // Hard safety guards: never spawn inside real water, confirmed ocean, or steep cliffs;
       // above the wavy treeline only subalpine dwarf mountain pine patches are allowed.
-      if (Number.isFinite(wSurf) || slopeDeg >= 50) {
+      const isConfirmedOcean = eco.oceanMask?.[eIdx] === 1;
+      if (Number.isFinite(wSurf) || isConfirmedOcean || b === BIOME_WATER || slopeDeg >= 50) {
         continue;
       }
       if (!kz.allowTallTrees && kz.dwarfPinePatch < 0.16) {

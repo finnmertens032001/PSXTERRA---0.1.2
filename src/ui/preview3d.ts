@@ -28,6 +28,7 @@ import {
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_WEIGHT_COUNT,
   getBiomeViewColor,
+  getBiomeViewWaterColor,
   type ForestTypeCode,
 } from '../world/biomeEcology';
 import { computeSnowRgb, evaluateSnowAt } from '../world/snowZones';
@@ -296,7 +297,8 @@ export class Preview3D {
     for (let i = 0; i < total; i++) {
       const h = preview.heights[i];
       const wSurf = preview.waterSurface[i];
-      const isWater = !Number.isNaN(wSurf);
+      const isHydroWater = !Number.isNaN(wSurf);
+      let isWater = isHydroWater;
 
       let r: number;
       let g: number;
@@ -311,10 +313,15 @@ export class Preview3D {
         const bCode = eco.warpedBiomeMask[ei] as BiomeCode;
         const fType = eco.forestTypes[ei] as ForestTypeCode;
         const edgeF = eco.edgeFactor[ei] / 255;
+        const isOcean = eco.oceanMask?.[ei] === 1;
+        const isShallow = eco.coastalShallowMask?.[ei] === 1;
+        isWater = isHydroWater || isOcean;
         const bw = preview.bankWeight[i];
 
         let rgb: readonly [number, number, number];
-        if (bCode === 1 && !isWater && bw <= 0.42 && fType !== FOREST_TYPE_SUNNY_GLADE) {
+        if (isWater) {
+          rgb = getBiomeViewWaterColor(isOcean, isShallow);
+        } else if (bCode === 1 && bw <= 0.42 && fType !== FOREST_TYPE_SUNNY_GLADE) {
           const wOff = ei * FOREST_WEIGHT_COUNT;
           for (let k = 0; k < FOREST_WEIGHT_COUNT; k++) weights[k] = eco.typeWeights[wOff + k] / 255;
           rgb = computeBlendedForestViewRgb(weights, edgeF);
@@ -325,7 +332,7 @@ export class Preview3D {
             bw,
             fType,
             edgeF,
-            isWater,
+            false,
           );
           if (!isWater && bw <= 0.42 && bCode === 2 && edgeF > 0.015 && fType !== FOREST_TYPE_SUNNY_GLADE) {
             const wOff = ei * FOREST_WEIGHT_COUNT;

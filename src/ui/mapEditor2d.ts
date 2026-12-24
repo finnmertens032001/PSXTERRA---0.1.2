@@ -28,6 +28,7 @@ import {
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_WEIGHT_COUNT,
   getBiomeViewColor,
+  getBiomeViewWaterColor,
   type ForestTypeCode,
 } from '../world/biomeEcology';
 import { computeSnowRgb, evaluateSnowAt } from '../world/snowZones';
@@ -389,11 +390,16 @@ export class MapEditor2D {
           const bCode = eco.warpedBiomeMask[i] as BiomeCode;
           const fType = eco.forestTypes[i] as ForestTypeCode;
           const edgeF = eco.edgeFactor[i] / 255;
-          const isWater = !Number.isNaN(preview.waterSurface[si]);
+          const isHydroWater = !Number.isNaN(preview.waterSurface[si]);
+          const isOcean = eco.oceanMask?.[i] === 1;
+          const isShallow = eco.coastalShallowMask?.[i] === 1;
+          const isWater = isHydroWater || isOcean;
           const bw = preview.bankWeight[si];
 
           let rgb: readonly [number, number, number];
-          if (bCode === 1 && !isWater && bw <= 0.42 && fType !== FOREST_TYPE_SUNNY_GLADE) {
+          if (isWater) {
+            rgb = getBiomeViewWaterColor(isOcean, isShallow);
+          } else if (bCode === 1 && bw <= 0.42 && fType !== FOREST_TYPE_SUNNY_GLADE) {
             const wOff = i * FOREST_WEIGHT_COUNT;
             for (let k = 0; k < FOREST_WEIGHT_COUNT; k++) weights[k] = eco.typeWeights[wOff + k] / 255;
             rgb = computeBlendedForestViewRgb(weights, edgeF);
@@ -404,7 +410,7 @@ export class MapEditor2D {
               bw,
               fType,
               edgeF,
-              isWater,
+              false,
             );
             // Soft outer apron bleed of forest/shrub hue into neighboring grass
             if (!isWater && bw <= 0.42 && bCode === 2 && edgeF > 0.015 && fType !== FOREST_TYPE_SUNNY_GLADE) {
