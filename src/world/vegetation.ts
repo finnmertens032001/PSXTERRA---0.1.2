@@ -18,6 +18,8 @@ import {
   fitFallenLogToTerrain,
   generateCellInstances,
   sampleForestFieldUV,
+  SPECIES_ALDER,
+  SPECIES_ASPEN,
   SPECIES_AUTUMN_BROADLEAF,
   SPECIES_BIRCH,
   SPECIES_BROADLEAF,
@@ -1983,13 +1985,15 @@ export class VegetationSystem {
         const gk = inst.groundKind;
         const clearance = inst.isUndergrowth
           ? gk === 'reed' || gk === 'sedge'
-            ? 1.0
+            ? -0.65
             : gk === 'stone'
-              ? 1.8
-              : Math.max(this.waterMarginM, 3.8)
-          : inst.species === SPECIES_WILLOW
-            ? Math.max(4.5, this.waterMarginM * 0.65)
-            : Math.max(this.waterMarginM, inst.widthM * 0.58 + 3.5);
+              ? 1.4
+              : Math.max(this.waterMarginM, 3.2)
+          : inst.species === SPECIES_WILLOW || inst.species === SPECIES_ALDER
+            ? Math.max(4.0, this.waterMarginM * 0.58)
+            : inst.species === SPECIES_BIRCH || inst.species === SPECIES_ASPEN
+              ? Math.max(5.0, this.waterMarginM * 0.78)
+              : Math.max(this.waterMarginM, inst.widthM * 0.54 + 3.2);
         if (sdfDist < clearance) continue;
       }
       const h = this.sampler.heightAt(inst.wx, inst.wz);

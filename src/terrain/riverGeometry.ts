@@ -440,6 +440,7 @@ export function smoothRiverPath(
 
   // Final compact uniform resample so SDF capsule passes & 2D overlays stay crisp and fast
   const finalPts = resampleUniform(splined, clamp(maxW * 0.45, 12, 95));
+  smoothRiverWidths(finalPts, 3);
   computePathCurvature(finalPts);
 
   // Enforce non-increasing water surface (no artificial trenching on flat plains)
@@ -449,6 +450,28 @@ export function smoothRiverPath(
     }
   }
   return finalPts;
+}
+
+/** Smooths river width & depth transitions along arc length so channels never jump abruptly. */
+export function smoothRiverWidths(pts: RiverPathPoint[], passes = 3): void {
+  const n = pts.length;
+  if (n < 3 || passes <= 0) return;
+  const bufW = new Float32Array(n);
+  const bufD = new Float32Array(n);
+  for (let pass = 0; pass < passes; pass++) {
+    bufW[0] = pts[0].widthM;
+    bufD[0] = pts[0].depthM;
+    bufW[n - 1] = pts[n - 1].widthM;
+    bufD[n - 1] = pts[n - 1].depthM;
+    for (let i = 1; i < n - 1; i++) {
+      bufW[i] = pts[i - 1].widthM * 0.25 + pts[i].widthM * 0.5 + pts[i + 1].widthM * 0.25;
+      bufD[i] = pts[i - 1].depthM * 0.25 + pts[i].depthM * 0.5 + pts[i + 1].depthM * 0.25;
+    }
+    for (let i = 1; i < n - 1; i++) {
+      pts[i].widthM = Math.max(1.5, bufW[i]);
+      pts[i].depthM = Math.max(0.2, bufD[i]);
+    }
+  }
 }
 
 export interface RiverProfileResult {

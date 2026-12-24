@@ -750,11 +750,10 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       if (!Number.isNaN(activeWaterSurface[hIdx])) continue;
 
       const bw = bankWeight[hIdx];
-      if (instSpecies === SPECIES_WILLOW || instSpecies === SPECIES_ALDER) {
-        if (bw > 175) continue;
-      } else {
-        if (bw > 95) continue;
-      }
+      const isWetRiparian = instSpecies === SPECIES_WILLOW || instSpecies === SPECIES_ALDER;
+      const isMoistRiparian = isWetRiparian || instSpecies === SPECIES_BIRCH || instSpecies === SPECIES_ASPEN;
+      const hardBw = isWetRiparian ? 185 : isMoistRiparian ? 145 : 118;
+      if (bw > hardBw) continue;
 
       const sdfDist =
         waterTileMeta && waterTileMap
@@ -763,9 +762,21 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
             ? sampleWaterSdfWorld(waterSdf, waterSdfSize, sizeM, wx, wz)
             : Infinity;
 
-      const waterClearance =
-        instSpecies === SPECIES_WILLOW || instSpecies === SPECIES_ALDER ? 4.5 : Math.max(6.5, finalEstW * 0.52 + 3.2);
+      const waterClearance = isWetRiparian
+        ? 4.0
+        : isMoistRiparian
+          ? Math.max(5.2, finalEstW * 0.42 + 2.2)
+          : Math.max(6.2, finalEstW * 0.50 + 3.0);
       if (sdfDist < waterClearance) continue;
+
+      // Probabilistic organic shoreline fade so trees never stop along a straight ring/wall
+      if (sdfDist < waterClearance + 11.0 || bw > hardBw - 56) {
+        const sdfT = clamp((sdfDist - waterClearance) / 11.0, 0, 1);
+        const bwT = clamp((hardBw - bw) / 56.0, 0, 1);
+        const keepProb = Math.min(sdfT, bwT);
+        const smoothKeep = keepProb * keepProb * (3 - 2 * keepProb);
+        if (varB > smoothKeep) continue;
+      }
 
       // Slope & cliff-lip check on final 4 m heightfield
       if (!isSlopeWalkableForTree(heights, gridSize, sizeM, wx, wz, h)) continue;

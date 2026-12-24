@@ -39,6 +39,8 @@ function pushTri(
   c: ClipV,
   uvScale: number,
 ): void {
+  const area2 = Math.abs((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z));
+  if (area2 < 1e-6) return;
   pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
   uv.push(
     a.x * uvScale, a.z * uvScale,

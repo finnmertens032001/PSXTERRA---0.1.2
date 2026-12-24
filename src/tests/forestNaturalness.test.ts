@@ -214,9 +214,11 @@ describe('square forest & ground formation elimination', () => {
   it('scales organic border warp to uBiomeCellM and keeps water banks strictly unwarped in biomeTerrainShader', () => {
     const shaderSrc = readFileSync(resolve('src/terrain/biomeTerrainShader.ts'), 'utf8');
     expect(shaderSrc).toContain('uniform float uBiomeCellM;');
-    expect(shaderSrc).toContain('clamp(uBiomeCellM * 1.45, 16.0, 95.0)');
-    expect(shaderSrc).toContain('vec4 eco = texture2D(uEcoMap, warpedUv);');
-    // Water/bank lookup must stay strictly on exact unwarped worldUv
+    expect(shaderSrc).toContain('float nearBankDamp = 1.0 - smoothstep(0.02, 0.25, bW);');
+    expect(shaderSrc).toContain('clamp(uBiomeCellM * 0.42, 4.0, 22.0) * nearBankDamp');
+    // Eco, surface, litter, and bank maps must stay locked on exact unwarped worldUv
+    expect(shaderSrc).toContain('vec4 surfSample = texture2D(uSurfaceMap, worldUv);');
+    expect(shaderSrc).toContain('vec4 eco = texture2D(uEcoMap, worldUv);');
     expect(shaderSrc).toContain('vec2 btc = worldUv * (uBiomeTexSize - 1.0);');
     expect(shaderSrc).toContain('texture2D(uLitterMap, worldUv)');
     expect(shaderSrc).not.toContain('sin(vBiomeWorldPos.x * 0.055) * cos(vBiomeWorldPos.z * 0.048)');

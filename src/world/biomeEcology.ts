@@ -1070,7 +1070,7 @@ export function computeMapEcology(opts: {
       bankWArr[i] = bankWeight[si];
       isWaterArr[i] = isWater ? 1 : 0;
       rawBiome[i] = isWater ? BIOME_WATER : (b === BIOME_WATER ? BIOME_GRASS : b);
-      if (isWater || bankWeight[si] > 60) {
+      if (isWater || bankWeight[si] > 165) {
         protectedMask[i] = 1;
       }
     }
@@ -1132,8 +1132,9 @@ export function computeMapEcology(opts: {
     }
   }
 
-  // Protect narrow riverbank/shoreline strips from small-patch merging & warping
-  const riverProtectDist = 20 * scale;
+  // Only hard-protect actual water & immediate shoreline edge so forest edges around
+  // ponds, lakes, and rivers smooth organically instead of freezing into sharp grid walls.
+  const riverProtectDist = 4 * scale;
   for (let i = 0; i < total; i++) {
     if (wDist[i] <= riverProtectDist) protectedMask[i] = 1;
   }
@@ -1221,10 +1222,12 @@ export function computeMapEcology(opts: {
       }
 
       const localTl = computeLocalTreeLineM(wx, wz, treeLineM, seed, northArr[i], 0);
+      const shoreNoise = (fbm2D(wx * (0.011 / Math.max(0.35, scale)), wz * (0.011 / Math.max(0.35, scale)), 2, seed + 8821) - 0.5) * 6 * scale;
+      const minForestWaterDist = Math.max(3.5 * scale, 5.5 * scale + shoreNoise);
       if (
         b === BIOME_FOREST &&
-        wDist[i] > 6 * scale &&
-        bankWArr[i] <= 95 &&
+        wDist[i] > minForestWaterDist &&
+        bankWArr[i] <= 155 &&
         elevArr[i] < localTl * 0.99 &&
         slopeDeg < 48
       ) {
@@ -1264,20 +1267,28 @@ export function computeMapEcology(opts: {
   for (let i = 0; i < total; i++) {
     forestPresence[i] = isForest[i] ? 1.0 : 0.0;
   }
-  // 3 passes (~sigma ~1.7 cells) aggressively rounds off 1-2 cell stairsteps & L-corners
-  const smoothPresence = smoothFloatGrid(forestPresence, n, 3);
-  for (let i = 0; i < total; i++) {
-    if (isWaterArr[i] || protectedMask[i] || gladeMask[i] || slopeArr[i] >= 48) continue;
-    const b = warpedBiomeMask[i];
-    if (b !== BIOME_FOREST && b !== BIOME_GRASS) continue;
-    const localTlCheck = elevArr[i] < treeLineM * 1.15;
-    if (!localTlCheck) continue;
-    if (isForest[i] === 0 && smoothPresence[i] > 0.56) {
-      isForest[i] = 1;
-      warpedBiomeMask[i] = BIOME_FOREST;
-    } else if (isForest[i] === 1 && smoothPresence[i] < 0.44) {
-      isForest[i] = 0;
-      warpedBiomeMask[i] = BIOME_GRASS;
+  // 4 passes (~sigma ~2 cells) rounds off stairsteps & corners; multi-scale noise threshold
+  // breaks up long straight axis-aligned satellite edges where smoothPresence sits at 0.50.
+  const smoothPresence = smoothFloatGrid(forestPresence, n, 4);
+  for (let z = 0; z < n; z++) {
+    const wz = -half + (z / Math.max(1, n - 1)) * sizeM;
+    for (let x = 0; x < n; x++) {
+      const i = z * n + x;
+      if (isWaterArr[i] || protectedMask[i] || gladeMask[i] || slopeArr[i] >= 48) continue;
+      const b = warpedBiomeMask[i];
+      if (b !== BIOME_FOREST && b !== BIOME_GRASS) continue;
+      if (elevArr[i] >= treeLineM * 1.15) continue;
+      const wx = -half + (x / Math.max(1, n - 1)) * sizeM;
+      const edgeBreak =
+        (domainWarpedFbm(wx, wz, 0.0042 / Math.max(0.35, scale), 55 * scale, seed + 6607, 2) - 0.5) * 0.24;
+      const sp = smoothPresence[i] + edgeBreak;
+      if (isForest[i] === 0 && sp > 0.56) {
+        isForest[i] = 1;
+        warpedBiomeMask[i] = BIOME_FOREST;
+      } else if (isForest[i] === 1 && sp < 0.44) {
+        isForest[i] = 0;
+        warpedBiomeMask[i] = BIOME_GRASS;
+      }
     }
   }
 
@@ -1421,12 +1432,18 @@ export function computeMapEcology(opts: {
 
       // Compute continuous open-ground surface ecology channels:
       // wetland/marsh, dry grassland, heath/shrubland, and mountain meadow.
-      const flatWet = 1.0 - smoothstep(4.5, 16.0, slopeDeg);
-      const wetElev = 1.0 - smoothstep(0.48, 0.72, altRatio);
-      const basinWet = 0.65 + 0.50 * smoothstep(-0.08, 0.42, valley);
-      const ripBoost = wDist[i] < 24 ? (1.0 - smoothstep(6, 24, wDist[i])) * 0.42 : 0;
+      // Wetlands link flat floodplains, concave basins, and organic bog/hummock/pool variation
+      // instead of isolated uniform noise blotches.
+      const flatWet = 1.0 - smoothstep(3.5, 14.5, slopeDeg);
+      const wetElev = 1.0 - smoothstep(0.46, 0.72, altRatio);
+      const basinWet = 0.58 + 0.55 * smoothstep(-0.08, 0.44, valley);
+      const hummockNoise = domainWarpedFbm(wx, wz, 0.011 / Math.max(0.35, scale), 36 * scale, seed + 7129, 3);
+      const floodplainW = 1.0 - smoothstep(4, 88 * Math.max(0.55, scale), wDist[i]);
+      const nearShoreWet = (1.0 - smoothstep(2, 26 * Math.max(0.6, scale), wDist[i])) * 0.52;
+      const macroWet = smoothstep(0.54, 0.80, climate.moistureNorm) * basinWet;
+      const patchMod = 0.68 + 0.62 * smoothstep(0.24, 0.78, hummockNoise);
       const wetVal = clamp(
-        (smoothstep(0.56, 0.80, climate.moistureNorm) * basinWet + ripBoost) * flatWet * wetElev,
+        (Math.max(macroWet, floodplainW * 0.68 * (0.65 + 0.35 * basinWet)) * patchMod + nearShoreWet) * flatWet * wetElev,
         0,
         1,
       );

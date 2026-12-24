@@ -52,36 +52,97 @@ export function buildLakesGeometry(
       const mask = lake.mask;
       let sampleStep = 0;
 
-      for (let mz = 0; mz < g; mz++) {
-        const cz = mb.minZ + mz * cell;
-        const z0 = Math.max(-half, cz - cell * 0.55);
-        const z1 = Math.min(half, cz + cell * 0.55);
-        if (z1 <= z0) continue;
-        const row = mz * g;
-        for (let mx = 0; mx < g; mx++) {
-          if (mask[row + mx] !== 1) continue;
-          const cx = mb.minX + mx * cell;
-          const x0 = Math.max(-half, cx - cell * 0.55);
-          const x1 = Math.min(half, cx + cell * 0.55);
-          if (x1 <= x0) continue;
+      // Soften binary pixel mask once for smooth non-rectangular fallback shorelines
+      const cov = new Float32Array(g * g);
+      for (let i = 0; i < g * g; i++) cov[i] = mask[i] === 1 ? 1.0 : 0.0;
+      const tmp = new Float32Array(g * g);
+      for (let pass = 0; pass < 2; pass++) {
+        tmp.set(cov);
+        for (let mz = 1; mz < g - 1; mz++) {
+          const row = mz * g;
+          for (let mx = 1; mx < g - 1; mx++) {
+            const idx = row + mx;
+            tmp[idx] =
+              cov[idx] * 0.4 +
+              (cov[idx - 1] + cov[idx + 1] + cov[idx - g] + cov[idx + g]) * 0.12 +
+              (cov[idx - g - 1] + cov[idx - g + 1] + cov[idx + g - 1] + cov[idx + g + 1]) * 0.03;
+          }
+        }
+        cov.set(tmp);
+      }
 
-          positions.push(
-            x0, y, z0,
-            x0, y, z1,
-            x1, y, z0,
-            x1, y, z0,
-            x0, y, z1,
-            x1, y, z1,
-          );
-          uvs.push(
-            x0 * 0.02, z0 * 0.02,
-            x0 * 0.02, z1 * 0.02,
-            x1 * 0.02, z0 * 0.02,
-            x1 * 0.02, z0 * 0.02,
-            x0 * 0.02, z1 * 0.02,
-            x1 * 0.02, z1 * 0.02,
-          );
-          if (sampleStep++ % 16 === 0 && samples.length < 64) {
+      const iso = 0.48;
+      const interpIso = (ax: number, az: number, av: number, bx: number, bz: number, bv: number) => {
+        const d = bv - av;
+        const t = Math.abs(d) > 1e-6 ? Math.max(0, Math.min(1, (iso - av) / d)) : 0.5;
+        return { x: ax + (bx - ax) * t, z: az + (bz - az) * t };
+      };
+      const pushTriClipped = (
+        ax: number, az: number, av: number,
+        bx: number, bz: number, bv: number,
+        cx: number, cz: number, cv: number,
+      ) => {
+        const inA = av >= iso;
+        const inB = bv >= iso;
+        const inC = cv >= iso;
+        const cnt = (inA ? 1 : 0) + (inB ? 1 : 0) + (inC ? 1 : 0);
+        if (cnt === 0) return;
+        const emit = (p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number) => {
+          const c0x = Math.max(-half, Math.min(half, p0x));
+          const c0z = Math.max(-half, Math.min(half, p0z));
+          const c1x = Math.max(-half, Math.min(half, p1x));
+          const c1z = Math.max(-half, Math.min(half, p1z));
+          const c2x = Math.max(-half, Math.min(half, p2x));
+          const c2z = Math.max(-half, Math.min(half, p2z));
+          const area2 = Math.abs((c1x - c0x) * (c2z - c0z) - (c2x - c0x) * (c1z - c0z));
+          if (area2 < 1e-4) return;
+          positions.push(c0x, y, c0z, c1x, y, c1z, c2x, y, c2z);
+          uvs.push(c0x * 0.02, c0z * 0.02, c1x * 0.02, c1z * 0.02, c2x * 0.02, c2z * 0.02);
+        };
+        if (cnt === 3) {
+          emit(ax, az, bx, bz, cx, cz);
+          return;
+        }
+        if (cnt === 1) {
+          let p0x = ax, p0z = az, p0v = av;
+          let p1x = bx, p1z = bz, p1v = bv;
+          let p2x = cx, p2z = cz, p2v = cv;
+          if (inB) { p0x = bx; p0z = bz; p0v = bv; p1x = cx; p1z = cz; p1v = cv; p2x = ax; p2z = az; p2v = av; }
+          else if (inC) { p0x = cx; p0z = cz; p0v = cv; p1x = ax; p1z = az; p1v = av; p2x = bx; p2z = bz; p2v = bv; }
+          const e1 = interpIso(p0x, p0z, p0v, p1x, p1z, p1v);
+          const e2 = interpIso(p0x, p0z, p0v, p2x, p2z, p2v);
+          emit(p0x, p0z, e1.x, e1.z, e2.x, e2.z);
+        } else {
+          let p0x = ax, p0z = az, p0v = av;
+          let p1x = bx, p1z = bz, p1v = bv;
+          let p2x = cx, p2z = cz, p2v = cv;
+          if (!inB) { p0x = bx; p0z = bz; p0v = bv; p1x = cx; p1z = cz; p1v = cv; p2x = ax; p2z = az; p2v = av; }
+          else if (!inC) { p0x = cx; p0z = cz; p0v = cv; p1x = ax; p1z = az; p1v = av; p2x = bx; p2z = bz; p2v = bv; }
+          const e1 = interpIso(p0x, p0z, p0v, p1x, p1z, p1v);
+          const e2 = interpIso(p0x, p0z, p0v, p2x, p2z, p2v);
+          emit(e1.x, e1.z, p1x, p1z, p2x, p2z);
+          emit(e1.x, e1.z, p2x, p2z, e2.x, e2.z);
+        }
+      };
+
+      for (let mz = 0; mz < g - 1; mz++) {
+        const z0 = mb.minZ + mz * cell;
+        const z1 = z0 + cell;
+        if (z1 < -half || z0 > half) continue;
+        const r0 = mz * g;
+        const r1 = r0 + g;
+        for (let mx = 0; mx < g - 1; mx++) {
+          const v00 = cov[r0 + mx];
+          const v10 = cov[r0 + mx + 1];
+          const v01 = cov[r1 + mx];
+          const v11 = cov[r1 + mx + 1];
+          if (v00 < iso && v10 < iso && v01 < iso && v11 < iso) continue;
+          const x0 = mb.minX + mx * cell;
+          const x1 = x0 + cell;
+          if (x1 < -half || x0 > half) continue;
+          pushTriClipped(x0, z0, v00, x0, z1, v01, x1, z0, v10);
+          pushTriClipped(x1, z0, v10, x0, z1, v01, x1, z1, v11);
+          if ((v00 >= iso || v11 >= iso) && sampleStep++ % 16 === 0 && samples.length < 64) {
             samples.push({ x: (x0 + x1) * 0.5, y, z: (z0 + z1) * 0.5 });
           }
         }

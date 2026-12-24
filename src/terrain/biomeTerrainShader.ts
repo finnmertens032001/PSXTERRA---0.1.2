@@ -353,25 +353,46 @@ export function createBiomeTerrainMaterial(
       .replace(
         '#include <map_fragment>',
         `vec2 worldUv = clamp((vBiomeWorldPos.xz + uWorldSizeM * 0.5) / uWorldSizeM, 0.0, 1.0);
-        // Multi-octave rotated organic warp scaled to biome cell size so forest clearings & biome edges
-        // never show stair-stepped squares or 90-degree corners (water banks remain strictly on unwarped worldUv).
         vec2 wp = vBiomeWorldPos.xz;
+        vec2 invS = 1.0 / max(vec2(1.0), vec2(uBiomeTexSize));
+
+        // Sample water bank weights FIRST on exact unwarped worldUv so shorelines, wetlands,
+        // forest floors, and 3D trees all stay locked to the exact same world coordinates.
+        vec2 btc = worldUv * (uBiomeTexSize - 1.0);
+        vec2 btc0 = floor(btc);
+        vec2 bf = btc - btc0;
+        vec2 buv00 = (btc0 + 0.5) * invS;
+        vec2 buv10 = (btc0 + vec2(1.5, 0.5)) * invS;
+        vec2 buv01 = (btc0 + vec2(0.5, 1.5)) * invS;
+        vec2 buv11 = (btc0 + vec2(1.5, 1.5)) * invS;
+        vec2 bk00 = texture2D(uBiomeBankMap, buv00).gb;
+        vec2 bk10 = texture2D(uBiomeBankMap, buv10).gb;
+        vec2 bk01 = texture2D(uBiomeBankMap, buv01).gb;
+        vec2 bk11 = texture2D(uBiomeBankMap, buv11).gb;
+        float w00 = (1.0 - bf.x) * (1.0 - bf.y) * bk00.g;
+        float w10 = bf.x * (1.0 - bf.y) * bk10.g;
+        float w01 = (1.0 - bf.x) * bf.y * bk01.g;
+        float w11 = bf.x * bf.y * bk11.g;
+        float bW = w00 + w10 + w01 + w11;
+
+        // Gentle organic domain warp ONLY away from water banks (eliminates the old 95 m shift
+        // that pushed wetland mud & forest floors far away from ponds, rivers, and real trees).
         vec2 wr1 = vec2(wp.x * 0.80 - wp.y * 0.60, wp.x * 0.60 + wp.y * 0.80);
         vec2 wr2 = vec2(wp.x * 0.36 + wp.y * 0.93, -wp.x * 0.93 + wp.y * 0.36);
-        float warpAmpM = clamp(uBiomeCellM * 1.45, 16.0, 95.0);
+        float nearBankDamp = 1.0 - smoothstep(0.02, 0.25, bW);
+        float warpAmpM = clamp(uBiomeCellM * 0.42, 4.0, 22.0) * nearBankDamp;
         vec2 edgeWarp = (
           vec2(
-            sin(wr1.y * 0.017 + cos(wr1.x * 0.014)) * 0.72 + sin(wr2.x * 0.039 + cos(wr2.y * 0.033)) * 0.34,
-            cos(wr1.x * 0.016 - sin(wr1.y * 0.015)) * 0.72 + cos(wr2.y * 0.037 - sin(wr2.x * 0.031)) * 0.34
+            sin(wr1.y * 0.021 + cos(wr1.x * 0.017)) * 0.68 + sin(wr2.x * 0.047 + cos(wr2.y * 0.039)) * 0.32,
+            cos(wr1.x * 0.019 - sin(wr1.y * 0.018)) * 0.68 + cos(wr2.y * 0.043 - sin(wr2.x * 0.037)) * 0.32
           )
         ) * (warpAmpM / max(200.0, uWorldSizeM));
         vec2 warpedUv = clamp(worldUv + edgeWarp, 0.0, 1.0);
 
-        // 4-tap bilinear biome blending on warped UVs
+        // 4-tap bilinear biome blending on gently warped UVs
         vec2 tc = warpedUv * (uBiomeTexSize - 1.0);
         vec2 tc0 = floor(tc);
         vec2 f = tc - tc0;
-        vec2 invS = 1.0 / max(vec2(1.0), vec2(uBiomeTexSize));
         vec2 uv00 = (tc0 + 0.5) * invS;
         vec2 uv10 = (tc0 + vec2(1.5, 0.5)) * invS;
         vec2 uv01 = (tc0 + vec2(0.5, 1.5)) * invS;
@@ -399,13 +420,27 @@ export function createBiomeTerrainMaterial(
         vec3 c11 = sampleBiomeColor(texture2D(uBiomeBankMap, uv11).r, tileUv, camDist, elevM, hfNorm);
         vec3 col = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 
-        // Mossy forest floor restricted tightly under real tree cover (keeps open edges & clearings green)
+        // Domain-warped organic multi-scale variation (replaces aligned sin*cos checkerboards)
+        vec2 dwA = wp + vec2(
+          sin(wr1.y * 0.031 + cos(wr2.x * 0.023)) * 18.0,
+          cos(wr1.x * 0.029 - sin(wr2.y * 0.027)) * 18.0
+        );
+        vec2 rotSurf = vec2(dwA.x * 0.78 - dwA.y * 0.62, dwA.x * 0.62 + dwA.y * 0.78);
+        vec2 rotFine = vec2(wp.x * 0.44 + wp.y * 0.90, -wp.x * 0.90 + wp.y * 0.44);
+        float orgMacro = texture2D(uGrimeTex, dwA * 0.0085).r;
+        float orgMid = texture2D(uGrimeTex, rotSurf * 0.029 + vec2(0.31, 0.73)).r;
+        float orgFine = texture2D(uGrimeTex, rotFine * 0.088 + vec2(0.17, 0.53)).r;
+        float sPatchA = clamp(orgMacro * 0.62 + orgMid * 0.38, 0.0, 1.0);
+        float sPatchB = clamp(orgMid * 0.58 + orgFine * 0.42, 0.0, 1.0);
+        float sFine = orgFine;
+
+        // Open-ground & wetland surface maps sampled on exact worldUv (aligned with water & trees!)
         float surfWet = 0.0;
         float surfDry = 0.0;
         float surfHeath = 0.0;
         float surfMtn = 0.0;
         if (uHasSurfaceMap > 0.5) {
-          vec4 surfSample = texture2D(uSurfaceMap, warpedUv);
+          vec4 surfSample = texture2D(uSurfaceMap, worldUv);
           surfWet = clamp(surfSample.r, 0.0, 1.0);
           surfDry = clamp(surfSample.g, 0.0, 1.0);
           surfHeath = clamp(surfSample.b, 0.0, 1.0);
@@ -414,64 +449,64 @@ export function createBiomeTerrainMaterial(
 
         // Open-ground & transition biome surface differentiation (wetlands, dry grasslands, heathlands, mountain meadows)
         if (uHasSurfaceMap > 0.5) {
-          float dithSurf = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.14 * (1.0 - smoothstep(65.0, 145.0, camDist));
-          vec2 rotSurf = vec2(wp.x * 0.78 - wp.y * 0.62, wp.x * 0.62 + wp.y * 0.78);
-          float sPatchA = sin(wp.x * 0.068 + cos(wp.y * 0.059)) * cos(wp.y * 0.072 - sin(wp.x * 0.051)) * 0.5 + 0.5;
-          float sPatchB = sin(rotSurf.x * 0.155 - cos(rotSurf.y * 0.141)) * 0.5 + 0.5;
-          float sFine = sin(wp.x * 0.33 + wp.y * 0.29) * 0.5 + 0.5;
+          float dithSurf = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(65.0, 145.0, camDist));
 
           // Dry grassland: muted straw-olive grass with sparse warm earth break-up (never desert sand)
-          if (surfDry > 0.08) {
-            float dryW = smoothstep(0.18, 0.82, surfDry + dithSurf * 0.5);
+          if (surfDry > 0.06) {
+            float dryW = smoothstep(0.14, 0.86, surfDry + (sPatchA - 0.5) * 0.18 + dithSurf * 0.4);
             vec3 drySoil = sampleMainGround(vec2(0.5, 0.0), rotSurf * 0.092 + vec2(0.23, 0.41)) * vec3(0.96, 0.90, 0.68);
             vec3 dryGrass = col * vec3(1.08, 1.00, 0.72);
-            float bareMask = smoothstep(0.68, 0.94, sPatchA * 0.58 + sFine * 0.42 + dithSurf);
-            col = mix(col, mix(dryGrass, drySoil, bareMask * 0.38), dryW * 0.64);
+            float bareMask = smoothstep(0.64, 0.92, sPatchA * 0.58 + sFine * 0.42 + dithSurf);
+            col = mix(col, mix(dryGrass, drySoil, bareMask * 0.36), dryW * 0.64);
           }
 
           // Heathland / shrubland: muted olive-heather and peaty scrub floor with cool moss pockets
-          if (surfHeath > 0.10) {
-            float heathW = smoothstep(0.20, 0.86, surfHeath + dithSurf * 0.5);
+          if (surfHeath > 0.08) {
+            float heathW = smoothstep(0.16, 0.88, surfHeath + (sPatchB - 0.5) * 0.16 + dithSurf * 0.4);
             vec3 scrubTex = sampleMainGround(vec2(0.0, 0.5), rotSurf * 0.115 + vec2(0.41, 0.17));
-            vec3 heathTone = mix(vec3(0.92, 0.86, 0.72), vec3(0.84, 0.78, 0.82), smoothstep(0.54, 0.88, sPatchB));
+            vec3 heathTone = mix(vec3(0.92, 0.86, 0.72), vec3(0.84, 0.78, 0.82), smoothstep(0.50, 0.86, sPatchB));
             col = mix(col, scrubTex * heathTone * (0.86 + sFine * 0.22), heathW * 0.44);
           }
 
           // Mountain meadow: cooler fresh upland green turf with subtle alpine moss & herb variation
-          if (surfMtn > 0.10) {
-            float mtnW = smoothstep(0.20, 0.86, surfMtn + dithSurf * 0.4);
+          if (surfMtn > 0.08) {
+            float mtnW = smoothstep(0.16, 0.88, surfMtn + dithSurf * 0.35);
             vec3 mtnTurf = col * mix(vec3(0.86, 1.02, 0.88), vec3(0.96, 1.06, 0.82), sPatchA);
             col = mix(col, mtnTurf, mtnW * 0.42);
           }
 
-          // Wetlands / marshes: damp dark organic soil, irregular muddy pools/patches & mossy olive hummocks
-          if (surfWet > 0.08) {
-            float wetW = smoothstep(0.18, 0.82, surfWet + dithSurf * 0.6);
+          // Wetlands / marshes: gradual transition through lush wet grass -> mossy hummocks -> dark damp mud/peat
+          if (surfWet > 0.05) {
+            float wetBreak = (sPatchA - 0.5) * 0.22 + (sPatchB - 0.5) * 0.12;
+            float wetOuter = smoothstep(0.08, 0.56, surfWet + wetBreak * 0.75 + dithSurf * 0.4);
+            float wetInner = smoothstep(0.32, 0.88, surfWet + wetBreak + dithSurf * 0.5);
             vec3 mudTex = sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.12);
             vec3 bogMoss = sampleMainGround(vec2(0.5, 0.5), rotSurf * 0.086 + vec2(0.13, 0.67)) * vec3(0.68, 0.94, 0.56);
-            float mudPool = smoothstep(0.52, 0.86, (1.0 - sPatchA) * 0.62 + sPatchB * 0.38 + dithSurf);
-            float hummock = smoothstep(0.48, 0.82, sPatchA * 0.66 + sFine * 0.34);
-            vec3 marshCol = mix(col * vec3(0.76, 0.88, 0.72), bogMoss, hummock * 0.58);
-            // Darken damp mud slightly (matte PSX look, no glossy PBR sheen)
-            marshCol = mix(marshCol, mudTex * vec3(0.72, 0.70, 0.60), mudPool * 0.68);
-            col = mix(col, marshCol, wetW * 0.74);
+            vec3 wetGrass = col * vec3(0.78, 0.94, 0.68);
+            float hummock = smoothstep(0.46, 0.82, sPatchA * 0.64 + sFine * 0.36);
+            float mudPool = smoothstep(0.52, 0.86, (1.0 - sPatchA) * 0.60 + sPatchB * 0.40 + dithSurf * 0.5);
+            vec3 marshCol = mix(wetGrass, bogMoss, hummock * 0.62);
+            marshCol = mix(marshCol, mudTex * vec3(0.70, 0.69, 0.58), mudPool * 0.66 * wetInner);
+            col = mix(col, marshCol, mix(wetOuter * 0.52, 0.78, wetInner));
           }
         }
 
         if (uHasEcoMap > 0.5) {
-          vec4 eco = texture2D(uEcoMap, warpedUv);
+          // Sample forest-floor eco map on exact worldUv so moss/litter sits strictly under actual 3D trees
+          vec4 eco = texture2D(uEcoMap, worldUv);
           vec3 ecoTint = clamp(eco.rgb * (1.0 / 0.83), vec3(0.72), vec3(1.22));
           // Allow subtle warm leaf-litter undertones under broadleaf stands without orange wash
           ecoTint.r = min(ecoTint.r, ecoTint.g * 1.18);
           float ecoW = clamp(eco.a, 0.0, 1.0);
           vec3 floorTex = sampleForestGroundLayered(vBiomeWorldPos.xz, camDist, elevM);
           // Darken forest floor into damp peaty moss inside wetland woods
-          if (surfWet > 0.25) {
+          if (surfWet > 0.18) {
             vec3 wetMud = sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.08) * vec3(0.68, 0.68, 0.58);
-            floorTex = mix(floorTex * vec3(0.78, 0.90, 0.74), wetMud, smoothstep(0.32, 0.84, surfWet) * 0.42);
+            floorTex = mix(floorTex * vec3(0.78, 0.90, 0.74), wetMud, smoothstep(0.28, 0.84, surfWet) * 0.44);
           }
-          float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.14 * (1.0 - smoothstep(65.0, 140.0, camDist));
-          float ecoBlend = clamp(smoothstep(0.52, 0.94, ecoW + dithEco), 0.0, 1.0);
+          float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(65.0, 140.0, camDist));
+          float ecoBreak = (sPatchB - 0.5) * 0.16;
+          float ecoBlend = clamp(smoothstep(0.32, 0.90, ecoW + ecoBreak + dithEco), 0.0, 1.0);
           col = mix(col, floorTex * ecoTint, ecoBlend * 0.68);
         }
 
@@ -488,36 +523,26 @@ export function createBiomeTerrainMaterial(
         vec3 grimeFine = mix(vec3(0.78), texture2D(uGrimeTex, vBiomeWorldPos.xz * 0.14).rgb, fineGrimeFade);
         col *= clamp(mix(vec3(1.0), grime * grimeFine * 2.02, 0.34), vec3(0.72), vec3(1.24));
 
-        // Smooth beaches & banks on EXACT unwarped UVs (water never moves!) with true 4-tap weighted blending
-        // across gravel, sand, mud, rock, and reeds
-        vec2 btc = worldUv * (uBiomeTexSize - 1.0);
-        vec2 btc0 = floor(btc);
-        vec2 bf = btc - btc0;
-        vec2 buv00 = (btc0 + 0.5) * invS;
-        vec2 buv10 = (btc0 + vec2(1.5, 0.5)) * invS;
-        vec2 buv01 = (btc0 + vec2(0.5, 1.5)) * invS;
-        vec2 buv11 = (btc0 + vec2(1.5, 1.5)) * invS;
-        vec2 bk00 = texture2D(uBiomeBankMap, buv00).gb;
-        vec2 bk10 = texture2D(uBiomeBankMap, buv10).gb;
-        vec2 bk01 = texture2D(uBiomeBankMap, buv01).gb;
-        vec2 buvW = bf;
-        vec2 bk11 = texture2D(uBiomeBankMap, buv11).gb;
-        float w00 = (1.0 - buvW.x) * (1.0 - buvW.y) * bk00.g;
-        float w10 = buvW.x * (1.0 - buvW.y) * bk10.g;
-        float w01 = (1.0 - buvW.x) * buvW.y * bk01.g;
-        float w11 = buvW.x * buvW.y * bk11.g;
-        float bW = w00 + w10 + w01 + w11;
-        if (bW > 0.01) {
+        // Distance-based organic shoreline transition (water -> wet mud/sand -> damp soil/reeds -> wet grass -> meadow)
+        if (bW > 0.005) {
           vec3 bSum = vec3(0.0);
           if (w00 > 0.002) bSum += sampleBankColor(bk00.r, tileUv) * w00;
           if (w10 > 0.002) bSum += sampleBankColor(bk10.r, tileUv) * w10;
           if (w01 > 0.002) bSum += sampleBankColor(bk01.r, tileUv) * w01;
           if (w11 > 0.002) bSum += sampleBankColor(bk11.r, tileUv) * w11;
           vec3 bCol = bSum / max(0.001, bW);
-          // Soft wet-edge transition on real shorelines without harsh dark centers
-          float wetEdge = smoothstep(0.65, 1.0, bW);
-          bCol *= mix(1.0, 0.90, wetEdge);
-          col = mix(col, bCol, clamp(bW, 0.0, 1.0));
+          // Organic transition width variation along shoreline so edges are never uniform ruler-lines
+          float widthVar = mix(0.76, 1.32, sPatchA * 0.65 + sPatchB * 0.35);
+          float bShaped = clamp(bW * widthVar, 0.0, 1.0);
+          float dampHalo = smoothstep(0.02, 0.42, bShaped);
+          float shoreCore = smoothstep(0.18, 0.78, bShaped);
+          float wetEdge = smoothstep(0.62, 1.0, bW);
+          // Outer lush wet-grass / damp soil rim bridging seamlessly into meadow or forest
+          vec3 dampSoilTint = mix(col * vec3(0.76, 0.88, 0.68), bCol * vec3(0.92, 0.90, 0.82), 0.34);
+          col = mix(col, dampSoilTint, dampHalo * 0.68);
+          // Inner wet sand / mud / gravel / reed shoreline
+          bCol *= mix(1.0, 0.86, wetEdge);
+          col = mix(col, bCol, shoreCore);
         }
 
         // Side-projected cracked cliff rock on steep slopes (suppressed on gentle natural riverbanks)
@@ -776,7 +801,7 @@ export function createBiomeTerrainMaterial(
             vec3 humusSoil = sampleMainGround(vec2(0.5, 0.0), vBiomeWorldPos.xz * 0.125) * 1.05;
             vec3 mossCarpet = sampleMainGround(vec2(0.5, 0.5), vBiomeWorldPos.xz * 0.13) * vec3(0.74, 1.08, 0.62);
 
-            float mossNoise = sin(vBiomeWorldPos.x * 0.14 + cos(vBiomeWorldPos.z * 0.13)) * cos(vBiomeWorldPos.z * 0.17) * 0.5 + 0.5;
+            float mossNoise = texture2D(uGrimeTex, litRot * 0.042 + vec2(0.19, 0.61)).r;
             float wLeaf = max(0.0, lit.r);
             float wNeedle = max(0.0, lit.g);
             float wMoss = max(0.0, lit.b) * smoothstep(0.24, 0.78, mossNoise + dithLit);
@@ -801,8 +826,8 @@ export function createBiomeTerrainMaterial(
           float patchMask = 1.0 - smoothstep(0.28, 0.68, litterStrength);
           float altMeadow = 1.0 - smoothstep(uTreeLineM * 0.78, uTreeLineM * 1.06, elevM);
           float snowFade = 1.0 - smoothstep(0.05, 0.20, snowMask);
-          float nMacro = sin(vBiomeWorldPos.x * 0.024 + cos(vBiomeWorldPos.z * 0.021)) * cos(vBiomeWorldPos.z * 0.027) * 0.5 + 0.5;
-          float nSub = sin(vBiomeWorldPos.x * 0.072 - vBiomeWorldPos.z * 0.064) * 0.5 + 0.5;
+          float nMacro = texture2D(uGrimeTex, dwA * 0.0062 + vec2(0.37, 0.13)).r;
+          float nSub = texture2D(uGrimeTex, rotSurf * 0.021 + vec2(0.71, 0.29)).r;
           float ygPatch = smoothstep(0.68, 0.92, nMacro * 0.7 + nSub * 0.3);
           float lushPatch = smoothstep(0.36, 0.78, (1.0 - nMacro) * 0.65 + nSub * 0.35);
           // Subtle fresh green, olive, and sparse yellow-green meadow shifts
@@ -815,7 +840,7 @@ export function createBiomeTerrainMaterial(
         if (uHasEcoMap > 0.5) {
           float ecoFarCanopy = smoothstep(520.0, 1400.0, camDist);
           if (ecoFarCanopy > 0.01 && cliffMask < 0.95 && bankFactor < 0.85) {
-            float ecoWFar = texture2D(uEcoMap, warpedUv).a;
+            float ecoWFar = texture2D(uEcoMap, worldUv).a;
             vec3 forestFarTone = mix(vec3(0.032, 0.062, 0.028), vec3(0.095, 0.125, 0.145), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
             float maskFar = ecoWFar * ecoFarCanopy * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);
             col = mix(col, forestFarTone, maskFar * 0.38);

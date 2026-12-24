@@ -537,10 +537,25 @@ export function computePondLake(
   if (edit.mode === 'polygon' && edit.outline.length >= 3) {
     outline = edit.outline;
   } else {
-    const segs = 28;
-    const r = Math.max(8, edit.radiusM);
+    // Deterministic subtle organic shoreline variation for circular ponds (polygon edits stay exact)
+    let h = 2166136261 >>> 0;
+    for (let k = 0; k < edit.id.length; k++) {
+      h ^= edit.id.charCodeAt(k);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    const p1 = ((h & 0xffff) / 65535) * Math.PI * 2;
+    const p2 = (((h >>> 16) & 0xffff) / 65535) * Math.PI * 2;
+    const p3 = ((Math.imul(h, 2654435761) >>> 16) / 65535) * Math.PI * 2;
+    const segs = 36;
+    const baseR = Math.max(8, edit.radiusM);
     for (let i = 0; i < segs; i++) {
       const ang = (i / segs) * Math.PI * 2;
+      const wobble =
+        1.0 +
+        0.09 * Math.sin(ang * 2 + p1) +
+        0.06 * Math.sin(ang * 3 + p2) +
+        0.035 * Math.cos(ang * 5 + p3);
+      const r = Math.max(6, baseR * wobble);
       outline.push({ x: edit.center.x + Math.cos(ang) * r, z: edit.center.z + Math.sin(ang) * r });
     }
   }

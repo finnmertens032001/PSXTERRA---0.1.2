@@ -1266,7 +1266,7 @@ export function buildRiversAndCarve(
           const spd = lerp(a.speed, b.speed, t);
           const floorR = halfW * floorMult;
           const outerR = floorR + Math.max(12, halfW * slopeApronMult);
-          const bPad = Math.max(spacingM * 1.2, (5.5 + halfW * 0.42) * beachMult);
+          const bPad = Math.max(spacingM * 1.6, (7.5 + halfW * 0.55) * beachMult);
           const smoothBandM = Math.max(24, Math.min(68, halfW * 0.9));
           if (dist > outerR + bPad && shoreDist > Math.max(bankCoreM, smoothBandM)) continue;
 
@@ -1491,14 +1491,17 @@ export function buildRiversAndCarve(
       if (bestW <= 0.02) continue;
 
       const b = biomeMask[idx];
+      const wx = -half + (x / Math.max(1, gridSize - 1)) * sizeM;
+      const wz = -half + (z / Math.max(1, gridSize - 1)) * sizeM;
+      const shorePatch = Math.sin(wx * 0.043 + Math.cos(wz * 0.037)) * 0.5 + 0.5;
       let bank: number;
       if (slopeDeg > 23) {
         bank = BANK_ROCK;
       } else if (spd > 1.75 || (altNorm > 0.48 && spd > 0.95)) {
         bank = BANK_GRAVEL;
-      } else if (spd < 0.72 && slopeDeg < 9.5 && altNorm < 0.55 && bestW > 0.52) {
+      } else if (spd < 0.78 && slopeDeg < 10.5 && altNorm < 0.58 && bestW > (0.36 + shorePatch * 0.24)) {
         bank = BANK_REEDS;
-      } else if (b === BIOME_SAND || altNorm < 0.16) {
+      } else if (b === BIOME_SAND || (altNorm < 0.16 && shorePatch > 0.35)) {
         bank = BANK_SAND;
       } else {
         bank = BANK_MUD;

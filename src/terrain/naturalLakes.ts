@@ -146,12 +146,62 @@ function isInsideExistingLake(lake: ComputedLakeMesh, wx: number, wz: number): b
   return false;
 }
 
+function smoothOrganicLakeMask(
+  mask: Uint8Array,
+  sqGrid: number,
+  minX: number,
+  minZ: number,
+  spacingM: number,
+  levelM: number,
+  baseHeights: Float32Array,
+  gridSize: number,
+  sizeM: number,
+): void {
+  if (sqGrid < 5) return;
+  const tmp = new Uint8Array(mask.length);
+  const maxTerrainM = levelM + 0.06;
+  for (let pass = 0; pass < 2; pass++) {
+    tmp.set(mask);
+    for (let lz = 1; lz < sqGrid - 1; lz++) {
+      const row = lz * sqGrid;
+      const wz = minZ + lz * spacingM;
+      for (let lx = 1; lx < sqGrid - 1; lx++) {
+        const idx = row + lx;
+        const ortho =
+          mask[idx - 1] + mask[idx + 1] + mask[idx - sqGrid] + mask[idx + sqGrid];
+        const diag =
+          mask[idx - sqGrid - 1] +
+          mask[idx - sqGrid + 1] +
+          mask[idx + sqGrid - 1] +
+          mask[idx + sqGrid + 1];
+        const score = ortho * 2 + diag; // max 12
+        if (mask[idx] === 1) {
+          // Prune isolated 1-pixel spikes & protruding sharp corners
+          if (ortho <= 1 || score <= 3) {
+            tmp[idx] = 0;
+          }
+        } else if (score >= 7 && ortho >= 2) {
+          // Fill concave stair-step notches only where real terrain stays contained below levelM
+          const wx = minX + lx * spacingM;
+          const h = sampleHeightfieldWorld(baseHeights, gridSize, sizeM, wx, wz);
+          if (h < maxTerrainM) {
+            tmp[idx] = 1;
+          }
+        }
+      }
+    }
+    mask.set(tmp);
+  }
+}
+
 function buildCompactSquareMask(
   cells: ReadonlyArray<number>,
   gridSize: number,
   sizeM: number,
   halfM: number,
   spacingM: number,
+  levelM: number,
+  baseHeights: Float32Array,
 ): { mask: Uint8Array; maskBounds: { minX: number; minZ: number; sizeM: number; gridSize: number }; outline: Vec2[] } {
   let minGx = gridSize - 1;
   let maxGx = 0;
@@ -192,6 +242,9 @@ function buildCompactSquareMask(
       mask[lz * sqGrid + lx] = 1;
     }
   }
+
+  // Soften raw grid-stairstep corners organically while respecting terrain containment
+  smoothOrganicLakeMask(mask, sqGrid, minX, minZ, spacingM, levelM, baseHeights, gridSize, sizeM);
 
   // Compact perimeter outline for 2D map drawing
   const outline: Vec2[] = [];
@@ -626,22 +679,50 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
 
       const levelM = transformElevWithSliders(minSpillRaw, minElev, maxElev, sliders) - 0.1;
 
-      // Refine onto inner heightfield strictly below levelM (exact terrain contour fit!)
+      // Refine onto inner heightfield strictly below levelM using bilinear coarse depression depth
+      // (avoids stamping hard 290 m rectangular coarse grid boxes onto lake shorelines!)
       const fineCells: number[] = [];
       let overlapExisting = 0;
       let sumX = 0;
       let sumZ = 0;
+      const aHalf = analysis.spanM * 0.5;
+      const invASpan = (an - 1) / Math.max(1, analysis.spanM);
       for (let gz = 0; gz < gridSize; gz++) {
         const wz = -halfM + (gz / (gridSize - 1)) * sizeM;
-        const az = clamp(Math.round(((wz + analysis.spanM * 0.5) / analysis.spanM) * (an - 1)), 0, an - 1);
+        const faz = clamp((wz + aHalf) * invASpan, 0, an - 1.0001);
+        const az0 = Math.floor(faz);
+        const tz = faz - az0;
+        const rA0 = az0 * an;
+        const rA1 = rA0 + an;
         const row = gz * gridSize;
         for (let gx = 0; gx < gridSize; gx++) {
           const idx = row + gx;
           if (baseHeights[idx] >= levelM) continue;
           const wx = -halfM + (gx / (gridSize - 1)) * sizeM;
-          const ax = clamp(Math.round(((wx + analysis.spanM * 0.5) / analysis.spanM) * (an - 1)), 0, an - 1);
-          const ai = az * an + ax;
-          if (aCompId[ai] !== compId || analysis.filledDem[ai] - analysis.rawDem[ai] < 0.75) continue;
+          const fax = clamp((wx + aHalf) * invASpan, 0, an - 1.0001);
+          const ax0 = Math.floor(fax);
+          const tx = fax - ax0;
+          const i00 = rA0 + ax0;
+          const i10 = i00 + 1;
+          const i01 = rA1 + ax0;
+          const i11 = i01 + 1;
+          // Require this inner cell to be influenced by the same basin component with smooth bilinear falloff
+          const w00 = aCompId[i00] === compId ? (1 - tx) * (1 - tz) : 0;
+          const w10 = aCompId[i10] === compId ? tx * (1 - tz) : 0;
+          const w01 = aCompId[i01] === compId ? (1 - tx) * tz : 0;
+          const w11 = aCompId[i11] === compId ? tx * tz : 0;
+          const compW = w00 + w10 + w01 + w11;
+          if (compW < 0.25) continue;
+          const d00 = aCompId[i00] === compId ? Math.max(0, analysis.filledDem[i00] - analysis.rawDem[i00]) : 0;
+          const d10 = aCompId[i10] === compId ? Math.max(0, analysis.filledDem[i10] - analysis.rawDem[i10]) : 0;
+          const d01 = aCompId[i01] === compId ? Math.max(0, analysis.filledDem[i01] - analysis.rawDem[i01]) : 0;
+          const d11 = aCompId[i11] === compId ? Math.max(0, analysis.filledDem[i11] - analysis.rawDem[i11]) : 0;
+          const interpDep =
+            d00 * (1 - tx) * (1 - tz) +
+            d10 * tx * (1 - tz) +
+            d01 * (1 - tx) * tz +
+            d11 * tx * tz;
+          if (interpDep < 0.62) continue;
           for (let li = 0; li < existingLakes.length; li++) {
             if (isInsideExistingLake(existingLakes[li], wx, wz)) {
               overlapExisting++;
@@ -704,7 +785,7 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
     }
     if (tooClose) continue;
 
-    const packed = buildCompactSquareMask(c.cells, gridSize, sizeM, halfM, spacingM);
+    const packed = buildCompactSquareMask(c.cells, gridSize, sizeM, halfM, spacingM, c.levelM, baseHeights);
     accepted.push({
       editId: `auto-lake-${c.seedKey}`,
       type: 'fillLake',

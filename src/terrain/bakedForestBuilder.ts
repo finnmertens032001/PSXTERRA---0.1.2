@@ -281,33 +281,55 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         continue;
       }
 
-      // Sparse riparian willow/alder fringe right behind moist river/lake banks
+      // Organic shoreline noise so forest clearings around ponds/lakes/rivers never form uniform rings
+      const shoreWobble =
+        (fbm2D(wx * 0.013, wz * 0.013, 2, seed + 6143) - 0.5) * 8.0 +
+        (fbm2D(wx * 0.031, wz * 0.031, 2, seed + 7919) - 0.5) * 4.0;
+      const isMoistBank = bank === BANK_MUD || bank === BANK_REEDS || bank === BANK_SAND;
+      const isRiparianForest = fType === FOREST_TYPE_WETLAND || fType === FOREST_TYPE_RIPARIAN;
+
+      // Sparse riparian willow/alder/birch fringe along moist river/lake/pond banks
       if (
         Number.isFinite(sdfD) &&
-        sdfD >= 5.2 &&
-        sdfD <= 18.0 &&
+        sdfD >= 4.2 + shoreWobble * 0.25 &&
+        sdfD <= 24.0 + shoreWobble * 0.5 &&
         bw > 0 &&
         elev < treeLineM * 0.72 &&
-        (bank === BANK_MUD || bank === BANK_REEDS || bank === BANK_SAND) &&
-        ecoEdge < 0.25
+        isMoistBank &&
+        ecoEdge < 0.34
       ) {
         const rn = fbm2D(wx * 0.011, wz * 0.011, 2, seed + 6143);
-        if (rn > 0.54) {
-          const rd = clamp((rn - 0.54) * 0.85, 0.07, 0.26);
+        const shoreFade = clamp((sdfD - (4.0 + shoreWobble * 0.2)) / 5.5, 0, 1);
+        const outerFade = clamp((25.0 + shoreWobble * 0.5 - sdfD) / 9.0, 0, 1);
+        const ripGate = shoreFade * outerFade;
+        if (rn > 0.44 && ripGate > 0.08) {
+          const rd = clamp((rn - 0.44) * 0.82 * ripGate, 0.05, 0.30);
           density[idx] = Math.round(rd * 255);
-          species[idx] = SPECIES_WILLOW;
+          species[idx] = rn > 0.72 ? SPECIES_WILLOW : rn > 0.58 ? SPECIES_ALDER : SPECIES_BIRCH;
           forestType[idx] = FOREST_TYPE_RIPARIAN;
           heightScale[idx] = Math.round(clamp(0.45 + rn * 0.35, 0.25, 0.85) * 255);
           heightFactor[idx] = Math.round(clamp(0.55 + rn * 0.35, 0.40, 0.90) * 255);
-          shrubDensity[idx] = Math.round(clamp(0.44 + rn * 0.32, 0.25, 0.80) * 255);
+          shrubDensity[idx] = Math.round(clamp(0.46 + rn * 0.34, 0.25, 0.85) * 255);
           sum += rd;
           continue;
         }
       }
 
-      // Keep dry beaches and very close water margins tree-free (alder/willow wetlands allow slightly moister margins)
-      const bankLimit = fType === FOREST_TYPE_WETLAND || fType === FOREST_TYPE_RIPARIAN ? 135 : 95;
-      if (sdfD < (fType === FOREST_TYPE_WETLAND ? 5.6 : 8.5) || bw > bankLimit) {
+      // Smooth organic water-proximity density ramp (replaces hard knife-edge wall around ponds/lakes/rivers)
+      const nearClearM = (isRiparianForest ? 4.2 : 6.2) + shoreWobble * 0.32;
+      const fullForestM = (isRiparianForest ? 13.5 : 22.0) + shoreWobble * 0.65;
+      const sdfRampT = Number.isFinite(sdfD)
+        ? clamp((sdfD - nearClearM) / Math.max(4.0, fullForestM - nearClearM), 0, 1)
+        : 1.0;
+      const sdfDensityMult = sdfRampT * sdfRampT * (3 - 2 * sdfRampT);
+      const bankSoftLimit = isRiparianForest ? 175 : 135;
+      const bankFullLimit = isRiparianForest ? 80 : 48;
+      const bankRampT = clamp((bankSoftLimit - bw) / Math.max(16, bankSoftLimit - bankFullLimit), 0, 1);
+      const bankDensityMult = bankRampT * bankRampT * (3 - 2 * bankRampT);
+      const waterEdgeMult = Math.min(sdfDensityMult, bankDensityMult);
+      if (waterEdgeMult <= 0.01) {
+        // Keep reeds/shrubs alive right along moist shoreline aprons
+        shrubDensity[idx] = Math.round(clamp(Math.max(0.32, ecoShrub * 0.85), 0.22, 0.82) * 255);
         continue;
       }
 
@@ -317,7 +339,7 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
 
       if (!kz.allowTallTrees && kz.dwarfPinePatch >= 0.16) {
         // Patchy subalpine krummholz dwarf mountain pine hugging & slightly crossing wavy treeline
-        const d = clamp(kz.dwarfPinePatch * 0.56 * slopeEase, 0.08, 0.58);
+        const d = clamp(kz.dwarfPinePatch * 0.56 * slopeEase * waterEdgeMult, 0.04, 0.58);
         density[idx] = Math.round(d * 255);
         forestType[idx] = FOREST_TYPE_ALPINE;
         species[idx] = SPECIES_DWARF_PINE;
@@ -338,29 +360,33 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
               ? 0.24
               : clamp(0.45 + (standNoise - 0.44) * 1.15, 0.45, 0.86)
             : 1.0;
-        const d = clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod, 0, 0.98);
+        const d = clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult, 0, 0.98);
+        const blendToRiparian = isMoistBank && waterEdgeMult < 0.72 && elev < treeLineM * 0.72;
         density[idx] = Math.round(d * 255);
-        forestType[idx] = fType;
+        forestType[idx] = blendToRiparian && detail > 0.32 ? FOREST_TYPE_RIPARIAN : fType;
         species[idx] =
-          fType === FOREST_TYPE_NONE
-            ? (kz.altRatio > 0.78 ? SPECIES_DWARF_PINE : detail > 0.5 ? SPECIES_BIRCH : SPECIES_BROADLEAF)
-            : kz.upperForest > 0.35 && fType !== FOREST_TYPE_ALPINE
-              ? (detail > 0.78
-                  ? SPECIES_DWARF_PINE
-                  : fType === FOREST_TYPE_MOUNTAIN_CONIFER
-                    ? speciesForForestType(fType, detail)
-                    : SPECIES_CONIFER)
-              : speciesForForestType(fType, detail);
+          blendToRiparian && detail > 0.28
+            ? (detail > 0.74 ? SPECIES_WILLOW : detail > 0.50 ? SPECIES_ALDER : detail > 0.38 ? SPECIES_BIRCH : SPECIES_ASPEN)
+            : fType === FOREST_TYPE_NONE
+              ? (kz.altRatio > 0.78 ? SPECIES_DWARF_PINE : detail > 0.5 ? SPECIES_BIRCH : SPECIES_BROADLEAF)
+              : kz.upperForest > 0.35 && fType !== FOREST_TYPE_ALPINE
+                ? (detail > 0.78
+                    ? SPECIES_DWARF_PINE
+                    : fType === FOREST_TYPE_MOUNTAIN_CONIFER
+                      ? speciesForForestType(fType, detail)
+                      : SPECIES_CONIFER)
+                : speciesForForestType(fType, detail);
 
-        // Mature height variation in cores; upper-forest spruces gradually shrink toward treeline
-        const baseVar = b === BIOME_FOREST ? 0.56 + standNoise * 0.42 : 0.48 + standNoise * 0.38;
+        // Mature height variation in cores; trees near water margins naturally taper slightly younger/shorter
+        const shoreHeightTaper = 0.72 + 0.28 * waterEdgeMult;
+        const baseVar = (b === BIOME_FOREST ? 0.56 + standNoise * 0.42 : 0.48 + standNoise * 0.38) * shoreHeightTaper;
         const spScale =
           species[idx] === SPECIES_DWARF_PINE
             ? clamp(0.24 + kz.dwarfPinePatch * 0.34, 0.22, 0.58)
             : clamp(baseVar, 0.30, 1.0);
         heightScale[idx] = Math.round(spScale * 255);
-        heightFactor[idx] = Math.round(clamp(ecoHeight * (fType === FOREST_TYPE_ALPINE ? 1.0 : kz.spruceHeightScale), 0.16, 1.0) * 255);
-        shrubDensity[idx] = Math.round(clamp(Math.max(ecoShrub, kz.subalpine * 0.78) * slopeEase + (detail - 0.5) * 0.14, 0.12, 0.95) * 255);
+        heightFactor[idx] = Math.round(clamp(ecoHeight * shoreHeightTaper * (fType === FOREST_TYPE_ALPINE ? 1.0 : kz.spruceHeightScale), 0.16, 1.0) * 255);
+        shrubDensity[idx] = Math.round(clamp(Math.max(ecoShrub, kz.subalpine * 0.78, (1 - waterEdgeMult) * 0.58) * slopeEase + (detail - 0.5) * 0.14, 0.12, 0.95) * 255);
         sum += d;
       } else if (b === BIOME_GRASS || b === BIOME_SOIL) {
         // Open meadow ground: keep grass/shrubs lively even where trees are absent
