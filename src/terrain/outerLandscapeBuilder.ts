@@ -83,6 +83,9 @@ export interface BuildOuterLandscapeParams {
   ecology?: MapEcologySnapshot;
   rivers: ReadonlyArray<MapRiverPath>;
   seaLevelY: number | null;
+  oceanLevelY?: number | null;
+  oceanMask?: Uint8Array;
+  oceanMaskSize?: number;
   minElev: number;
   maxElev: number;
   sliders: MapSliderParams;
@@ -518,6 +521,9 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
     ecology,
     rivers,
     seaLevelY,
+    oceanLevelY = null,
+    oceanMask,
+    oceanMaskSize = 0,
     minElev,
     maxElev,
     sliders,
@@ -730,12 +736,100 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
         if (seaLevelY !== null && h <= seaLevelY + 0.4) {
           const prevW = outerWater[idx];
           outerWater[idx] = Number.isFinite(prevW) ? Math.max(prevW, seaLevelY) : seaLevelY;
+          if (h > seaLevelY - 0.8) h = seaLevelY - 0.8;
         }
       }
 
       outerHeights[idx] = h;
       if (h < outMin) outMin = h;
       if (h > outMax) outMax = h;
+    }
+  }
+
+  // 1b. Border-seeded flood-fill for confirmed ocean/sea so seas extend seamlessly to the horizon
+  //     without flooding inland valleys behind ridges or hills.
+  const hasOuterOcean =
+    !!oceanMask &&
+    oceanMaskSize >= 2 &&
+    oceanMask.length >= oceanMaskSize * oceanMaskSize &&
+    oceanLevelY !== null &&
+    Number.isFinite(oceanLevelY);
+  if (hasOuterOcean && oceanMask && oceanLevelY !== null) {
+    const outerCellM = outerSpanM / (gSize - 1);
+    const totalOuter = gSize * gSize;
+    const vis = new Uint8Array(totalOuter);
+    const q = new Int32Array(totalOuter);
+    let head = 0;
+    let tail = 0;
+    const maxOceanH = oceanLevelY + 0.85;
+
+    const sampleInnerOcean = (wx: number, wz: number): boolean => {
+      const cx = clamp(wx, -halfM, halfM);
+      const cz = clamp(wz, -halfM, halfM);
+      const fx = clamp(((cx + halfM) / sizeM) * (oceanMaskSize - 1), 0, oceanMaskSize - 1);
+      const fz = clamp(((cz + halfM) / sizeM) * (oceanMaskSize - 1), 0, oceanMaskSize - 1);
+      const x0 = Math.floor(fx);
+      const z0 = Math.floor(fz);
+      const x1 = Math.min(oceanMaskSize - 1, x0 + 1);
+      const z1 = Math.min(oceanMaskSize - 1, z0 + 1);
+      const tx = fx - x0;
+      const tz = fz - z0;
+      const v00 = oceanMask[z0 * oceanMaskSize + x0] === 1 ? 1 : 0;
+      const v10 = oceanMask[z0 * oceanMaskSize + x1] === 1 ? 1 : 0;
+      const v01 = oceanMask[z1 * oceanMaskSize + x0] === 1 ? 1 : 0;
+      const v11 = oceanMask[z1 * oceanMaskSize + x1] === 1 ? 1 : 0;
+      return lerp(lerp(v00, v10, tx), lerp(v01, v11, tx), tz) >= 0.5;
+    };
+
+    for (let gz = 0; gz < gSize; gz++) {
+      const wz = -outerHalfM + gz * outerCellM;
+      for (let gx = 0; gx < gSize; gx++) {
+        const wx = -outerHalfM + gx * outerCellM;
+        const overX = Math.max(0, Math.abs(wx) - halfM);
+        const overZ = Math.max(0, Math.abs(wz) - halfM);
+        const distOut = Math.hypot(overX, overZ);
+        if (distOut > outerCellM * 1.6) continue;
+        if (!sampleInnerOcean(wx, wz)) continue;
+        const idx = gz * gSize + gx;
+        if (!vis[idx]) {
+          vis[idx] = 1;
+          q[tail++] = idx;
+        }
+      }
+    }
+
+    while (head < tail) {
+      const u = q[head++];
+      const ux = u % gSize;
+      const uz = (u / gSize) | 0;
+      const wx = -outerHalfM + ux * outerCellM;
+      const wz = -outerHalfM + uz * outerCellM;
+      const outside = Math.abs(wx) >= halfM - outerCellM * 0.5 || Math.abs(wz) >= halfM - outerCellM * 0.5;
+      if (outside) {
+        const prevW = outerWater[u];
+        outerWater[u] = Number.isFinite(prevW) ? Math.max(prevW, oceanLevelY) : oceanLevelY;
+        const distOut = Math.hypot(Math.max(0, Math.abs(wx) - halfM), Math.max(0, Math.abs(wz) - halfM));
+        const targetOuterDepth = lerp(10, 34, smoothstep(0, 650, distOut));
+        if (outerHeights[u] > oceanLevelY - targetOuterDepth) {
+          outerHeights[u] = oceanLevelY - targetOuterDepth;
+        }
+      }
+      const tryPush = (v: number) => {
+        if (vis[v]) return;
+        const vx = v % gSize;
+        const vz = (v / gSize) | 0;
+        const vwx = -outerHalfM + vx * outerCellM;
+        const vwz = -outerHalfM + vz * outerCellM;
+        if (Math.abs(vwx) < halfM - outerCellM && Math.abs(vwz) < halfM - outerCellM) return;
+        if (outerHeights[v] <= maxOceanH || Number.isFinite(outerWater[v])) {
+          vis[v] = 1;
+          q[tail++] = v;
+        }
+      };
+      if (ux > 0) tryPush(u - 1);
+      if (ux + 1 < gSize) tryPush(u + 1);
+      if (uz > 0) tryPush(u - gSize);
+      if (uz + 1 < gSize) tryPush(u + gSize);
     }
   }
 
@@ -949,6 +1043,23 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
           g = lerp(mg, fg, fMix);
           b = lerp(mb, fb, fMix);
           forestA = Math.round(clamp(fMix, 0, 1) * 255);
+        }
+
+        // Pale weathered stony coastal rim on distant land bordering outer sea (matching inner rocky shores)
+        if (seaLevelY !== null && h <= seaLevelY + 26) {
+          const adjSea =
+            (gx > 0 && Number.isFinite(outerWater[idx - 1])) ||
+            (gx + 1 < gSize && Number.isFinite(outerWater[idx + 1])) ||
+            (gz > 0 && Number.isFinite(outerWater[idx - gSize])) ||
+            (gz + 1 < gSize && Number.isFinite(outerWater[idx + gSize]));
+          if (adjSea) {
+            const rimTone = 0.90 + detailN * 0.22;
+            const rimMix = 1 - smoothstep(2, 26, Math.max(0, h - seaLevelY));
+            r = lerp(r, 152 * rimTone, rimMix * 0.85);
+            g = lerp(g, 150 * rimTone, rimMix * 0.85);
+            b = lerp(b, 142 * rimTone, rimMix * 0.85);
+            forestA = Math.round(forestA * (1 - rimMix * 0.92));
+          }
         }
 
         // Apply identical unified 3-zone snow rules to the outside landscape

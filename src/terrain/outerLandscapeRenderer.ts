@@ -1118,9 +1118,9 @@ export class OuterLandscapeRenderer {
     const waterBuilt = buildOuterWaterGeometry(data);
     if (waterBuilt) {
       const wMat = new THREE.MeshLambertMaterial({
-        color: 0x355362,
+        color: 0x163144,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.985,
         fog: true,
       });
       wMat.customProgramCacheKey = () => 'psx-outer-water-v2';

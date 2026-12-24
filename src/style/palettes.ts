@@ -89,6 +89,19 @@ export const STONE_PALETTE: ReadonlyArray<RGB> = [
   [48, 62, 42],
 ];
 
+/** Authentic PS1 pale weathered limestone & stony pebble shoreline palette (no pure white). */
+export const LIMESTONE_SHORE_PALETTE: ReadonlyArray<RGB> = [
+  [44, 48, 50], // deep wet fissure / pebble shadow
+  [66, 70, 70], // damp waterline slate
+  [88, 90, 88], // wet coastal grey rock
+  [112, 113, 109], // mid weathered limestone
+  [136, 136, 130], // pale grey cobble
+  [158, 156, 149], // dry stony limestone
+  [178, 175, 166], // sun-bleached karst shelf
+  [196, 192, 182], // chalky pale stone highlight
+  [76, 84, 68], // sparse coastal lichen crack
+];
+
 export const BRICK_PALETTE: ReadonlyArray<RGB> = [
   [36, 24, 20],
   [66, 34, 26],

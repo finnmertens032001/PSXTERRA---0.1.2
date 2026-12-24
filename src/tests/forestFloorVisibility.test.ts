@@ -262,7 +262,7 @@ describe('Forest floor visual restoration & visibility', () => {
     expect(vegSrc).toContain('nearRottingWood?: boolean;');
     expect(vegSrc).toContain('if (ctx.nearRottingWood !== undefined) base.nearRottingWood = ctx.nearRottingWood;');
     expect(vegSrc).toContain('psx-veg-v7-');
-    expect(shaderSrc).toContain('psx-biome-terrain-v22-');
+    expect(shaderSrc).toContain('psx-biome-terrain-v23-');
 
     for (const bucket of [
       'nearLogsMossy',

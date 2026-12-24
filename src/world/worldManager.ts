@@ -90,6 +90,9 @@ export class WorldManager {
         out.length = 0;
       }
     });
+    this.vegetation.setHasNearbyTreeProvider((wx, wz, rad) =>
+      this.bakedTrees.hasBakedMap() ? this.bakedTrees.hasRealTreeNear(wx, wz, rad) : true,
+    );
     this.blobShadows = new BlobShadowSystem(scene, cfg.MAX_BLOB_SHADOWS);
     this.birds = new BirdFlock(scene, cfg.MAX_BIRDS);
     this.particles = new AmbientParticles(scene, cfg.MAX_PARTICLES);

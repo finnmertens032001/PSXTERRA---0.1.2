@@ -619,6 +619,9 @@ export function buildUnifiedWaterField(
   sdfSize: number,
   seaLevelY: number | null,
   minWidthM = 8,
+  oceanMask?: Uint8Array,
+  oceanMaskSize = 0,
+  oceanLevelY: number | null = null,
 ): UnifiedWaterField {
   const n = sdfSize;
   const total = n * n;
@@ -769,18 +772,49 @@ export function buildUnifiedWaterField(
             : clamp(0.5 - dh / (grad * 2), 0, 0.499);
           if (cSea > lakeCov[idx]) lakeCov[idx] = cSea;
         }
-        if (dh <= 0) {
-          lakeMask[idx] = 1;
-          lakeIsSea[idx] = 1;
-          if (Number.isNaN(lakeLevel[idx]) || seaLevelY > lakeLevel[idx]) {
-            lakeLevel[idx] = seaLevelY;
-            lakeSpeed[idx] = 0.22;
+          if (dh <= 0) {
+            lakeMask[idx] = 1;
+            lakeIsSea[idx] = 1;
+            if (Number.isNaN(lakeLevel[idx]) || seaLevelY > lakeLevel[idx]) {
+              lakeLevel[idx] = seaLevelY;
+              lakeSpeed[idx] = 0.22;
+            }
+            halfWidth[idx] = Math.max(halfWidth[idx], 60);
           }
-          halfWidth[idx] = Math.max(halfWidth[idx], 60);
         }
       }
     }
+
+  const hasOceanMask =
+    !!oceanMask &&
+    oceanMaskSize >= 2 &&
+    oceanMask.length >= oceanMaskSize * oceanMaskSize &&
+    oceanLevelY !== null &&
+    Number.isFinite(oceanLevelY);
+  const oceanBounds = hasOceanMask
+    ? { minX: -half, minZ: -half, sizeM, gridSize: oceanMaskSize }
+    : null;
+  if (hasOceanMask && oceanBounds && oceanLevelY !== null) {
+    for (let iz = 0; iz < n; iz++) {
+      const wz = -half + iz * spacingM;
+      const row = iz * n;
+      for (let ix = 0; ix < n; ix++) {
+        const wx = -half + ix * spacingM;
+        const c = sampleMaskSmooth(oceanMask, oceanBounds, wx, wz);
+        const idx = row + ix;
+        if (c > lakeCov[idx]) lakeCov[idx] = c;
+        if (c < 0.5) continue;
+        lakeMask[idx] = 1;
+        lakeIsSea[idx] = 1;
+        if (Number.isNaN(lakeLevel[idx]) || oceanLevelY > lakeLevel[idx]) {
+          lakeLevel[idx] = oceanLevelY;
+          lakeSpeed[idx] = 0.24;
+        }
+        halfWidth[idx] = Math.max(halfWidth[idx], 60);
+      }
+    }
   }
+  const hasAnySea = seaLevelY !== null || hasOceanMask;
 
   let anyLake = false;
   let anyDryLake = false;
@@ -810,7 +844,7 @@ export function buildUnifiedWaterField(
     propagateLakeLevelMargin(
       lakeLevel,
       lakeSdf,
-      seaLevelY !== null ? lakeIsSea : null,
+      hasAnySea ? lakeIsSea : null,
       n,
       n,
       blendOutM + spacingM * 2,
@@ -826,7 +860,7 @@ export function buildUnifiedWaterField(
     riverLevel,
     lakeSdf,
     lakeLevel,
-    seaLevelY !== null ? lakeIsSea : null,
+    hasAnySea ? lakeIsSea : null,
     sdf,
     level,
     total,

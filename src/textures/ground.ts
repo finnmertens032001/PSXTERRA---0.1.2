@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 import { hash2D, tileableNoise2D } from '../core/noise';
-import { EARTHY_TERRAIN_PALETTE, STONE_PALETTE } from '../style/palettes';
+import { EARTHY_TERRAIN_PALETTE, LIMESTONE_SHORE_PALETTE, STONE_PALETTE } from '../style/palettes';
 import { fillGroundBiomeBuffer, GROUND_BIOME_PRESETS, type GroundBiomeId } from './groundData';
 import { applyGrime, finalizePixelTexture, makeCanvas, makeNearestTexture } from './texUtils';
 
@@ -57,10 +57,17 @@ function buildBiomeGround(biome: GroundBiomeId, size = 128): THREE.CanvasTexture
     ctx.putImageData(img, 0, 0);
     return makeNearestTexture(canvas, true, true);
   }
-  const palette = preset.useStonePalette ? STONE_PALETTE : EARTHY_TERRAIN_PALETTE;
-  applyGrime(img.data, size, size, preset.seed + 71, 0.3);
+  const palette =
+    biome === 'rock' || biome === 'gravel'
+      ? LIMESTONE_SHORE_PALETTE
+      : preset.useStonePalette
+        ? STONE_PALETTE
+        : EARTHY_TERRAIN_PALETTE;
+  const grimeAmt = biome === 'rock' || biome === 'gravel' ? 0.18 : 0.3;
+  applyGrime(img.data, size, size, preset.seed + 71, grimeAmt);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, palette, 0.45, 42, true);
+  const ditherAmt = biome === 'rock' || biome === 'gravel' ? 0.28 : 0.45;
+  return finalizePixelTexture(canvas, ctx, palette, ditherAmt, 42, true);
 }
 
 function buildStoneFloor(size = 128): THREE.CanvasTexture {

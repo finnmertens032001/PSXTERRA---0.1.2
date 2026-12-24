@@ -2078,6 +2078,35 @@ export class BakedTreeRenderer {
     }
   }
 
+  /** Fast immutable check against baked tall trees (excludes SPECIES_DWARF_PINE & removed trees; no streaming race). */
+  hasRealTreeNear(wx: number, wz: number, radiusM: number): boolean {
+    if (!this.bakedData || this.cellMap.size === 0) return false;
+    const cellSizeM = this.bakedData.cellSizeM;
+    const gx0 = Math.floor((wx - radiusM) / cellSizeM);
+    const gx1 = Math.floor((wx + radiusM) / cellSizeM);
+    const gz0 = Math.floor((wz - radiusM) / cellSizeM);
+    const gz1 = Math.floor((wz + radiusM) / cellSizeM);
+    const maxSq = radiusM * radiusM;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = this.cellMap.get(treeCellKey(gx, gz));
+        if (!cell) continue;
+        const baseX = cell.cx * cellSizeM;
+        const baseZ = cell.cz * cellSizeM;
+        for (let i = 0; i < cell.count; i++) {
+          if (cell.species[i] === SPECIES_DWARF_PINE) continue;
+          if (this.removedIds.size > 0 && this.removedIds.has(cell.id[i])) continue;
+          const tx = baseX + (cell.localX[i] / 65535) * cellSizeM;
+          const tz = baseZ + (cell.localZ[i] / 65535) * cellSizeM;
+          const dx = tx - wx;
+          const dz = tz - wz;
+          if (dx * dx + dz * dz <= maxSq) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   collectNearbyCasters(px: number, pz: number, maxDist: number, limit: number, out: BlobCaster[]): void {
     if (!this.bakedData) return;
     const cellSizeM = this.bakedData.cellSizeM;

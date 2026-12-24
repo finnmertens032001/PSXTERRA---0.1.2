@@ -243,4 +243,99 @@ describe('Snowy mountain tops & snowy biomes', () => {
     expect(baked.totalTrees).toBeGreaterThan(0);
     expect(baked.cells[0].id.length).toBe(baked.cells[0].count);
   });
+
+  it('spawns zero fallen logs, stumps, litter, or green moss mats on treeless snowy terrain or moderate snow', () => {
+    const treelessInstances = generateCellInstances({
+      cellX: 1,
+      cellZ: 1,
+      cellSizeM: 64,
+      band: 'near',
+      densityScale: 1.0,
+      maxInstances: 600,
+      seed: 1234,
+      hasNearbyTree: () => false,
+      sampleAt: () => ({
+        density: 0.72,
+        species: SPECIES_CONIFER,
+        heightM: 12,
+        heightFactor: 0.7,
+        shrubDensity: 0.85,
+        biomeCode: 1,
+        moisture: 0.62,
+        altRatio: 0.91,
+        slopeDeg: 10,
+        snowCoverage: 0.55,
+        snowDeep: 0.35,
+        absLat: 59.12,
+        season: 'winter',
+      }),
+    });
+
+    const forbiddenTreeless = new Set([
+      'fallenLog',
+      'stump',
+      'deadBranch',
+      'barkDebris',
+      'leafLitter',
+      'coniferLitter',
+      'woodlandMoss',
+      'woodlandClover',
+      'alpineMoss',
+      'fern',
+      'fernShade',
+    ]);
+    for (const inst of treelessInstances) {
+      if (!inst.isUndergrowth || !inst.groundKind) continue;
+      expect(forbiddenTreeless.has(inst.groundKind), `treeless snow spawned ${inst.groundKind}`).toBe(false);
+    }
+
+    // Even inside a real snowy forest with moderate snow coverage, buried summer litter & green mats stay absent
+    const moderateSnowInstances = generateCellInstances({
+      cellX: 2,
+      cellZ: 2,
+      cellSizeM: 64,
+      band: 'near',
+      densityScale: 1.0,
+      maxInstances: 600,
+      seed: 5678,
+      hasNearbyTree: () => true,
+      sampleAt: () => ({
+        density: 0.8,
+        species: SPECIES_CONIFER,
+        heightM: 14,
+        heightFactor: 0.8,
+        shrubDensity: 0.85,
+        biomeCode: 1,
+        moisture: 0.65,
+        altRatio: 0.88,
+        slopeDeg: 8,
+        snowCoverage: 0.45,
+        snowDeep: 0.14,
+        absLat: 59.12,
+        season: 'autumn',
+      }),
+    });
+
+    const forbiddenOnSnow = new Set([
+      'leafLitter',
+      'coniferLitter',
+      'barkDebris',
+      'woodlandMoss',
+      'woodlandClover',
+      'alpineMoss',
+      'fern',
+      'fernShade',
+      'reed',
+      'sedge',
+      'grass',
+      'tallGrass',
+      'broadGrass',
+      'bush',
+      'juniper',
+    ]);
+    for (const inst of moderateSnowInstances) {
+      if (!inst.isUndergrowth || !inst.groundKind) continue;
+      expect(forbiddenOnSnow.has(inst.groundKind), `moderate snow spawned ${inst.groundKind}`).toBe(false);
+    }
+  });
 });

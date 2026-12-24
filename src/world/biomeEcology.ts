@@ -14,6 +14,7 @@ import {
   BANK_GRAVEL,
   BANK_MUD,
   BANK_REEDS,
+  BANK_ROCK,
   BANK_SAND,
   BIOME_FOREST,
   BIOME_GRASS,
@@ -931,9 +932,10 @@ export function getBiomeViewColor(
   if (biome === BIOME_WATER) {
     return [102, 148, 72];
   }
-  if (bankWeight01 > 0.42) {
+  if (bankWeight01 > 0.34) {
     if (bank === BANK_SAND) return [192, 178, 132];
-    if (bank === BANK_GRAVEL) return [142, 146, 148];
+    if (bank === BANK_ROCK) return [178, 178, 170];
+    if (bank === BANK_GRAVEL) return [158, 160, 154];
     if (bank === BANK_MUD) return [96, 92, 72];
     if (bank === BANK_REEDS) return [92, 132, 66];
   }
@@ -1579,7 +1581,17 @@ export function computeMapEcology(opts: {
         heightFactor[i] = 0;
         shrubFactor[i] = Math.round(clamp(0.58 + zones.subalpine * 0.22, 0.42, 0.86) * 255);
         ecoRgba[i * 4 + 3] = 0;
-      } else if (b === BIOME_ROCK && wDist[i] >= 6 * scale && bankWArr[i] <= 90 && elevArr[i] < localTl && slopeDeg < 44) {
+      } else if (
+        b === BIOME_ROCK &&
+        wDist[i] >= 6 * scale &&
+        bankWArr[i] <= 42 &&
+        !(
+          (bankArr[i] === BANK_ROCK || bankArr[i] === BANK_GRAVEL || bankArr[i] === BANK_SAND) &&
+          wDist[i] < 105
+        ) &&
+        elevArr[i] < localTl &&
+        slopeDeg < 44
+      ) {
         // Gentle sub-treeline rocky benches: sparse wind-swept pines/krummholz blending into meadow/forest
         const pocket = fbm2D(wx * (0.0038 / Math.max(0.35, scale)), wz * (0.0038 / Math.max(0.35, scale)), 3, seed + 7309);
         if (pocket > 0.36) {
@@ -2266,8 +2278,46 @@ export function isFloraAllowedInZone(
 
   // Zero flowers or mushrooms in snow
   if (hasSnow && (FLOWER_FLORA.has(kind) || MUSHROOM_FLORA.has(kind))) return false;
-  // No warm plants in snow
-  if (hasSnow && (kind === 'fern' || kind === 'fernShade' || kind === 'reed' || kind === 'sedge')) return false;
+  // No warm plants, green moss mats, or buried forest litter/bark on snow
+  if (
+    hasSnow &&
+    (kind === 'fern' ||
+      kind === 'fernShade' ||
+      kind === 'reed' ||
+      kind === 'sedge' ||
+      kind === 'leafLitter' ||
+      kind === 'coniferLitter' ||
+      kind === 'barkDebris' ||
+      kind === 'woodlandMoss' ||
+      kind === 'woodlandClover' ||
+      kind === 'alpineMoss')
+  ) {
+    return false;
+  }
+  // Substantial snow covers bare green grasses and unsnowed shrubs (use frosted/snowy variants instead)
+  if (
+    (snowCov > 0.30 || snowDeep > 0.20) &&
+    (kind === 'grass' ||
+      kind === 'tallGrass' ||
+      kind === 'broadGrass' ||
+      kind === 'bush' ||
+      kind === 'juniper' ||
+      kind === 'heather' ||
+      kind === 'blueberry')
+  ) {
+    return false;
+  }
+  // No tall-forest deadwood or leaf/needle litter above the treeline where no forest grows
+  if (
+    altRatio >= 0.96 &&
+    (kind === 'fallenLog' ||
+      kind === 'stump' ||
+      kind === 'leafLitter' ||
+      kind === 'coniferLitter' ||
+      kind === 'barkDebris')
+  ) {
+    return false;
+  }
 
   // Cold-only flora never in warm lowland biomes or warm low-latitude flats
   if (COLD_ONLY_FLORA.has(kind) && (WARM_LOWLAND_ZONES.has(zone) || (zone === 'rock' && temp > 0.72 && altRatio < 0.55))) {

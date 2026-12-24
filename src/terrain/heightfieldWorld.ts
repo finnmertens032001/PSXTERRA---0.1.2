@@ -43,6 +43,7 @@ import {
   BANK_GRAVEL,
   BANK_MUD,
   BANK_REEDS,
+  BANK_ROCK,
   BANK_SAND,
   type GeneratedMapData,
   type WaterTile,
@@ -113,6 +114,7 @@ export class HeightfieldWorld {
   private surfaceTex: THREE.DataTexture | null = null;
   private litterTex: THREE.DataTexture | null = null;
   private curvTex: THREE.DataTexture | null = null;
+  private waterDepthTex: THREE.DataTexture | null = null;
   private terrainMat: THREE.MeshLambertMaterial | null = null;
   private waterMat: THREE.MeshLambertMaterial | null = null;
   private readonly waterSkyColor = { value: new THREE.Color(0x94b2ca) };
@@ -120,6 +122,7 @@ export class HeightfieldWorld {
   private reedMesh: THREE.InstancedMesh | null = null;
   private sedgeMesh: THREE.InstancedMesh | null = null;
   private driftwoodMesh: THREE.InstancedMesh | null = null;
+  private shoreRockMesh: THREE.InstancedMesh | null = null;
   private violationMesh: THREE.InstancedMesh | null = null;
   private violationsVisible = false;
   private lastValidation: WaterValidationResult | null = null;
@@ -379,6 +382,57 @@ export class HeightfieldWorld {
     this.curvTex.wrapT = THREE.ClampToEdgeWrapping;
     this.curvTex.needsUpdate = true;
 
+    // Dedicated smooth LinearFilter water-depth & ocean mask texture (R=depth/40m, G=isOcean, B=0, A=1)
+    const wdSize = Math.min(256, data.gridSize);
+    const wdBuf = new Uint8Array(wdSize * wdSize * 4);
+    const oceanEcoSrc = data.ecology?.oceanMask ? data.ecology : data.preview.ecology;
+    const oMask = oceanEcoSrc?.oceanMask;
+    const oSize = oceanEcoSrc?.size ?? 0;
+    const hasOceanInfo = !!oMask && oSize >= 2 && oMask.length >= oSize * oSize;
+    const seaLvl =
+      data.preview.detectedOceanLevelM ??
+      (data.params.seaLevelEnabled ? data.minElev + data.params.seaLevelOffsetM : null);
+    for (let z = 0; z < wdSize; z++) {
+      const sz = Math.min(data.gridSize - 1, Math.round((z / Math.max(1, wdSize - 1)) * (data.gridSize - 1)));
+      const sRow = sz * data.gridSize;
+      const oz = hasOceanInfo
+        ? Math.min(oSize - 1, Math.round((z / Math.max(1, wdSize - 1)) * (oSize - 1)))
+        : 0;
+      for (let x = 0; x < wdSize; x++) {
+        const sx = Math.min(data.gridSize - 1, Math.round((x / Math.max(1, wdSize - 1)) * (data.gridSize - 1)));
+        const si = sRow + sx;
+        const wSurf = data.activeWaterSurface[si];
+        let depthM = 0;
+        if (Number.isFinite(wSurf)) {
+          depthM = Math.max(0, wSurf - data.heights[si]);
+        } else if (data.waterDepth[si] > 0) {
+          depthM = data.waterDepth[si];
+        }
+        let isSea = false;
+        if (hasOceanInfo && oMask) {
+          const ox = Math.min(oSize - 1, Math.round((x / Math.max(1, wdSize - 1)) * (oSize - 1)));
+          isSea = oMask[oz * oSize + ox] === 1;
+        }
+        if (!isSea && seaLvl !== null && Number.isFinite(wSurf) && Math.abs(wSurf - seaLvl) < 0.35) {
+          isSea = true;
+        }
+        const o = (z * wdSize + x) * 4;
+        wdBuf[o] = clamp(Math.round((depthM / 40) * 255), 0, 255);
+        wdBuf[o + 1] = isSea ? 255 : 0;
+        wdBuf[o + 2] = 0;
+        wdBuf[o + 3] = 255;
+      }
+    }
+    this.waterDepthTex = new THREE.DataTexture(wdBuf, wdSize, wdSize, THREE.RGBAFormat);
+    this.waterDepthTex.magFilter = THREE.LinearFilter;
+    this.waterDepthTex.minFilter = THREE.LinearFilter;
+    this.waterDepthTex.generateMipmaps = false;
+    this.waterDepthTex.unpackAlignment = 1;
+    this.waterDepthTex.flipY = false;
+    this.waterDepthTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.waterDepthTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.waterDepthTex.needsUpdate = true;
+
     const scaledMaxElev = transformElevWithSliders(data.maxElev, data.minElev, data.maxElev, data.params);
     this.terrainMat = createBiomeTerrainMaterial(
       this.biomeBankTex,
@@ -398,6 +452,7 @@ export class HeightfieldWorld {
       curvNormal.size,
       ecoSize,
       this.surfaceTex ?? undefined,
+      this.waterDepthTex,
     );
 
     // 3. Register exact final 4 m heightfield as single source of truth for player/world collision
@@ -517,21 +572,26 @@ export class HeightfieldWorld {
     this.waterSamples.length = 0;
     this.waterMat = new THREE.MeshLambertMaterial({
       map: this.waterTex.surface,
-      color: 0x8db2c4,
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.84,
+      opacity: 1.0,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
-    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v4';
+    const depthTexForWater = this.waterDepthTex ?? this.tintTex;
+    const hasDepthTex = this.waterDepthTex ? 1.0 : 0.0;
+    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v5';
     this.waterMat.onBeforeCompile = (shader) => {
       shader.uniforms.uUnderwater = this.shared.uUnderwater;
       shader.uniforms.uUnderwaterTime = this.shared.uUnderwaterTime;
       shader.uniforms.uUnderwaterNight = this.shared.uUnderwaterNight;
       shader.uniforms.uWaterSkyColor = this.waterSkyColor;
       shader.uniforms.uWaterNightFactor = this.waterNightFactor;
+      shader.uniforms.uHasWaterDepthMap = { value: hasDepthTex };
+      shader.uniforms.uWaterDepthMap = { value: depthTexForWater };
+      shader.uniforms.uWorldSizeM = { value: data.sizeM };
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -552,7 +612,18 @@ export class HeightfieldWorld {
           uniform float uUnderwaterNight;
           uniform vec3 uWaterSkyColor;
           uniform float uWaterNightFactor;
-          varying vec3 vHfWaterWorldPos;`,
+          uniform float uHasWaterDepthMap;
+          uniform sampler2D uWaterDepthMap;
+          uniform float uWorldSizeM;
+          varying vec3 vHfWaterWorldPos;
+          float bayer4Water(vec2 p) {
+            vec2 c = floor(mod(p, 4.0));
+            float b = mod(c.x + c.y * 2.0, 2.0) * 8.0
+                    + mod(c.y, 2.0) * 4.0
+                    + floor(mod(c.x + c.y * 2.0, 4.0) * 0.5) * 2.0
+                    + floor(c.y * 0.5);
+            return (b + 0.5) * 0.0625;
+          }`,
         )
         .replace(
           '#include <map_fragment>',
@@ -576,15 +647,60 @@ export class HeightfieldWorld {
             diffuseColor.rgb = mix(tirDark, skyWin, snell) + vec3(0.28, 0.58, 0.64) * rim * 0.45 * dayFade;
             diffuseColor.a = 0.96;
           } else {
+            vec2 wUv = clamp((vHfWaterWorldPos.xz + uWorldSizeM * 0.5) / uWorldSizeM, 0.0, 1.0);
+            float depthM = 6.0;
+            float isSea = 0.0;
+            if (uHasWaterDepthMap > 0.5) {
+              vec4 wd = texture2D(uWaterDepthMap, wUv);
+              depthM = wd.r * 40.0;
+              isSea = wd.g;
+            }
+            // Extract crisp scrolling PS1 ripple brightness modulation from the 64x64 surface texture
+            float texLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            float ripMod = clamp(texLum * 3.1, 0.76, 1.24);
+            float waveSwirl = 0.5 + 0.5 * sin(vHfWaterWorldPos.x * 0.075 + uUnderwaterTime * 0.8 + cos(vHfWaterWorldPos.z * 0.068 - uUnderwaterTime * 0.6));
+            ripMod *= mix(0.92, 1.08, waveSwirl);
+
+            // Depth-driven color ramp: clear turquoise shallows -> Mediterranean teal -> deep opaque navy-slate ocean
+            float midT = smoothstep(0.9, 6.5, depthM);
+            float deepT = smoothstep(5.5, 18.0, depthM);
+            vec3 shallowCol = mix(vec3(0.16, 0.42, 0.42), vec3(0.15, 0.49, 0.50), isSea);
+            vec3 midCol = mix(vec3(0.09, 0.25, 0.31), vec3(0.07, 0.26, 0.37), isSea);
+            vec3 deepCol = mix(vec3(0.05, 0.13, 0.19), vec3(0.032, 0.105, 0.185), isSea);
+            vec3 baseWater = mix(shallowCol, midCol, midT);
+            baseWater = mix(baseWater, deepCol, deepT) * ripMod;
+
+            // Subtle Fresnel sky reflection (kept controlled so deep ocean stays rich dark blue, never washed grey)
             vec3 wViewDir = normalize(cameraPosition - vHfWaterWorldPos);
-            float wFresnel = pow(1.0 - max(wViewDir.y, 0.0), 2.8);
-            // Blend with live sky/horizon tint and scale cool night sheen with real sky brightness
-            vec3 dayTint = mix(vec3(0.54, 0.68, 0.78), uWaterSkyColor, 0.55);
-            vec3 nightTint = uWaterSkyColor * 1.15;
-            vec3 wSkyTint = mix(dayTint, nightTint, clamp(uWaterNightFactor, 0.0, 1.0));
-            diffuseColor.rgb = mix(diffuseColor.rgb, wSkyTint, clamp(0.18 + wFresnel * 0.52, 0.0, 0.68));
+            float wFresnel = pow(1.0 - max(wViewDir.y, 0.0), 3.4);
+            vec3 daySkyRef = mix(vec3(0.16, 0.30, 0.40), uWaterSkyColor * 0.72, 0.45);
+            vec3 nightSkyRef = uWaterSkyColor * 1.1;
+            vec3 skyRef = mix(daySkyRef, nightSkyRef, clamp(uWaterNightFactor, 0.0, 1.0));
+            baseWater = mix(baseWater, skyRef, clamp(0.08 + wFresnel * 0.38, 0.0, 0.44));
+
             float rippleSheen = 0.5 + 0.5 * sin(vHfWaterWorldPos.x * 0.22 + vHfWaterWorldPos.z * 0.19 + uUnderwaterTime * 1.1);
-            diffuseColor.rgb += uWaterSkyColor * (0.15 + wFresnel * 0.35) * (0.65 + rippleSheen * 0.35) * clamp(uWaterNightFactor, 0.0, 1.0);
+            baseWater += uWaterSkyColor * (0.12 + wFresnel * 0.30) * (0.65 + rippleSheen * 0.35) * clamp(uWaterNightFactor, 0.0, 1.0);
+
+            // Crisp PS1 Bayer-dithered shallow shoreline foam hugging coastal ledges (depthM < 0.9 m)
+            float edgeDist = 1.0 - smoothstep(0.15, 1.15, depthM);
+            if (edgeDist > 0.02) {
+              float fWave = sin(vHfWaterWorldPos.x * 0.52 + vHfWaterWorldPos.z * 0.46 - uUnderwaterTime * 2.1) * 0.5 + 0.5;
+              float fScore = edgeDist * 0.78 + fWave * 0.26 - 0.12;
+              float fDith = step(bayer4Water(gl_FragCoord.xy), clamp(fScore, 0.0, 1.0));
+              vec3 foamCol = mix(vec3(0.58, 0.66, 0.68), uWaterSkyColor * 0.65, clamp(uWaterNightFactor, 0.0, 1.0));
+              baseWater = mix(baseWater, foamCol, fDith * 0.65 * mix(0.65, 1.0, isSea));
+            }
+
+            // Realistic opacity: shallow water shows rocky/sandy bottom; deep sea (> 10 m) is fully opaque!
+            float shallowAlpha = mix(0.46, 0.78, smoothstep(0.1, 3.2, depthM));
+            float midAlpha = mix(0.78, 0.95, smoothstep(3.2, 9.5, depthM));
+            float waterAlpha = mix(shallowAlpha, midAlpha, step(3.2, depthM));
+            waterAlpha = mix(waterAlpha, 1.0, smoothstep(8.5, 14.5, depthM));
+            // Grazing Fresnel angle also increases opacity like real water
+            waterAlpha = clamp(max(waterAlpha, 0.58 + wFresnel * 0.42), 0.42, 1.0);
+
+            diffuseColor.rgb = baseWater;
+            diffuseColor.a = waterAlpha;
           }`,
         );
     };
@@ -688,10 +804,12 @@ export class HeightfieldWorld {
     const reedCandidates: Array<{ x: number; y: number; z: number; s: number; r: number }> = [];
     const sedgeCandidates: Array<{ x: number; y: number; z: number; s: number; r: number }> = [];
     const driftCandidates: Array<{ x: number; y: number; z: number; len: number; rad: number; r: number }> = [];
+    const shoreRockCandidates: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; rx: number; shade: number }> = [];
     const step = Math.max(2, Math.floor(data.gridSize / 190));
     const half = data.halfM;
     const MAX_SEDGE = 1200;
     const MAX_DRIFT = 220;
+    const MAX_SHORE_ROCKS = 680;
 
     for (let iz = 1; iz < data.gridSize - 1; iz += step) {
       const wzBase = -half + (iz / (data.gridSize - 1)) * data.sizeM;
@@ -751,6 +869,33 @@ export class HeightfieldWorld {
             rad: 0.12 + hash2D(ix, iz + 23, 9323) * 0.14,
             r: hash2D(ix + 3, iz + 29, 9337) * Math.PI * 2,
           });
+        }
+        if (
+          (bank === BANK_ROCK || bank === BANK_GRAVEL) &&
+          bW >= 80 &&
+          wSample === null &&
+          shoreRockCandidates.length < MAX_SHORE_ROCKS
+        ) {
+          const rChance = hash2D(ix + 29, iz + 41, 9419);
+          const minChance = bank === BANK_ROCK ? 0.56 : 0.74;
+          if (rChance >= minChance) {
+            const sdfD = this.getWaterSignedDistance(wx, wz);
+            if (sdfD >= 0.4 && sdfD <= 42.0) {
+              const sBase = bank === BANK_ROCK ? 0.95 + hash2D(ix, iz + 47, 9431) * 1.45 : 0.45 + hash2D(ix, iz + 47, 9431) * 0.75;
+              const flat = 0.28 + hash2D(ix + 53, iz, 9437) * 0.34;
+              shoreRockCandidates.push({
+                x: wx,
+                y: y - sBase * flat * 0.28, // seat firmly into sloped beach so nothing floats
+                z: wz,
+                sx: sBase * (0.9 + hash2D(ix + 11, iz + 59, 9461) * 0.8),
+                sy: sBase * flat,
+                sz: sBase * (0.8 + hash2D(ix + 61, iz + 7, 9473) * 0.75),
+                ry: hash2D(ix + 67, iz + 13, 9491) * Math.PI * 2,
+                rx: (hash2D(ix + 17, iz + 71, 9511) - 0.5) * 0.28,
+                shade: 0.78 + hash2D(ix + 73, iz + 23, 9521) * 0.30,
+              });
+            }
+          }
         }
       }
     }
@@ -835,6 +980,33 @@ export class HeightfieldWorld {
       }
       this.driftwoodMesh.instanceMatrix.needsUpdate = true;
       this.reedGroup.add(this.driftwoodMesh);
+    }
+
+    if (shoreRockCandidates.length > 0) {
+      // Crisp low-poly faceted PS1 limestone boulder / coastal slab geometry
+      const rockGeo = new THREE.DodecahedronGeometry(0.95, 0);
+      const rockMat = new THREE.MeshLambertMaterial({
+        map: this.groundTex.rock,
+        color: 0xd8d5cb,
+        flatShading: true,
+      });
+      this.shoreRockMesh = new THREE.InstancedMesh(rockGeo, rockMat, shoreRockCandidates.length);
+      this.shoreRockMesh.castShadow = true;
+      this.shoreRockMesh.receiveShadow = true;
+      const tint = new THREE.Color();
+      for (let i = 0; i < shoreRockCandidates.length; i++) {
+        const c = shoreRockCandidates[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx, c.ry, c.rx * 0.6);
+        dummy.scale.set(c.sx, c.sy, c.sz);
+        dummy.updateMatrix();
+        this.shoreRockMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(c.shade, c.shade * 0.99, c.shade * 0.95);
+        this.shoreRockMesh.setColorAt(i, tint);
+      }
+      this.shoreRockMesh.instanceMatrix.needsUpdate = true;
+      if (this.shoreRockMesh.instanceColor) this.shoreRockMesh.instanceColor.needsUpdate = true;
+      this.reedGroup.add(this.shoreRockMesh);
     }
   }
 
@@ -1277,6 +1449,12 @@ export class HeightfieldWorld {
       (this.driftwoodMesh.material as THREE.Material).dispose();
       this.driftwoodMesh = null;
     }
+    if (this.shoreRockMesh) {
+      this.reedGroup.remove(this.shoreRockMesh);
+      this.shoreRockMesh.geometry.dispose();
+      (this.shoreRockMesh.material as THREE.Material).dispose();
+      this.shoreRockMesh = null;
+    }
     if (this.violationMesh) {
       this.group.remove(this.violationMesh);
       this.violationMesh.geometry.dispose();
@@ -1306,6 +1484,8 @@ export class HeightfieldWorld {
     this.litterTex = null;
     this.curvTex?.dispose();
     this.curvTex = null;
+    this.waterDepthTex?.dispose();
+    this.waterDepthTex = null;
     this.map = null;
     this.forestField = null;
     this.totalTris = 0;

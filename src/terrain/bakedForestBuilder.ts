@@ -48,8 +48,10 @@ import {
 import type { SunnyGladeSite } from '../world/sunnyGlade';
 import { sampleHeightfieldWorld } from './heightfield';
 import {
+  BANK_GRAVEL,
   BANK_MUD,
   BANK_REEDS,
+  BANK_ROCK,
   BANK_SAND,
   BIOME_FOREST,
   BIOME_GRASS,
@@ -323,14 +325,19 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         ? clamp((sdfD - nearClearM) / Math.max(4.0, fullForestM - nearClearM), 0, 1)
         : 1.0;
       const sdfDensityMult = sdfRampT * sdfRampT * (3 - 2 * sdfRampT);
-      const bankSoftLimit = isRiparianForest ? 175 : 135;
-      const bankFullLimit = isRiparianForest ? 80 : 48;
+      const isStonyShore = bank === BANK_ROCK || bank === BANK_GRAVEL;
+      const bankSoftLimit = isStonyShore ? 82 : isRiparianForest ? 175 : 135;
+      const bankFullLimit = isStonyShore ? 18 : isRiparianForest ? 80 : 48;
       const bankRampT = clamp((bankSoftLimit - bw) / Math.max(16, bankSoftLimit - bankFullLimit), 0, 1);
       const bankDensityMult = bankRampT * bankRampT * (3 - 2 * bankRampT);
       const waterEdgeMult = Math.min(sdfDensityMult, bankDensityMult);
       if (waterEdgeMult <= 0.01) {
-        // Keep reeds/shrubs alive right along moist shoreline aprons
-        shrubDensity[idx] = Math.round(clamp(Math.max(0.32, ecoShrub * 0.85), 0.22, 0.82) * 255);
+        // Keep stony/rocky beaches bare; keep reeds/shrubs alive on moist river/marsh aprons
+        if (isStonyShore) {
+          shrubDensity[idx] = bw > 95 ? 0 : Math.round(clamp((95 - bw) / 95, 0, 0.22) * 255);
+        } else {
+          shrubDensity[idx] = Math.round(clamp(Math.max(0.32, ecoShrub * 0.85), 0.22, 0.82) * 255);
+        }
         continue;
       }
 

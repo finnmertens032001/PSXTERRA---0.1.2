@@ -142,10 +142,12 @@ function isBuildingLikePatch(
   nExg: number,
   slopeDeg: number,
   localVar: number,
+  nearOcean = false,
 ): boolean {
   if (slopeDeg > 17 || nExg > 0.06) return false;
   // Bright gray concrete roofs or stark white flats with crisp local contrast
-  if (sat < 0.12 && lum > 110 && lum < 235 && localVar > 16) return true;
+  // (Skip near ocean so natural fractured white/grey limestone rocky shores aren't erased as buildings.)
+  if (!nearOcean && sat < 0.12 && lum > 110 && lum < 235 && localVar > 16) return true;
   // Terracotta / red-tiled urban roofs on flat ground
   if (r > g + 34 && r > b + 42 && lum > 78 && lum < 178 && localVar > 12) return true;
   return false;
@@ -338,9 +340,31 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
   if (isNeutralGrey && slopeDeg > 28 && (rawLum > 82 || relLum > 0.32)) {
     return { code: BIOME_ROCK, rule: 'steep_scree_rock' };
   }
-  // Coastal cliffs meeting open sea directly remain rock (never forest or artificial beach)
-  if (p.nearOcean && slopeDeg >= 14 && nExg < 0.045 && sat < 0.28) {
-    return { code: BIOME_ROCK, rule: 'coastal_cliff_rock' };
+  // Coastal cliffs & wide stony/rocky limestone shores meeting open sea remain rock (never forest or mud)
+  if (p.nearOcean) {
+    if (slopeDeg >= 12 && nExg < 0.045 && sat < 0.28) {
+      return { code: BIOME_ROCK, rule: 'coastal_cliff_rock' };
+    }
+    const isWarmCoastalSand =
+      slopeDeg < 9 &&
+      rawLum > 145 &&
+      rawR > rawG + 10 &&
+      rawG > rawB + 16 &&
+      sat > 0.16 &&
+      nExg < 0.055;
+    const lowCoastalBand = elevM <= minElev + 52 || altRatio < 0.22;
+    const maxLimestoneLum = Math.min(212, Math.max(195, stats.pLum95 - 8));
+    if (
+      !isWarmCoastalSand &&
+      lowCoastalBand &&
+      nExg < 0.042 &&
+      nGB < 0.09 &&
+      sat < 0.24 &&
+      rawLum <= maxLimestoneLum &&
+      (rawLum > 105 || relLum > 0.45 || slopeDeg >= 9)
+    ) {
+      return { code: BIOME_ROCK, rule: 'coastal_stony_shore' };
+    }
   }
 
   // 3. Clouds on lower / moderate terrain (filled later from nearby vegetation favoring forest)
@@ -917,6 +941,7 @@ export function buildBiomeAndColorTemplate(
   // 5a. Multi-feature water candidate detection (RGB + blue/cyan dominance + smooth texture + low slope)
   const rawWaterCand = new Uint8Array(tplTotal);
   const rawTurquoiseFlag = new Uint8Array(tplTotal);
+  const rawDemFlatSeaFlag = new Uint8Array(tplTotal);
   const rawBlueDom = new Float32Array(tplTotal);
   const rawCyanDom = new Float32Array(tplTotal);
 
@@ -1006,10 +1031,21 @@ export function buildBiomeAndColorTemplate(
         slopeDeg < 6.0 &&
         rawStd < 10.0;
 
+      // 5) Flat sea-level DEM fallback for cloudy/grey/overcast/fallback-imagery seas & oceans
+      //    (real AWS Terrarium oceans sit flat at ~0 m with near-zero slope and are not bright green grass)
+      const isFlatSeaDem =
+        Math.abs(tplHeights[idx]) <= 1.2 &&
+        slopeDeg < 0.35 &&
+        rawStd < 16.0 &&
+        !(rawExg > 0.08 && rawLum >= 36);
+
       if (isTurquoiseWater) {
         rawTurquoiseFlag[idx] = 1;
       }
-      if (isDeepSea || isBlueWater || isTurquoiseWater || isMurkyRiver || isSlateWater) {
+      if (isFlatSeaDem) {
+        rawDemFlatSeaFlag[idx] = 1;
+      }
+      if (isDeepSea || isBlueWater || isTurquoiseWater || isMurkyRiver || isSlateWater || isFlatSeaDem) {
         rawWaterCand[idx] = 1;
       }
     }
@@ -1055,6 +1091,7 @@ export function buildBiomeAndColorTemplate(
     let lumSum = 0;
     let blueCyanSum = 0;
     let turqCnt = 0;
+    let demSeaCnt = 0;
     const compElevs: number[] = [];
 
     visited[start] = 1;
@@ -1073,6 +1110,7 @@ export function buildBiomeAndColorTemplate(
       lumSum += tplRawLum[idx];
       blueCyanSum += Math.max(rawBlueDom[idx], rawCyanDom[idx]);
       if (rawTurquoiseFlag[idx]) turqCnt++;
+      if (rawDemFlatSeaFlag[idx]) demSeaCnt++;
 
       if (x > 0 && rawWaterCand[idx - 1] === 1 && !visited[idx - 1]) {
         visited[idx - 1] = 1;
@@ -1107,12 +1145,18 @@ export function buildBiomeAndColorTemplate(
     sampled.sort((a, b) => a - b);
     const medElev = sampled[sampled.length >> 1] ?? meanElev;
 
+    const isDemFlatSeaComp =
+      demSeaCnt >= count * 0.65 &&
+      Math.abs(medElev) <= 1.5 &&
+      meanSlope < 0.65;
+
     // Reject steep mountain shadow pockets or noisy forest shadows
     const isLikelyShadow =
-      meanSlope >= 7.5 ||
-      meanStd >= 13.0 ||
-      (meanLum < 16 && meanBlueCyan < 0.08) ||
-      (meanBlueCyan < 0.015 && meanLum < 45);
+      !isDemFlatSeaComp &&
+      (meanSlope >= 7.5 ||
+        meanStd >= 13.0 ||
+        (meanLum < 16 && meanBlueCyan < 0.08) ||
+        (meanBlueCyan < 0.015 && meanLum < 45));
     if (isLikelyShadow) continue;
 
     // Open ocean / sea: touches map boundary, substantial coherent area, low flat elevation near sea floor
@@ -1124,9 +1168,10 @@ export function buildBiomeAndColorTemplate(
       borderPx >= minOceanBorderPx &&
       count >= minOceanCells &&
       nearSeaLevel &&
-      meanSlope < 6.5 &&
-      meanStd < 11.5 &&
-      (meanBlueCyan > 0.055 || turqCnt >= count * 0.25);
+      (isDemFlatSeaComp ||
+        (meanSlope < 6.5 &&
+          meanStd < 11.5 &&
+          (meanBlueCyan > 0.055 || turqCnt >= count * 0.25)));
 
     if (isOpenOcean) {
       for (let k = 0; k < count; k++) {
@@ -1204,8 +1249,9 @@ export function buildBiomeAndColorTemplate(
   }
 
   // 5d. Compute coastal proximity bands:
-  //     - landDistToOcean (<= 5 cells) to protect coastal cliffs meeting the sea directly
+  //     - landDistToOcean (~110 m, clamped 5..10 cells) to detect wide coastal stony/rocky shores & cliffs
   //     - oceanDistToLand (<= 4 cells) + turquoise/cyan signature -> coastalShallowMask
+  const maxLandCoastalCells = Math.max(5, Math.min(24, Math.round(110 / Math.max(1, tplSpacingM))));
   const nearOceanLand = new Uint8Array(tplTotal);
   if (oceanCount > 0) {
     const landDist = new Uint8Array(tplTotal);
@@ -1235,7 +1281,7 @@ export function buildBiomeAndColorTemplate(
     while (lh < lt) {
       const idx = lq[lh++];
       const d = landDist[idx];
-      if (d >= 5) continue;
+      if (d >= maxLandCoastalCells) continue;
       const x = idx % tplSize;
       const z = (idx / tplSize) | 0;
       const nd = d + 1;
@@ -1258,7 +1304,7 @@ export function buildBiomeAndColorTemplate(
     }
 
     for (let i = 0; i < tplTotal; i++) {
-      if (oceanMask[i] === 0 && landDist[i] <= 5) {
+      if (oceanMask[i] === 0 && landDist[i] <= maxLandCoastalCells) {
         nearOceanLand[i] = 1;
       }
       if (oceanMask[i] === 1) {
@@ -1315,7 +1361,17 @@ export function buildBiomeAndColorTemplate(
       if (
         inlandWaterMask[idx] === 1 ||
         isRoadLikeLine(tplRawLum, tplSat, tplNExg, slopeDeg, tplSize, x, z) ||
-        isBuildingLikePatch(rawR, rawG, rawB, rawLum, sat, nExg, slopeDeg, localVar * 0.5)
+        isBuildingLikePatch(
+          rawR,
+          rawG,
+          rawB,
+          rawLum,
+          sat,
+          nExg,
+          slopeDeg,
+          localVar * 0.5,
+          nearOceanLand[idx] === 1,
+        )
       ) {
         tplBiome[idx] = BIOME_UNKNOWN;
       } else {

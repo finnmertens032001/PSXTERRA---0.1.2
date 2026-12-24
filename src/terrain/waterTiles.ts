@@ -80,6 +80,9 @@ export function buildSparseWaterTiles(
   minWidthM = MIN_VISIBLE_RIVER_WIDTH_M,
   cellSizeM = WATER_TILE_CELL_SIZE_M,
   tileCells = WATER_TILE_CELLS,
+  oceanMask?: Uint8Array,
+  oceanMaskSize = 0,
+  oceanLevelY: number | null = null,
 ): { meta: WaterTileMeta; tiles: WaterTile[] } {
   const halfM = sizeM * 0.5;
   const tileSizeM = tileCells * cellSizeM;
@@ -182,6 +185,47 @@ export function buildSparseWaterTiles(
     const tz1 = clamp(Math.floor((mb.minZ + mb.sizeM + edtPadM + halfM) / tileSizeM), 0, tilesPerSide - 1);
     for (let tz = tz0; tz <= tz1; tz++) {
       for (let tx = tx0; tx <= tx1; tx++) candidateKeys.add(tz * tilesPerSide + tx);
+    }
+  }
+
+  const hasOceanMask =
+    !!oceanMask &&
+    oceanMaskSize >= 2 &&
+    oceanMask.length >= oceanMaskSize * oceanMaskSize &&
+    oceanLevelY !== null &&
+    Number.isFinite(oceanLevelY);
+  const oceanBounds = hasOceanMask
+    ? { minX: -halfM, minZ: -halfM, sizeM, gridSize: oceanMaskSize }
+    : null;
+  const hasAnySea = seaLevelY !== null || hasOceanMask;
+
+  if (hasOceanMask && oceanMask) {
+    for (let tz = 0; tz < tilesPerSide; tz++) {
+      const tMinZ = -halfM + tz * tileSizeM;
+      const tMaxZ = Math.min(halfM, tMinZ + tileSizeM);
+      if (tMinZ >= halfM) continue;
+      const iz0 = Math.max(0, Math.floor(((tMinZ - cellSizeM * 2 + halfM) / sizeM) * (oceanMaskSize - 1)) - 1);
+      const iz1 = Math.min(oceanMaskSize - 1, Math.ceil(((tMaxZ + cellSizeM * 2 + halfM) / sizeM) * (oceanMaskSize - 1)) + 1);
+      for (let tx = 0; tx < tilesPerSide; tx++) {
+        const key = tz * tilesPerSide + tx;
+        if (candidateKeys.has(key)) continue;
+        const tMinX = -halfM + tx * tileSizeM;
+        const tMaxX = Math.min(halfM, tMinX + tileSizeM);
+        if (tMinX >= halfM) continue;
+        const ix0 = Math.max(0, Math.floor(((tMinX - cellSizeM * 2 + halfM) / sizeM) * (oceanMaskSize - 1)) - 1);
+        const ix1 = Math.min(oceanMaskSize - 1, Math.ceil(((tMaxX + cellSizeM * 2 + halfM) / sizeM) * (oceanMaskSize - 1)) + 1);
+        let wet = false;
+        for (let iz = iz0; iz <= iz1 && !wet; iz++) {
+          const row = iz * oceanMaskSize;
+          for (let ix = ix0; ix <= ix1; ix++) {
+            if (oceanMask[row + ix] === 1) {
+              wet = true;
+              break;
+            }
+          }
+        }
+        if (wet) candidateKeys.add(key);
+      }
     }
   }
 
@@ -293,7 +337,7 @@ export function buildSparseWaterTiles(
       return mb.minX + mb.sizeM + cellSizeM >= padMinX && mb.minX - cellSizeM <= padMaxX
         && mb.minZ + mb.sizeM + cellSizeM >= padMinZ && mb.minZ - cellSizeM <= padMaxZ;
     });
-    const checkMaskBodies = localPonds.length > 0 || localFillLakes.length > 0 || seaLevelY !== null;
+    const checkMaskBodies = localPonds.length > 0 || localFillLakes.length > 0 || hasAnySea;
 
     if (checkMaskBodies) {
       scratchMask.fill(0);
@@ -328,6 +372,18 @@ export function buildSparseWaterTiles(
               scratchMask[idx] = 1;
               scratchIsSea[idx] = 1;
               scratchLevel[idx] = seaLevelY;
+            }
+          }
+
+          if (hasOceanMask && oceanMask && oceanBounds && oceanLevelY !== null) {
+            const c = sampleMaskSmooth(oceanMask, oceanBounds, wx, wz);
+            if (c > scratchCov[idx]) scratchCov[idx] = c;
+            if (c >= 0.5) {
+              scratchMask[idx] = 1;
+              scratchIsSea[idx] = 1;
+              if (Number.isNaN(scratchLevel[idx]) || oceanLevelY > scratchLevel[idx]) {
+                scratchLevel[idx] = oceanLevelY;
+              }
             }
           }
 
@@ -392,7 +448,7 @@ export function buildSparseWaterTiles(
       propagateLakeLevelMargin(
         scratchLevel,
         scratchLakeSdf,
-        seaLevelY !== null ? scratchIsSea : null,
+        hasAnySea ? scratchIsSea : null,
         padGrid,
         padGrid,
         blendOutM + cellSizeM * 2,
@@ -405,7 +461,7 @@ export function buildSparseWaterTiles(
       scratchPadRiverLv,
       scratchLakeSdf,
       scratchLevel,
-      seaLevelY !== null ? scratchIsSea : null,
+      hasAnySea ? scratchIsSea : null,
       scratchPadSdf,
       scratchPadLv,
       padTotal,
@@ -461,7 +517,7 @@ export function buildSparseWaterTiles(
         for (let x = 1; x < padGrid - 1; x++) {
           const idx = r + x;
           if (scratchPadSdf[idx] > smoothLim || !Number.isFinite(scratchPadLv[idx])) continue;
-          if (seaLevelY !== null && scratchIsSea[idx] === 1 && scratchLakeSdf[idx] <= -blendInM) continue;
+          if (hasAnySea && scratchIsSea[idx] === 1 && scratchLakeSdf[idx] <= -blendInM) continue;
           let sum = scratchPadLv[idx] * 2;
           let cnt = 2;
           const n1 = scratchPadLv[idx - 1];

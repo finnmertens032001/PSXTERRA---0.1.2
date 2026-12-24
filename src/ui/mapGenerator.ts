@@ -66,6 +66,8 @@ export class MapGeneratorScreen {
   private readonly errorEl: HTMLElement;
 
   private readonly sizeCtrl: SliderControl;
+  private readonly autoOceanToggle: HTMLInputElement;
+  private readonly autoOceanValEl: HTMLElement;
   private readonly seaToggle: HTMLInputElement;
   private readonly seaCtrl: SliderControl;
   private readonly autoRiversToggle: HTMLInputElement;
@@ -199,7 +201,8 @@ export class MapGeneratorScreen {
     this.toolBarEl = document.createElement('div');
     this.toolBarEl.className = 'flex flex-wrap items-center gap-1.5 border border-[#5f5848] bg-[#171511] px-2.5 py-1.5';
     const toolDefs: Array<{ id: MapEditorTool; label: string; title: string }> = [
-      { id: 'select', label: 'Select', title: 'Select or drag rivers, lakes & ponds' },
+      { id: 'select', label: 'Select', title: 'Select or drag rivers, lakes, ponds & ocean seeds' },
+      { id: 'ocean', label: 'Ocean', title: 'Click sea/coastline to flood-fill ocean water' },
       { id: 'river', label: 'River', title: 'Click start, optional waypoints & end (outside border allowed)' },
       { id: 'fillLake', label: 'Fill Lake', title: 'Click a valley or lowland to flood to a water level' },
       { id: 'pondCircle', label: 'Pond', title: 'Click to place a circular pond or lake' },
@@ -347,6 +350,29 @@ export class MapGeneratorScreen {
       this.mapSizeKm = v;
       return `${v}×${v} km`;
     }, 'Applied on Load Area');
+
+    // Auto Ocean & Sea detection toggle (default ON)
+    const autoOceanRow = document.createElement('div');
+    autoOceanRow.className = 'flex items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
+    const autoOceanLeft = document.createElement('label');
+    autoOceanLeft.className = 'flex cursor-pointer items-center gap-1.5';
+    this.autoOceanToggle = document.createElement('input');
+    this.autoOceanToggle.type = 'checkbox';
+    this.autoOceanToggle.checked = this.sliders.autoOcean !== false;
+    this.autoOceanToggle.className = 'cursor-pointer accent-[#5aa9dc]';
+    const autoOceanTitle = document.createElement('span');
+    autoOceanTitle.textContent = 'Auto Ocean & Sea';
+    autoOceanLeft.append(this.autoOceanToggle, autoOceanTitle);
+    this.autoOceanValEl = document.createElement('span');
+    this.autoOceanValEl.className = 'font-mono text-[#7dd3fc] tabular-nums';
+    this.autoOceanValEl.textContent = 'AUTO';
+    autoOceanRow.append(autoOceanLeft, this.autoOceanValEl);
+    this.autoOceanToggle.addEventListener('change', () => {
+      this.sliders.autoOcean = this.autoOceanToggle.checked;
+      this.syncOceanStatus();
+      this.requestLivePreview();
+    });
+    scrollWrap.appendChild(autoOceanRow);
 
     // Sea Level toggle + slider
     const seaGroup = document.createElement('div');
@@ -715,7 +741,7 @@ export class MapGeneratorScreen {
   private cloneEdits(list: ReadonlyArray<UserWaterEdit>): UserWaterEdit[] {
     return list.map((e) => {
       if (e.type === 'river') return { ...e, waypoints: e.waypoints.map((p) => ({ ...p })) };
-      if (e.type === 'fillLake') return { ...e, seed: { ...e.seed } };
+      if (e.type === 'fillLake' || e.type === 'ocean') return { ...e, seed: { ...e.seed } };
       return { ...e, center: { ...e.center }, outline: e.outline.map((p) => ({ ...p })) };
     });
   }
@@ -1053,6 +1079,31 @@ export class MapGeneratorScreen {
       if (meta?.overflowPoint) {
         addBadge('Overflow river active', 'info');
       }
+    } else if (sel.type === 'ocean') {
+      title.textContent = 'Ocean / Sea';
+      this.inspectorEl.appendChild(title);
+      const range = this.editor2d?.getReliefRange() ?? { min: -20, max: 500 };
+      const lo = Math.min(-20, Math.floor(range.min - 5));
+      const hi = Math.max(20, Math.ceil(Math.min(range.max, Math.max(40, sel.waterLevelM + 40))));
+      addInlineSlider('Sea Level', lo, hi, 0.5, sel.waterLevelM, (v) => `${v.toFixed(1)}m`, (v, first) => {
+        this.handleUpdateEdit({ ...sel, waterLevelM: v }, first);
+      });
+      const extLbl = document.createElement('label');
+      extLbl.className = 'flex cursor-pointer items-center gap-1.5 text-[#c7bfa8]';
+      const extChk = document.createElement('input');
+      extChk.type = 'checkbox';
+      extChk.checked = sel.extendOuter !== false;
+      extChk.className = 'cursor-pointer accent-[#5aa9dc]';
+      extChk.addEventListener('change', () => {
+        this.handleUpdateEdit({ ...sel, extendOuter: extChk.checked }, true);
+      });
+      const extTxt = document.createElement('span');
+      extTxt.textContent = 'Extend to Horizon';
+      extLbl.append(extChk, extTxt);
+      this.inspectorEl.appendChild(extLbl);
+      if (meta?.floodedCells !== undefined) {
+        addBadge(`${meta.floodedCells.toLocaleString()} sea cells`, 'info');
+      }
     } else if (sel.type === 'pond') {
       title.textContent = sel.mode === 'circle' ? 'Pond' : 'Lake Outline';
       this.inspectorEl.appendChild(title);
@@ -1067,6 +1118,33 @@ export class MapGeneratorScreen {
     }
   }
 
+  private syncOceanStatus(): void {
+    const enabled = this.sliders.autoOcean !== false;
+    const p = this.lastPreview;
+    if (!p) {
+      this.autoOceanValEl.textContent = enabled ? 'AUTO' : 'OFF';
+      this.autoOceanValEl.className = enabled
+        ? 'font-mono text-[#7dd3fc] tabular-nums'
+        : 'font-mono text-[#7c7566] tabular-nums';
+      return;
+    }
+    const cov = p.detectedOceanCoverage ?? 0;
+    const autoCov = p.autoDetectedOceanCoverage ?? 0;
+    if (cov > 0.001) {
+      const pct = Math.max(1, Math.round(cov * 100));
+      const lv = p.detectedOceanLevelM;
+      this.autoOceanValEl.textContent =
+        lv !== null && lv !== undefined ? `${lv.toFixed(1)}m · ${pct}%` : `${pct}% SEA`;
+      this.autoOceanValEl.className = 'font-mono text-[#7dd3fc] tabular-nums';
+    } else if (!enabled && autoCov > 0.001) {
+      this.autoOceanValEl.textContent = `OFF (${Math.round(autoCov * 100)}%)`;
+      this.autoOceanValEl.className = 'font-mono text-[#9b9380] tabular-nums';
+    } else {
+      this.autoOceanValEl.textContent = enabled ? 'NONE' : 'OFF';
+      this.autoOceanValEl.className = 'font-mono text-[#7c7566] tabular-nums';
+    }
+  }
+
   private ensureWorker(): Worker {
     if (!this.worker) {
       this.worker = new Worker(new URL('../terrain/mapWorker.ts', import.meta.url), { type: 'module' });
@@ -1077,8 +1155,11 @@ export class MapGeneratorScreen {
           this.lastPreview = msg.preview;
           this.editMetas = msg.preview.editMetas ?? [];
           const elapsedMs = Math.round(performance.now() - this.lastPreviewStartMs);
-          this.previewTimingEl.textContent = `${msg.preview.rivers.length} rivers · ${msg.preview.lakes.length} lakes · ${elapsedMs}ms`;
+          const seaPct = Math.round((msg.preview.detectedOceanCoverage ?? 0) * 100);
+          const seaTag = seaPct > 0 ? ` · sea ${seaPct}%` : '';
+          this.previewTimingEl.textContent = `${msg.preview.rivers.length} rivers · ${msg.preview.lakes.length} lakes${seaTag} · ${elapsedMs}ms`;
           this.previewTimingEl.classList.remove('hidden');
+          this.syncOceanStatus();
           const treeLineM = estimateTreeLineM(this.currentLat);
           const snowCfg = this.getSnowPreviewConfig();
           this.preview?.applyPreviewData(msg.preview, this.currentLat, treeLineM, snowCfg);
@@ -1294,6 +1375,7 @@ export class MapGeneratorScreen {
       this.editor2d?.setBiomePreview(res.preview, this.currentLat, treeLineM, snowCfg);
       this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds);
       this.editor2d?.setComputedWater(res.preview.rivers, res.preview.lakes ?? [], this.editMetas);
+      this.syncOceanStatus();
       this.setTool('select');
       this.renderInspector();
       this.setProgress(false);

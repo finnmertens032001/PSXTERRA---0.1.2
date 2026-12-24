@@ -979,12 +979,12 @@ function makeFallenLogMaterial(map: THREE.Texture, u: BandUniforms, tag = 'falle
           vec3 mossTint = diffuseColor.rgb * vec3(0.72, 1.24, 0.56) + vec3(0.02, 0.05, 0.01);
           diffuseColor.rgb = mix(diffuseColor.rgb, mossTint, clamp(mWeight * 0.56, 0.0, 0.56));
         }
-        if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 60.0) {
-          float sElev = smoothstep(uSnowLineM - 45.0, uSnowLineM + 210.0, vVegWorldPos.y);
-          float sCap = smoothstep(0.28, 0.72, vLogUp) * sElev;
+        if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 105.0) {
+          float sElev = smoothstep(uSnowLineM - 90.0, uSnowLineM + 95.0, vVegWorldPos.y);
+          float sCap = smoothstep(0.24, 0.68, vLogUp) * sElev;
           if (sCap > 0.02) {
             vec3 snowTint = vec3(0.64, 0.69, 0.75);
-            diffuseColor.rgb = mix(diffuseColor.rgb, snowTint, clamp(sCap * 0.92, 0.0, 0.92));
+            diffuseColor.rgb = mix(diffuseColor.rgb, snowTint, clamp(sCap * 0.94, 0.0, 0.94));
           }
         }`,
       );
@@ -1091,6 +1091,7 @@ export class VegetationSystem {
   private mapSeed = 0;
   private groundContextProvider: ((wx: number, wz: number, out: GroundContext) => void) | null = null;
   private treeObstacleProvider: ((px: number, pz: number, radiusM: number, out: TrunkCollider[]) => void) | null = null;
+  private hasNearbyTreeProvider: ((wx: number, wz: number, radiusM: number) => boolean) | null = null;
   private readonly _groundCtx: GroundContext = {};
   private readonly _obstaclesScratch: TrunkCollider[] = [];
 
@@ -1577,6 +1578,13 @@ export class VegetationSystem {
     this.treeObstacleProvider = fn;
   }
 
+  /** Fast check verifying real tall forest trees exist near (wx, wz) before placing forest-floor debris. */
+  setHasNearbyTreeProvider(
+    fn: ((wx: number, wz: number, radiusM: number) => boolean) | null,
+  ): void {
+    this.hasNearbyTreeProvider = fn;
+  }
+
   setSnowConfig(enabled: boolean, baseSnowLineM: number): void {
     this.uniforms.uSnowEnabled.value = enabled ? 1 : 0;
     this.uniforms.uSnowLineM.value = baseSnowLineM;
@@ -1850,6 +1858,9 @@ export class VegetationSystem {
         if (ctx.nearRottingWood !== undefined) base.nearRottingWood = ctx.nearRottingWood;
         return base;
       },
+      hasNearbyTree: this.hasNearbyTreeProvider
+        ? (wx, wz) => this.hasNearbyTreeProvider!(wx, wz, 22)
+        : undefined,
     });
 
     const conifers: number[] = [];
@@ -2006,6 +2017,24 @@ export class VegetationSystem {
 
       if (inst.isUndergrowth) {
         const gk = inst.groundKind ?? (inst.species === SPECIES_BROADLEAF || hash2D(Math.round(inst.wx), Math.round(inst.wz), 8819) > 0.52 ? 'fern' : 'bush');
+        // Never spawn forest-floor debris, fallen logs, stumps, litter, moss, or woodland ferns far from real tall trees
+        if (
+          this.hasNearbyTreeProvider &&
+          (gk === 'fallenLog' ||
+            gk === 'stump' ||
+            gk === 'deadBranch' ||
+            gk === 'barkDebris' ||
+            gk === 'leafLitter' ||
+            gk === 'coniferLitter' ||
+            gk === 'woodlandMoss' ||
+            gk === 'woodlandClover' ||
+            gk === 'fern' ||
+            gk === 'fernShade' ||
+            gk.startsWith('mushroom')) &&
+          !this.hasNearbyTreeProvider(inst.wx, inst.wz, 22)
+        ) {
+          continue;
+        }
         if (gk === 'fallenLog') {
           const logLen = inst.widthM;
           const logRad = Math.max(0.14, inst.heightM * 0.5);

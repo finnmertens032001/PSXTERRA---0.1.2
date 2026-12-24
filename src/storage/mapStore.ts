@@ -660,6 +660,7 @@ export function deserializeMapPayload(text: string): { meta: SavedMapMeta; data:
     version: importedVersion,
     params: {
       ...parsed.data.params,
+      autoOcean: parsed.data.params.autoOcean ?? true,
       mainRiverWidthM: parsed.data.params.mainRiverWidthM ?? 400,
       matchRealWidth: parsed.data.params.matchRealWidth ?? true,
       snowMode: parsed.data.params.snowMode ?? 'auto',

@@ -16,6 +16,7 @@ import type {
   MapRiverPath,
   UserEditMeta,
   UserFillLakeEdit,
+  UserOceanEdit,
   UserPondEdit,
   UserRiverEdit,
   UserWaterEdit,
@@ -35,7 +36,7 @@ import { computeSnowRgb, evaluateSnowAt } from '../world/snowZones';
 import { fbm2D } from '../core/noise';
 import { isPointInLakeMask } from '../terrain/waterSdf';
 
-export type MapEditorTool = 'select' | 'river' | 'fillLake' | 'pondCircle' | 'pondPoly';
+export type MapEditorTool = 'select' | 'ocean' | 'river' | 'fillLake' | 'pondCircle' | 'pondPoly';
 export type MapViewMode = 'relief' | 'biome';
 
 export interface MapEditor2DCallbacks {
@@ -121,7 +122,7 @@ function cloneEdit<T extends UserWaterEdit>(edit: T): T {
   if (edit.type === 'river') {
     return { ...edit, waypoints: edit.waypoints.map((p) => ({ ...p })) };
   }
-  if (edit.type === 'fillLake') {
+  if (edit.type === 'fillLake' || edit.type === 'ocean') {
     return { ...edit, seed: { ...edit.seed } };
   }
   return { ...edit, center: { ...edit.center }, outline: edit.outline.map((p) => ({ ...p })) };
@@ -137,6 +138,7 @@ export class MapEditor2D {
   private relief: CoarseReliefData | null = null;
   private reliefCanvas: HTMLCanvasElement | null = null;
   private biomeCanvas: HTMLCanvasElement | null = null;
+  private waterOverlayCanvas: HTMLCanvasElement | null = null;
   private snowOverlayCanvas: HTMLCanvasElement | null = null;
   private snowConfig: { enabled: boolean; baseSnowLineM: number; seed: number } = {
     enabled: false,
@@ -337,6 +339,72 @@ export class MapEditor2D {
     return off;
   }
 
+  private buildWaterOverlayCanvas(
+    preview: MapPreviewData,
+    fallbackOceanMask?: Uint8Array,
+    fallbackOceanSize = 0,
+    fallbackShallowMask?: Uint8Array,
+  ): HTMLCanvasElement | null {
+    const g = preview.gridSize;
+    if (g < 2 || preview.waterSurface.length < g * g) return null;
+    const eco = preview.ecology;
+    const oceanMask = eco?.oceanMask ?? fallbackOceanMask;
+    const oceanSize = eco?.oceanMask ? eco.size : fallbackOceanSize;
+    const shallowMask = eco?.coastalShallowMask ?? fallbackShallowMask;
+    const hasOcean = !!oceanMask && oceanSize >= 2 && oceanMask.length >= oceanSize * oceanSize;
+
+    const off = document.createElement('canvas');
+    off.width = g;
+    off.height = g;
+    const octx = off.getContext('2d');
+    if (!octx) return null;
+    const img = octx.createImageData(g, g);
+    const d = img.data;
+    let anyWater = false;
+
+    for (let z = 0; z < g; z++) {
+      const oz = hasOcean ? Math.min(oceanSize - 1, Math.round((z / Math.max(1, g - 1)) * (oceanSize - 1))) : 0;
+      const row = z * g;
+      for (let x = 0; x < g; x++) {
+        const si = row + x;
+        const isHydro = !Number.isNaN(preview.waterSurface[si]);
+        let isOcean = false;
+        let isShallow = false;
+        if (hasOcean && oceanMask) {
+          const ox = Math.min(oceanSize - 1, Math.round((x / Math.max(1, g - 1)) * (oceanSize - 1)));
+          const oi = oz * oceanSize + ox;
+          isOcean = oceanMask[oi] === 1;
+          isShallow = isOcean && shallowMask?.[oi] === 1;
+        }
+        if (!isHydro && !isOcean) continue;
+        anyWater = true;
+        const o = si * 4;
+        if (isOcean) {
+          if (isShallow) {
+            d[o] = 52;
+            d[o + 1] = 132;
+            d[o + 2] = 166;
+            d[o + 3] = 212;
+          } else {
+            d[o] = 26;
+            d[o + 1] = 74;
+            d[o + 2] = 128;
+            d[o + 3] = 228;
+          }
+        } else {
+          d[o] = 44;
+          d[o + 1] = 104;
+          d[o + 2] = 158;
+          d[o + 3] = 198;
+        }
+      }
+    }
+
+    if (!anyWater) return null;
+    octx.putImageData(img, 0, 0);
+    return off;
+  }
+
   setBiomePreview(
     preview: MapPreviewData,
     lat: number,
@@ -346,6 +414,7 @@ export class MapEditor2D {
     this.lastBiomePreview = { preview, lat, treeLineM };
     if (snowCfg) this.snowConfig = { ...snowCfg };
     this.snowOverlayCanvas = this.buildSnowOverlayCanvas(preview);
+    this.waterOverlayCanvas = this.buildWaterOverlayCanvas(preview);
 
     const eco =
       preview.ecology ??
@@ -365,6 +434,10 @@ export class MapEditor2D {
         sunnyGlades: preview.sunnyGlades,
         mountainConiferGlades: preview.mountainConiferGlades,
       });
+    // Rebuild water overlay with resolved eco ocean mask if preview didn't carry ecology yet
+    if (!preview.ecology) {
+      this.waterOverlayCanvas = this.buildWaterOverlayCanvas(preview, eco.oceanMask, eco.size, eco.coastalShallowMask);
+    }
 
     const n = eco.size;
     const off = document.createElement('canvas');
@@ -731,7 +804,7 @@ export class MapEditor2D {
           return { editId: edit.id, handleKind: 'waypoint', index: i, pushedUndo: false, startEdit: cloneEdit(edit) };
         }
       }
-    } else if (edit.type === 'fillLake') {
+    } else if (edit.type === 'fillLake' || edit.type === 'ocean') {
       const sp = this.worldToScreen(edit.seed.x, edit.seed.z);
       if (Math.hypot(sx - sp.sx, sy - sp.sy) <= rPx + 2) {
         return { editId: edit.id, handleKind: 'seed', index: 0, pushedUndo: false, startEdit: cloneEdit(edit) };
@@ -788,6 +861,8 @@ export class MapEditor2D {
         if (lake?.mask && lake.maskBounds && isPointInLakeMask(lake.mask, lake.maskBounds, wx, wz)) {
           return e.id;
         }
+      } else if (e.type === 'ocean') {
+        if (Math.hypot(wx - e.seed.x, wz - e.seed.z) <= pickTolM * 2.0) return e.id;
       }
     }
     return null;
@@ -854,11 +929,12 @@ export class MapEditor2D {
           if (!hit && pointInPoly((minX + maxX) * 0.5, (minZ + maxZ) * 0.5, e.outline)) hit = true;
           if (hit) editIds.add(e.id);
         }
-      } else if (e.type === 'fillLake') {
+      } else if (e.type === 'fillLake' || e.type === 'ocean') {
         if (e.seed.x >= minX && e.seed.x <= maxX && e.seed.z >= minZ && e.seed.z <= maxZ) {
           editIds.add(e.id);
           continue;
         }
+        if (e.type === 'ocean') continue;
         const lake = this.lakes.find((l) => l.editId === e.id);
         if (lake?.mask && lake.maskBounds) {
           const mb = lake.maskBounds;
@@ -932,6 +1008,19 @@ export class MapEditor2D {
       this.draftPoints.push(w);
       this.cb.onDraftChange?.({ tool: this.tool, count: this.draftPoints.length });
       this.needsRender = true;
+      return;
+    }
+
+    if (this.tool === 'ocean') {
+      const elev = this.sampleElevAt(w.x, w.z);
+      const edit: UserOceanEdit = {
+        id: makeEditId('ocean'),
+        type: 'ocean',
+        seed: w,
+        waterLevelM: Math.round((elev + 1.5) * 2) / 2,
+        extendOuter: true,
+      };
+      this.cb.onAddEdit(edit);
       return;
     }
 
@@ -1011,7 +1100,7 @@ export class MapEditor2D {
     const updated = cloneEdit(this.drag.startEdit);
     if (this.drag.handleKind === 'waypoint' && updated.type === 'river') {
       updated.waypoints[this.drag.index] = w;
-    } else if (this.drag.handleKind === 'seed' && updated.type === 'fillLake') {
+    } else if (this.drag.handleKind === 'seed' && (updated.type === 'fillLake' || updated.type === 'ocean')) {
       updated.seed = w;
     } else if (this.drag.handleKind === 'center' && updated.type === 'pond') {
       updated.center = this.clampToInner(w);
@@ -1143,9 +1232,15 @@ export class MapEditor2D {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(this.biomeCanvas, il.sx, il.sy, ir.sx - il.sx, ir.sy - il.sy);
       ctx.imageSmoothingEnabled = true;
-    } else if (this.viewMode === 'relief' && this.snowOverlayCanvas && this.snowConfig.enabled) {
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(this.snowOverlayCanvas, il.sx, il.sy, ir.sx - il.sx, ir.sy - il.sy);
+    } else if (this.viewMode === 'relief') {
+      if (this.waterOverlayCanvas) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(this.waterOverlayCanvas, il.sx, il.sy, ir.sx - il.sx, ir.sy - il.sy);
+      }
+      if (this.snowOverlayCanvas && this.snowConfig.enabled) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(this.snowOverlayCanvas, il.sx, il.sy, ir.sx - il.sx, ir.sy - il.sy);
+      }
     }
     ctx.fillStyle = this.viewMode === 'biome' ? 'rgba(10, 9, 7, 0.52)' : 'rgba(10, 9, 7, 0.24)';
     ctx.fillRect(tl.sx, tl.sy, br.sx - tl.sx, Math.max(0, il.sy - tl.sy));
@@ -1287,6 +1382,25 @@ export class MapEditor2D {
     ctx.textAlign = 'left';
     ctx.fillText(`MAP BORDER (${Math.round(this.innerSizeM / 1000)}×${Math.round(this.innerSizeM / 1000)} km)`, il.sx + 4, Math.max(12, il.sy - 4));
 
+    // 5b. Ocean seed markers (always subtly visible so user can select/adjust sea flood seeds)
+    for (const e of this.edits) {
+      if (e.type !== 'ocean') continue;
+      const isSel = this.selectedEditIds.has(e.id);
+      const sp = this.worldToScreen(e.seed.x, e.seed.z);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sp.sx, sp.sy, isSel ? 8 : 6, 0, Math.PI * 2);
+      ctx.fillStyle = isSel ? 'rgba(242, 207, 142, 0.35)' : 'rgba(56, 152, 214, 0.45)';
+      ctx.fill();
+      ctx.lineWidth = isSel ? 2 : 1.4;
+      ctx.strokeStyle = isSel ? '#f2cf8e' : '#7dd3fc';
+      ctx.stroke();
+      ctx.font = 'bold 9px ui-monospace, monospace';
+      ctx.fillStyle = isSel ? '#f2cf8e' : '#bae6fd';
+      ctx.fillText('SEA', sp.sx + 9, sp.sy + 3);
+      ctx.restore();
+    }
+
     // 6. Selected edit draggable handles (shown when a single manual edit is selected)
     if (this.selectedEditIds.size === 1 && this.selectedAutoRiverIds.size === 0) {
       const onlyId = this.selectedEditIds.values().next().value;
@@ -1296,7 +1410,7 @@ export class MapEditor2D {
           const sp = this.worldToScreen(p.x, p.z);
           this.drawHandle(sp.sx, sp.sy, idx === 0 || idx === sel.waypoints.length - 1 ? '#f2cf8e' : '#5be2ff');
         });
-      } else if (sel?.type === 'fillLake') {
+      } else if (sel?.type === 'fillLake' || sel?.type === 'ocean') {
         const sp = this.worldToScreen(sel.seed.x, sel.seed.z);
         this.drawHandle(sp.sx, sp.sy, '#f2cf8e');
       } else if (sel?.type === 'pond') {

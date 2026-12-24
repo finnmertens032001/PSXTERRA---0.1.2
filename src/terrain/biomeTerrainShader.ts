@@ -28,6 +28,7 @@ export function createBiomeTerrainMaterial(
   curvTexSize = 512,
   biomeSourceSize?: number,
   surfaceTex?: THREE.DataTexture,
+  waterDepthTex?: THREE.DataTexture,
 ): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
@@ -39,7 +40,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v22-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}`;
+    `psx-biome-terrain-v23-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -53,6 +54,8 @@ export function createBiomeTerrainMaterial(
     shader.uniforms.uLitterMap = { value: litterTex ?? tintTex };
     shader.uniforms.uHasCurvMap = { value: curvTex ? 1.0 : 0.0 };
     shader.uniforms.uCurvMap = { value: curvTex ?? tintTex };
+    shader.uniforms.uHasWaterDepthMap = { value: waterDepthTex ? 1.0 : 0.0 };
+    shader.uniforms.uWaterDepthMap = { value: waterDepthTex ?? tintTex };
     shader.uniforms.uCurvTexSize = { value: Math.max(8, curvTexSize) };
     shader.uniforms.uWorldSizeM = { value: worldSizeM };
     shader.uniforms.uMinElev = { value: minElev };
@@ -121,6 +124,8 @@ export function createBiomeTerrainMaterial(
         uniform sampler2D uLitterMap;
         uniform float uHasCurvMap;
         uniform sampler2D uCurvMap;
+        uniform float uHasWaterDepthMap;
+        uniform sampler2D uWaterDepthMap;
         uniform float uCurvTexSize;
         uniform float uWorldSizeM;
         uniform float uMinElev;
@@ -336,12 +341,32 @@ export function createBiomeTerrainMaterial(
           return sampleMeadowGrassLayered(vBiomeWorldPos.xz, tileUv, camDist);
         }
 
-        vec3 sampleBankColor(float code, vec2 tileUv) {
+        vec3 sampleBankColor(float code, vec2 tileUv, vec2 wp) {
           int k = int(floor(code * 255.0 + 0.5));
-          if (k == 1) return sampleExtraGround(vec2(0.5, 0.5), tileUv * 1.35);    // gravel (fast mountain water)
+          vec2 rotUv = vec2(wp.x * 0.78 - wp.y * 0.62, wp.x * 0.62 + wp.y * 0.78) * 0.048 + vec2(0.29, 0.53);
+          if (k == 1) {
+            // Stony cobble & pale pebble beach (two rotated PS1 scales for non-repeating look)
+            vec3 gA = sampleExtraGround(vec2(0.5, 0.5), tileUv * 1.45);
+            vec3 gB = sampleExtraGround(vec2(0.5, 0.5), rotUv * 1.72);
+            vec3 rSlab = sampleMainGround(vec2(0.0, 0.0), tileUv * 0.82);
+            float patchMix = sin(wp.x * 0.055 + cos(wp.y * 0.049)) * 0.5 + 0.5;
+            vec3 pebble = mix(gA, gB, 0.46);
+            pebble = mix(pebble, rSlab, smoothstep(0.58, 0.90, patchMix) * 0.34);
+            return pebble * vec3(1.14, 1.13, 1.09);
+          }
           if (k == 2) return sampleExtraGround(vec2(0.0, 0.5), tileUv * 1.15);    // sand (slow flat water)
           if (k == 3) return sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.05);    // mud (slow flat inland)
-          if (k == 4) return sampleMainGround(vec2(0.0, 0.0), tileUv * 0.9) * 0.88; // rock (steep bank)
+          if (k == 4) {
+            // Fractured pale coastal limestone shelves & rock ledges (PS1 blocky slab grain)
+            vec3 rA = sampleMainGround(vec2(0.0, 0.0), tileUv * 0.92);
+            vec3 rB = sampleMainGround(vec2(0.0, 0.0), rotUv * 0.85);
+            vec3 gF = sampleExtraGround(vec2(0.5, 0.5), tileUv * 1.55);
+            float slabMix = sin(wp.x * 0.041 - cos(wp.y * 0.037)) * 0.5 + 0.5;
+            float pebblePocket = smoothstep(0.62, 0.92, sin(wp.x * 0.079 + wp.y * 0.063) * 0.5 + 0.5);
+            vec3 shelf = mix(rA, rB, smoothstep(0.28, 0.72, slabMix) * 0.55);
+            shelf = mix(shelf, gF, pebblePocket * 0.32);
+            return shelf * vec3(1.22, 1.20, 1.14);
+          }
           if (k == 5) {                                                           // reeds (calm shallows)
             vec3 g = sampleMainGround(vec2(0.5, 0.5), tileUv * 1.3);
             vec3 m = sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.0);
@@ -523,26 +548,61 @@ export function createBiomeTerrainMaterial(
         vec3 grimeFine = mix(vec3(0.78), texture2D(uGrimeTex, vBiomeWorldPos.xz * 0.14).rgb, fineGrimeFade);
         col *= clamp(mix(vec3(1.0), grime * grimeFine * 2.02, 0.34), vec3(0.72), vec3(1.24));
 
-        // Distance-based organic shoreline transition (water -> wet mud/sand -> damp soil/reeds -> wet grass -> meadow)
+        // Distance-based organic shoreline transition:
+        // - Stony/rocky coasts: dark wet waterline limestone -> bleached pale fractured rock & pebbles -> Bayer-dithered scrub edge (no brown mud!)
+        // - River/wetland banks: water -> wet mud/sand -> damp soil/reeds -> wet grass -> meadow
         if (bW > 0.005) {
           vec3 bSum = vec3(0.0);
-          if (w00 > 0.002) bSum += sampleBankColor(bk00.r, tileUv) * w00;
-          if (w10 > 0.002) bSum += sampleBankColor(bk10.r, tileUv) * w10;
-          if (w01 > 0.002) bSum += sampleBankColor(bk01.r, tileUv) * w01;
-          if (w11 > 0.002) bSum += sampleBankColor(bk11.r, tileUv) * w11;
+          float wStony = 0.0;
+          if (w00 > 0.002) {
+            bSum += sampleBankColor(bk00.r, tileUv, wp) * w00;
+            int k00 = int(floor(bk00.r * 255.0 + 0.5));
+            if (k00 == 1 || k00 == 4) wStony += w00;
+          }
+          if (w10 > 0.002) {
+            bSum += sampleBankColor(bk10.r, tileUv, wp) * w10;
+            int k10 = int(floor(bk10.r * 255.0 + 0.5));
+            if (k10 == 1 || k10 == 4) wStony += w10;
+          }
+          if (w01 > 0.002) {
+            bSum += sampleBankColor(bk01.r, tileUv, wp) * w01;
+            int k01 = int(floor(bk01.r * 255.0 + 0.5));
+            if (k01 == 1 || k01 == 4) wStony += w01;
+          }
+          if (w11 > 0.002) {
+            bSum += sampleBankColor(bk11.r, tileUv, wp) * w11;
+            int k11 = int(floor(bk11.r * 255.0 + 0.5));
+            if (k11 == 1 || k11 == 4) wStony += w11;
+          }
           vec3 bCol = bSum / max(0.001, bW);
+          float stonyShare = clamp(wStony / max(0.001, bW), 0.0, 1.0);
           // Organic transition width variation along shoreline so edges are never uniform ruler-lines
           float widthVar = mix(0.76, 1.32, sPatchA * 0.65 + sPatchB * 0.35);
           float bShaped = clamp(bW * widthVar, 0.0, 1.0);
           float dampHalo = smoothstep(0.02, 0.42, bShaped);
-          float shoreCore = smoothstep(0.18, 0.78, bShaped);
-          float wetEdge = smoothstep(0.62, 1.0, bW);
-          // Outer lush wet-grass / damp soil rim bridging seamlessly into meadow or forest
-          vec3 dampSoilTint = mix(col * vec3(0.76, 0.88, 0.68), bCol * vec3(0.92, 0.90, 0.82), 0.34);
-          col = mix(col, dampSoilTint, dampHalo * 0.68);
-          // Inner wet sand / mud / gravel / reed shoreline
-          bCol *= mix(1.0, 0.86, wetEdge);
-          col = mix(col, bCol, shoreCore);
+          float wetEdge = smoothstep(0.68, 1.0, bW);
+
+          if (stonyShare > 0.35) {
+            float dithShore = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.14 * (1.0 - smoothstep(90.0, 220.0, camDist));
+            float stonyCore = smoothstep(0.08, 0.56, bShaped + (sPatchB - 0.5) * 0.16 + dithShore);
+            float dryScrubHalo = smoothstep(0.02, 0.34, bShaped + dithShore * 0.6);
+            // Dry weathered olive-grey scrub & stone transition (never dark brown mud)
+            vec3 scrubStoneTint = mix(col * vec3(0.86, 0.89, 0.78), bCol * vec3(0.96, 0.95, 0.90), 0.58);
+            col = mix(col, scrubStoneTint, dryScrubHalo * 0.72 * stonyShare);
+            // Keep inland dry rock bright sun-bleached limestone; darken only right at wet waterline
+            float rockShelfVar = 0.90 + sPatchA * 0.20;
+            vec3 stonyCol = bCol * rockShelfVar * mix(vec3(1.06, 1.05, 1.02), vec3(0.64, 0.68, 0.70), wetEdge);
+            // Blend rocky edge crisply with subtle organic PS1 pixel grit
+            col = mix(col, stonyCol, stonyCore);
+          } else {
+            float shoreCore = smoothstep(0.18, 0.78, bShaped);
+            // Outer lush wet-grass / damp soil rim bridging seamlessly into meadow or forest
+            vec3 dampSoilTint = mix(col * vec3(0.76, 0.88, 0.68), bCol * vec3(0.92, 0.90, 0.82), 0.34);
+            col = mix(col, dampSoilTint, dampHalo * 0.68);
+            // Inner wet sand / mud / reed shoreline
+            bCol *= mix(1.0, 0.86, wetEdge);
+            col = mix(col, bCol, shoreCore);
+          }
         }
 
         // Side-projected cracked cliff rock on steep slopes (suppressed on gentle natural riverbanks)
@@ -579,6 +639,45 @@ export function createBiomeTerrainMaterial(
             cliffCol = mix(cliffCol, lgCol, ledgeGrass * 0.62);
           }
           col = mix(col, cliffCol, cliffMask);
+        }
+
+        // Authentic PS1 submerged seabed (mud / sand / stone / rock) & exponential Beer-Lambert depth absorption
+        if (uHasWaterDepthMap > 0.5) {
+          vec4 wd = texture2D(uWaterDepthMap, worldUv);
+          float seaDepthM = wd.r * 40.0;
+          float isOceanBed = wd.g;
+          if (seaDepthM > 0.05) {
+            float wetBlend = smoothstep(0.05, 0.75, seaDepthM);
+            float midSandW = smoothstep(2.2, 5.4, seaDepthM) * (1.0 - smoothstep(8.2, 13.5, seaDepthM));
+            float deepMudW = smoothstep(7.2, 14.5, seaDepthM);
+            float rockOutcrop = smoothstep(0.14, 0.34, slope) + smoothstep(0.68, 0.92, sPatchA * 0.65 + sPatchB * 0.35) * 0.65;
+            rockOutcrop = clamp(rockOutcrop, 0.0, 1.0);
+
+            vec2 bedUvA = tileUv * 1.15;
+            vec2 bedUvB = rotSurf * 0.072 + vec2(0.19, 0.43);
+            vec3 bedRock = mix(sampleMainGround(vec2(0.0, 0.0), bedUvA * 0.85), sampleMainGround(vec2(0.0, 0.0), bedUvB), 0.45) * vec3(0.64, 0.68, 0.66);
+            vec3 bedPebble = sampleExtraGround(vec2(0.5, 0.5), bedUvA * 1.35) * vec3(0.68, 0.70, 0.66);
+            vec3 bedSand = sampleExtraGround(vec2(0.0, 0.5), bedUvA * 0.95) * vec3(0.84, 0.80, 0.66);
+            // Subtle sand ripple bars in shallow/mid sunlit depths
+            float sandRip = sin(wp.x * 0.55 + sin(wp.y * 0.28) * 1.8) * 0.5 + 0.5;
+            bedSand *= mix(0.86, 1.08, sandRip * (1.0 - deepMudW));
+            vec3 bedMud = sampleExtraGround(vec2(0.0, 0.0), bedUvA * 0.82) * vec3(0.56, 0.60, 0.52);
+
+            float dithBed = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.14 * (1.0 - smoothstep(45.0, 120.0, camDist));
+            vec3 shallowBed = mix(bedRock, bedPebble, smoothstep(0.32, 0.68, sPatchB + dithBed));
+            vec3 bedCol = mix(shallowBed, bedSand, midSandW * mix(0.82, 0.55, isOceanBed * 0.3));
+            bedCol = mix(bedCol, bedMud, deepMudW);
+            bedCol = mix(bedCol, bedRock * 0.78, rockOutcrop * (0.45 + 0.35 * (1.0 - deepMudW)));
+
+            col = mix(col, bedCol, wetBlend);
+
+            // Red-first Beer-Lambert water absorption so deep ocean beds darken into rich abyssal blue-teal
+            // (attenuated when submerged because underwater fog already dims distance)
+            float absScale = mix(0.85, 1.15, isOceanBed) * mix(1.0, 0.35, step(0.5, uUnderwater));
+            vec3 absorb = exp(-seaDepthM * vec3(0.34, 0.14, 0.085) * absScale);
+            vec3 abyssCol = mix(vec3(0.03, 0.11, 0.15), vec3(0.015, 0.055, 0.095), isOceanBed);
+            col = col * absorb + abyssCol * (1.0 - absorb.b) * 0.82;
+          }
         }
 
         // Carpathian alpine & subalpine zones (wavy treeline; strictly dormant below ~0.78 * localTl)

@@ -175,6 +175,7 @@ function buildPreview(
     undefined,
     sliders.autoRivers && sliders.matchRealWidth ? area.imageryWater : undefined,
     riverOverrides,
+    { oceanMask: area.oceanMask, oceanMaskSize: area.colorTintSize },
   );
   area.lastRivers = res.rivers;
   area.lastLakes = res.lakes;
@@ -255,9 +256,9 @@ function buildPreview(
     activeWaterSurface: res.waterSurface,
     waterSdf: res.waterSdf,
     waterSdfSize: PREVIEW_GRID_SIZE,
-    oceanMask: area.oceanMask,
-    oceanMaskSize: area.colorTintSize,
-    coastalShallowMask: area.coastalShallowMask,
+    oceanMask: res.activeOceanMask ?? (sliders.autoOcean === false ? undefined : area.oceanMask),
+    oceanMaskSize: res.activeOceanMask ? PREVIEW_GRID_SIZE : area.colorTintSize,
+    coastalShallowMask: sliders.autoOcean === false ? undefined : area.coastalShallowMask,
     coastalShallowMaskSize: area.colorTintSize,
     lat: area.params.lat,
     lon: area.params.lon,
@@ -284,6 +285,9 @@ function buildPreview(
     lakes: res.lakes,
     editMetas: res.editMetas,
     seaLevelY: res.seaLevelY,
+    detectedOceanCoverage: res.detectedOceanCoverage ?? 0,
+    autoDetectedOceanCoverage: res.autoDetectedOceanCoverage ?? 0,
+    detectedOceanLevelM: res.oceanLevelY ?? res.seaLevelY,
     ecology,
     sunnyGlades,
     mountainConiferGlades,
@@ -487,6 +491,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         refinedLakes,
         sliders.autoRivers && sliders.matchRealWidth ? area.imageryWater : undefined,
         req.riverOverrides,
+        { oceanMask: area.oceanMask, oceanMaskSize: area.colorTintSize },
       );
 
       const bankWeightU8 = new Uint8Array(fullRes.bankWeight.length);
@@ -584,9 +589,9 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         activeWaterSurface: fullRes.waterSurface,
         waterSdf: fullRes.waterSdf,
         waterSdfSize: fullRes.waterSdfSize,
-        oceanMask: area.oceanMask,
-        oceanMaskSize: area.colorTintSize,
-        coastalShallowMask: area.coastalShallowMask,
+        oceanMask: fullRes.activeOceanMask ?? (sliders.autoOcean === false ? undefined : area.oceanMask),
+        oceanMaskSize: fullRes.activeOceanMask ? area.gridSize : area.colorTintSize,
+        coastalShallowMask: sliders.autoOcean === false ? undefined : area.coastalShallowMask,
         coastalShallowMaskSize: area.colorTintSize,
         lat: area.params.lat,
         lon: area.params.lon,
@@ -649,6 +654,9 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         },
       });
 
+      const shouldExtendOuterOcean =
+        (sliders.autoOcean !== false && (fullRes.autoDetectedOceanCoverage ?? 0) > 0) ||
+        waterEdits.some((e) => e.type === 'ocean' && e.extendOuter !== false);
       const outerLandscape = buildOuterLandscape({
         flowAnalysis: area.flowAnalysis,
         sizeM: area.sizeM,
@@ -662,6 +670,9 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         ecology: sharedEcology,
         rivers: area.lastRivers,
         seaLevelY: fullRes.seaLevelY,
+        oceanLevelY: shouldExtendOuterOcean ? (fullRes.oceanLevelY ?? null) : null,
+        oceanMask: shouldExtendOuterOcean ? fullRes.activeOceanMask : undefined,
+        oceanMaskSize: shouldExtendOuterOcean && fullRes.activeOceanMask ? area.gridSize : 0,
         minElev: area.minElev,
         maxElev: area.maxElev,
         sliders,

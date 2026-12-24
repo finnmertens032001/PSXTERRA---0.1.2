@@ -80,6 +80,7 @@ export interface RiverClassOverride {
 export interface MapSliderParams {
   seaLevelEnabled: boolean;
   seaLevelOffsetM: number;
+  autoOcean?: boolean;
   heightScale: number;
   mountainHeight: number;
   autoRivers: boolean;
@@ -98,6 +99,7 @@ export interface MapSliderParams {
 export const DEFAULT_MAP_SLIDERS: MapSliderParams = {
   seaLevelEnabled: false,
   seaLevelOffsetM: 12,
+  autoOcean: true,
   heightScale: 1.0,
   mountainHeight: 1.0,
   autoRivers: true,
@@ -179,7 +181,18 @@ export interface UserPondEdit {
   depthM: number;
 }
 
-export type UserWaterEdit = UserRiverEdit | UserFillLakeEdit | UserPondEdit;
+export interface UserOceanEdit {
+  id: string;
+  type: 'ocean';
+  /** Clicked seed point inside an ocean, sea, or coastal bay. */
+  seed: Vec2;
+  /** Target flat sea surface elevation in unscaled/base elevation metres. */
+  waterLevelM: number;
+  /** Also flood connected flat sea cells beyond the playable map border to the horizon. */
+  extendOuter?: boolean;
+}
+
+export type UserWaterEdit = UserRiverEdit | UserFillLakeEdit | UserPondEdit | UserOceanEdit;
 
 export interface UserEditMeta {
   id: string;
@@ -268,6 +281,12 @@ export interface MapPreviewData {
   lakes: ComputedLakeMesh[];
   editMetas: UserEditMeta[];
   seaLevelY: number | null;
+  /** Fraction (0..1) of the playable map covered by active ocean/sea water. */
+  detectedOceanCoverage?: number;
+  /** Fraction (0..1) of the playable map auto-detected as ocean/sea before manual toggles. */
+  autoDetectedOceanCoverage?: number;
+  /** Resolved sea surface elevation (m) for detected/user ocean water, if any. */
+  detectedOceanLevelM?: number | null;
   /** Shared ecology snapshot matching 2D view, 3D preview, ground shader, and tree baking. */
   ecology?: MapEcologySnapshot;
   /** Shared irregular Sunny Glade sites for preview parity. */

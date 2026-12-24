@@ -1133,6 +1133,8 @@ export interface GenerateCellParams {
   /** Optional deterministic map seed so ground cover & flower clusters are identical every visit */
   seed?: number;
   sampleAt: (wx: number, wz: number) => ForestSample | null;
+  /** Optional predicate verifying real tall forest trees exist near (wx, wz) before placing forest-floor clutter. */
+  hasNearbyTree?: (wx: number, wz: number) => boolean;
 }
 
 /**
@@ -1140,7 +1142,7 @@ export interface GenerateCellParams {
  * for a world-aligned streaming cell using hash-jittered grids.
  */
 export function generateCellInstances(params: GenerateCellParams): ForestInstance[] {
-  const { cellX, cellZ, cellSizeM, band, densityScale, maxInstances, sampleAt } = params;
+  const { cellX, cellZ, cellSizeM, band, densityScale, maxInstances, sampleAt, hasNearbyTree } = params;
   if (densityScale <= 0.01 || maxInstances <= 0) return [];
   const mapSeed = (params.seed ?? 0) | 0;
 
@@ -1220,10 +1222,18 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
           const isRock = biome === 3 || slopeDeg > 28;
           const isSand = biome === 5;
           const isSoil = biome === 4;
-          const isForestCore = sample.density > 0.45;
-          const isForestEdge = sample.density > 0.08 && sample.density <= 0.45;
+          const hasTreeHere = !hasNearbyTree || hasNearbyTree(wx, wz);
+          const isForestCore =
+            sample.density > 0.45 &&
+            altRatio < 0.96 &&
+            sample.species !== SPECIES_DWARF_PINE &&
+            hasTreeHere;
+          const isForestEdge = sample.density > 0.08 && sample.density <= 0.45 && hasTreeHere;
 
-          const snowSwitch = snowCov > 0.08 && !isWetBank && (snowDeep > 0.25 || varU < smoothstep(0.08, 0.56, snowCov));
+          const snowSwitch =
+            snowCov > 0.08 &&
+            !isWetBank &&
+            (snowDeep >= 0.22 || snowCov >= 0.34 || varU < smoothstep(0.08, 0.38, snowCov));
           const zone = resolveGroundBiomeZone({
             forestType: sample.forestType,
             biomeCode: biome,
