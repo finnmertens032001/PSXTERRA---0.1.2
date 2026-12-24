@@ -23,6 +23,7 @@ import type {
   UserRiverEdit,
   Vec2,
 } from './mapTypes';
+import { isPointInLakeMask } from './waterSdf';
 import { depthFromWidth, sampleRiverProfile, smoothRiverPath } from './riverGeometry';
 import { MIN_VISIBLE_RIVER_WIDTH_M } from './waterTiles';
 
@@ -638,25 +639,20 @@ export function markAndCarveLakeBeds(
       const inLake = new Uint8Array(bw * bh);
       let wetCount = 0;
 
-      // Mark flooded cells within maskBounds
+      // Mark flooded cells using the exact shared membership test as waterSdf & waterTiles
       for (let z = iz0; z <= iz1; z++) {
         const wz = -half + (z / (gridSize - 1)) * sizeM;
-        const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
-        if (mz < 0 || mz >= mb.gridSize) continue;
         const row = z * gridSize;
         const lRow = (z - iz0) * bw;
         for (let x = ix0; x <= ix1; x++) {
           const wx = -half + (x / (gridSize - 1)) * sizeM;
-          const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
-          if (mx < 0 || mx >= mb.gridSize) continue;
-          if (lake.mask[mz * mb.gridSize + mx] === 1) {
-            const idx = row + x;
-            const li = lRow + (x - ix0);
-            inLake[li] = 1;
-            lakeCells.push(idx);
-            lakeLocal.push(li);
-            wetCount++;
-          }
+          if (!isPointInLakeMask(lake.mask, mb, wx, wz)) continue;
+          const idx = row + x;
+          const li = lRow + (x - ix0);
+          inLake[li] = 1;
+          lakeCells.push(idx);
+          lakeLocal.push(li);
+          wetCount++;
         }
       }
       if (wetCount === 0) continue;
@@ -719,7 +715,7 @@ export function markAndCarveLakeBeds(
           waterDepth[idx] = Math.max(waterDepth[idx], levelM - heights[idx]);
         }
         isWet[idx] = 1;
-        if (Number.isNaN(waterSurface[idx]) || levelM < waterSurface[idx]) {
+        if (Number.isNaN(waterSurface[idx]) || levelM > waterSurface[idx]) {
           waterSurface[idx] = levelM;
           waterSpeed[idx] = 0.22;
         }
@@ -767,7 +763,7 @@ export function markAndCarveLakeBeds(
             waterDepth[idx] = Math.max(waterDepth[idx], levelM - heights[idx]);
           }
           isWet[idx] = 1;
-          if (Number.isNaN(waterSurface[idx]) || levelM < waterSurface[idx]) {
+          if (Number.isNaN(waterSurface[idx]) || levelM > waterSurface[idx]) {
             waterSurface[idx] = levelM;
             waterSpeed[idx] = 0.18;
           }

@@ -88,16 +88,42 @@ export function buildLakesGeometry(
         const cnt = (inA ? 1 : 0) + (inB ? 1 : 0) + (inC ? 1 : 0);
         if (cnt === 0) return;
         const emit = (p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number) => {
-          const c0x = Math.max(-half, Math.min(half, p0x));
-          const c0z = Math.max(-half, Math.min(half, p0z));
-          const c1x = Math.max(-half, Math.min(half, p1x));
-          const c1z = Math.max(-half, Math.min(half, p1z));
-          const c2x = Math.max(-half, Math.min(half, p2x));
-          const c2z = Math.max(-half, Math.min(half, p2z));
-          const area2 = Math.abs((c1x - c0x) * (c2z - c0z) - (c2x - c0x) * (c1z - c0z));
-          if (area2 < 1e-4) return;
-          positions.push(c0x, y, c0z, c1x, y, c1z, c2x, y, c2z);
-          uvs.push(c0x * 0.02, c0z * 0.02, c1x * 0.02, c1z * 0.02, c2x * 0.02, c2z * 0.02);
+          type P2 = { x: number; z: number };
+          const clip = (poly: P2[], ins: (p: P2) => boolean, isect: (a: P2, b: P2) => P2): P2[] => {
+            if (poly.length === 0) return poly;
+            const out: P2[] = [];
+            let prev = poly[poly.length - 1];
+            let prevIn = ins(prev);
+            for (let i = 0; i < poly.length; i++) {
+              const cur = poly[i];
+              const curIn = ins(cur);
+              if (curIn) {
+                if (!prevIn) out.push(isect(prev, cur));
+                out.push(cur);
+              } else if (prevIn) {
+                out.push(isect(prev, cur));
+              }
+              prev = cur;
+              prevIn = curIn;
+            }
+            return out;
+          };
+          const lerpP = (a: P2, b: P2, t: number): P2 => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+          let poly: P2[] = [{ x: p0x, z: p0z }, { x: p1x, z: p1z }, { x: p2x, z: p2z }];
+          poly = clip(poly, (p) => p.x >= -half, (a, b) => lerpP(a, b, (-half - a.x) / (b.x - a.x)));
+          poly = clip(poly, (p) => p.x <= half, (a, b) => lerpP(a, b, (half - a.x) / (b.x - a.x)));
+          poly = clip(poly, (p) => p.z >= -half, (a, b) => lerpP(a, b, (-half - a.z) / (b.z - a.z)));
+          poly = clip(poly, (p) => p.z <= half, (a, b) => lerpP(a, b, (half - a.z) / (b.z - a.z)));
+          for (let i = 1; i + 1 < poly.length; i++) {
+            const a = poly[0];
+            let b = poly[i];
+            let c = poly[i + 1];
+            const ny = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z);
+            if (Math.abs(ny) < 1e-4) continue;
+            if (ny < 0) { const tmp = b; b = c; c = tmp; }
+            positions.push(a.x, y, a.z, b.x, y, b.z, c.x, y, c.z);
+            uvs.push(a.x * 0.02, a.z * 0.02, b.x * 0.02, b.z * 0.02, c.x * 0.02, c.z * 0.02);
+          }
         };
         if (cnt === 3) {
           emit(ax, az, bx, bz, cx, cz);

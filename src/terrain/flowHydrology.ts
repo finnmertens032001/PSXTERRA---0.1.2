@@ -1212,6 +1212,60 @@ export function buildRiversAndCarve(
     0.3,
   );
 
+  // Drop any standing-water lake/pond completely culled above so no uncarved ghost water tile renders
+  if (lakes.length > 0) {
+    for (let li = lakes.length - 1; li >= 0; li--) {
+      const lk = lakes[li];
+      let hasWet = false;
+      if (lk.type === 'fillLake' && lk.mask && lk.maskBounds) {
+        const mb = lk.maskBounds;
+        const cellM = mb.sizeM / Math.max(1, mb.gridSize - 1);
+        const ix0 = Math.max(0, Math.floor(((mb.minX - cellM + half) / sizeM) * (gridSize - 1)) - 1);
+        const ix1 = Math.min(gridSize - 1, Math.ceil(((mb.minX + mb.sizeM + cellM + half) / sizeM) * (gridSize - 1)) + 1);
+        const iz0 = Math.max(0, Math.floor(((mb.minZ - cellM + half) / sizeM) * (gridSize - 1)) - 1);
+        const iz1 = Math.min(gridSize - 1, Math.ceil(((mb.minZ + mb.sizeM + cellM + half) / sizeM) * (gridSize - 1)) + 1);
+        for (let z = iz0; z <= iz1 && !hasWet; z++) {
+          const wz = -half + (z / (gridSize - 1)) * sizeM;
+          const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
+          if (mz < 0 || mz >= mb.gridSize) continue;
+          const row = z * gridSize;
+          for (let x = ix0; x <= ix1; x++) {
+            const wx = -half + (x / (gridSize - 1)) * sizeM;
+            const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
+            if (mx >= 0 && mx < mb.gridSize && lk.mask[mz * mb.gridSize + mx] === 1 && isWet[row + x]) {
+              hasWet = true;
+              break;
+            }
+          }
+        }
+      } else if (lk.type === 'pond' && lk.outline.length >= 3) {
+        let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+        for (const p of lk.outline) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+        }
+        const ix0 = Math.max(0, Math.floor(((minX + half) / sizeM) * (gridSize - 1)));
+        const ix1 = Math.min(gridSize - 1, Math.ceil(((maxX + half) / sizeM) * (gridSize - 1)));
+        const iz0 = Math.max(0, Math.floor(((minZ + half) / sizeM) * (gridSize - 1)));
+        const iz1 = Math.min(gridSize - 1, Math.ceil(((maxZ + half) / sizeM) * (gridSize - 1)));
+        for (let z = iz0; z <= iz1 && !hasWet; z++) {
+          const row = z * gridSize;
+          for (let x = ix0; x <= ix1; x++) {
+            if (isWet[row + x]) {
+              hasWet = true;
+              break;
+            }
+          }
+        }
+      } else {
+        hasWet = true;
+      }
+      if (!hasWet) lakes.splice(li, 1);
+    }
+  }
+
   onProgress?.(0.62);
 
   // ---- PASS B: Closest-river bank & valley apron shaping for DRY cells ONLY ----
@@ -1588,7 +1642,9 @@ export function buildRiversAndCarve(
             const hi = hRow + hx;
 
             if (sd <= 0) {
-              const minClear = sd <= wetInteriorSdf ? interiorCutM : Math.max(0.22, lerp(0.22, interiorCutM, clamp(-sd / Math.abs(wetInteriorSdf), 0, 1)));
+              const depthT = clamp(-sd / Math.max(1e-3, Math.abs(wetInteriorSdf)), 0, 1);
+              const smoothT = depthT * depthT * (3 - 2 * depthT);
+              const minClear = sd <= wetInteriorSdf ? interiorCutM : lerp(0.05, interiorCutM, smoothT);
               const targetBed = wy - minClear;
               if (heights[hi] > targetBed) {
                 heights[hi] = targetBed;
@@ -1597,7 +1653,9 @@ export function buildRiversAndCarve(
                 anyChanged = true;
               }
             } else if (!isWet[hi]) {
-              const reqY = wy + edgeTuckClearM;
+              const shoreT = clamp(sd / Math.max(1e-3, WATER_EDGE_TUCK_M), 0, 1);
+              const smoothT = shoreT * shoreT * (3 - 2 * shoreT);
+              const reqY = wy + lerp(0.08, edgeTuckClearM, smoothT);
               if (reqY > dryFloor[hi]) dryFloor[hi] = reqY;
               if (reqY > heights[hi]) {
                 heights[hi] = reqY;
@@ -1611,8 +1669,7 @@ export function buildRiversAndCarve(
       }
 
       // Pass 2: ensure exact WATER_EDGE_TUCK_M iso-edge crossings on tile grids sit at or below terrain
-      // without 1/tiny_w amplification spikes (when both endpoints are dry, distribute along the crossing gradient;
-      // when one is wet, clamp weight safely >= 0.35 and apply immediately so consecutive edges converge smoothly).
+      // without 1/tiny_w amplification spikes.
       const liftDryVertex = (idx: number, req: number) => {
         if (req > dryFloor[idx]) dryFloor[idx] = req;
         if (req > heights[idx]) {
@@ -1645,8 +1702,8 @@ export function buildRiversAndCarve(
         if (iy <= ih - 0.04) return;
 
         const deficit = iy + 0.08 - ih;
-        const wetA = isWet[idxA] === 1;
-        const wetB = isWet[idxB] === 1;
+        const wetA = isWet[idxA] === 1 || ad <= 0;
+        const wetB = isWet[idxB] === 1 || bd <= 0;
 
         if (!wetA && !wetB) {
           // Minimum-norm distribution along (wA, wB): denom wA^2 + wB^2 >= 0.5 always,
@@ -1655,15 +1712,15 @@ export function buildRiversAndCarve(
           liftDryVertex(idxA, hA + (deficit * wA) / normSq);
           liftDryVertex(idxB, hB + (deficit * wB) / normSq);
         } else if (!wetA && wetB) {
-          const w = Math.max(0.35, wA);
+          const w = Math.max(0.25, wA);
           liftDryVertex(idxA, hA + deficit / w);
         } else if (wetA && !wetB) {
-          const w = Math.max(0.35, wB);
+          const w = Math.max(0.25, wB);
           liftDryVertex(idxB, hB + deficit / w);
         }
       };
 
-      for (let edgePass = 0; edgePass < 2; edgePass++) {
+      for (let edgePass = 0; edgePass < 3; edgePass++) {
         for (let ti = 0; ti < waterTiles.length; ti++) {
           const tile = waterTiles[ti];
           const tn = tile.gridSize;

@@ -84,7 +84,7 @@ export function pointInPoly(px: number, pz: number, poly: ReadonlyArray<Vec2>): 
   return inside;
 }
 
-/** Bilinearly samples a binary fillLake mask in [0, 1] at world coordinates (wx, wz). */
+/** Bilinearly samples a binary fillLake mask in [0, 1] strictly inside maskBounds. */
 export function sampleMaskBilinear(
   mask: Uint8Array,
   mb: { minX: number; minZ: number; sizeM: number; gridSize: number },
@@ -95,13 +95,11 @@ export function sampleMaskBilinear(
   if (g <= 1 || mb.sizeM <= 0) return 0;
   const fx = ((wx - mb.minX) / mb.sizeM) * (g - 1);
   const fz = ((wz - mb.minZ) / mb.sizeM) * (g - 1);
-  if (fx < -0.5 || fz < -0.5 || fx > g - 0.5 || fz > g - 0.5) return 0;
-  const cx = clamp(fx, 0, g - 1);
-  const cz = clamp(fz, 0, g - 1);
-  const x0 = Math.min(g - 2, Math.floor(cx));
-  const z0 = Math.min(g - 2, Math.floor(cz));
-  const tx = cx - x0;
-  const tz = cz - z0;
+  if (fx < 0 || fz < 0 || fx > g - 1 || fz > g - 1) return 0;
+  const x0 = Math.min(g - 2, Math.floor(fx));
+  const z0 = Math.min(g - 2, Math.floor(fz));
+  const tx = fx - x0;
+  const tz = czClamp(fz - z0);
   const r0 = z0 * g;
   const r1 = r0 + g;
   const a = lerp(mask[r0 + x0], mask[r0 + x0 + 1], tx);
@@ -109,34 +107,116 @@ export function sampleMaskBilinear(
   return lerp(a, b, tz);
 }
 
+function czClamp(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
 /**
- * Computes a gentle sub-cell signed shoreline distance adjustment from a continuous mask field
- * in [0, 1] (iso = 0.5) without breaking exact EDT distance far from the boundary.
+ * Single authoritative fillLake mask membership test shared by terrain carving,
+ * bank shaping, unified water SDF, and sparse water tiles so carving and water
+ * rendering NEVER disagree on which cells are wet.
+ */
+export function isPointInLakeMask(
+  mask: Uint8Array,
+  mb: { minX: number; minZ: number; sizeM: number; gridSize: number },
+  wx: number,
+  wz: number,
+): boolean {
+  const g = mb.gridSize;
+  if (g <= 1 || mb.sizeM <= 0) return false;
+  const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (g - 1));
+  const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (g - 1));
+  if (mx < 0 || mx >= g || mz < 0 || mz >= g) return false;
+  return mask[mz * g + mx] === 1;
+}
+
+/**
+ * Converts exact 2D binary Euclidean distance transforms into a monotonic signed
+ * distance field (metres): < 0 inside water, > 0 on land, clamped optionally to
+ * [-maxAbsM, +maxAbsM] so padded tile EDTs are mathematically identical across seams.
  */
 export function applySubCellLakeEdt(
   lakeMask: Uint8Array,
-  lakeCov: Float32Array,
+  _lakeCov: Float32Array,
   distToWater: Float32Array,
   distToLand: Float32Array,
   spacingM: number,
   outSdf: Float32Array,
   total: number,
+  maxAbsM = Infinity,
 ): void {
-  const halfCell = spacingM * 0.5;
+  const useClamp = Number.isFinite(maxAbsM) && maxAbsM > 0;
   for (let i = 0; i < total; i++) {
     const inside = lakeMask[i] === 1;
-    const raw = inside
+    let d = inside
       ? -(distToLand[i] - 0.5) * spacingM
       : (distToWater[i] - 0.5) * spacingM;
-    const cov = lakeCov[i];
-    if (cov > 0.001 && cov < 0.999 && Math.abs(raw) <= spacingM * 1.15) {
-      // Shift iso-contour smoothly inside boundary cells to eliminate blocky pixel corners
-      const subShift = (0.5 - cov) * spacingM;
-      outSdf[i] = inside
-        ? Math.min(0, raw * 0.5 + subShift * 0.5 - halfCell * 0.05)
-        : Math.max(0.01, raw * 0.5 + subShift * 0.5);
+    if (useClamp) {
+      if (d < -maxAbsM) d = -maxAbsM;
+      else if (d > maxAbsM) d = maxAbsM;
+    }
+    outSdf[i] = d;
+  }
+}
+
+/**
+ * Smoothly combines analytic river SDF/level with mask-based lake/sea SDF/level.
+ * Eliminates abrupt vertical steps at river mouths while keeping open lakes and
+ * seas flat at their exact target elevation.
+ */
+export function combineRiverAndLakeFields(
+  riverSdf: Float32Array,
+  riverLevel: Float32Array,
+  lakeSdf: Float32Array,
+  lakeLevel: Float32Array,
+  lakeIsSea: Uint8Array | null,
+  outSdf: Float32Array,
+  outLevel: Float32Array,
+  total: number,
+  blendInM = 28,
+  blendOutM = 24,
+  outSpeed?: Float32Array,
+  lakeSpeed?: Float32Array,
+): void {
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  for (let i = 0; i < total; i++) {
+    const rd = riverSdf[i];
+    const ld = lakeSdf[i];
+    outSdf[i] = rd < ld ? rd : ld;
+
+    const rLv = riverLevel[i];
+    const lLv = lakeLevel[i];
+    const hasR = Number.isFinite(rLv);
+    const hasL = Number.isFinite(lLv);
+
+    if (hasR && hasL) {
+      const isSea = lakeIsSea !== null && lakeIsSea[i] === 1;
+      // Inside open lake/sea away from river channel: pin strictly to flat lake/sea level
+      if (ld <= -blendInM) {
+        outLevel[i] = lLv;
+      } else if (ld >= blendOutM) {
+        outLevel[i] = rLv;
+      } else {
+        // Smooth transition across river mouth; prevent rivers from dipping below sea/lake surface
+        const effR = isSea || ld <= 0 ? Math.max(rLv, lLv) : rLv;
+        const t = smoothstep(-blendInM, blendOutM, ld);
+        outLevel[i] = lerp(lLv, effR, t);
+      }
+      if (outSpeed && lakeSpeed && ld < rd && lakeSpeed[i] > outSpeed[i]) {
+        outSpeed[i] = lakeSpeed[i];
+      }
+    } else if (hasL) {
+      outLevel[i] = lLv;
+      if (outSpeed && lakeSpeed && lakeSpeed[i] > outSpeed[i]) {
+        outSpeed[i] = lakeSpeed[i];
+      }
+    } else if (hasR) {
+      outLevel[i] = rLv;
     } else {
-      outSdf[i] = raw;
+      outLevel[i] = NaN;
     }
   }
 }
@@ -393,9 +473,10 @@ export function buildUnifiedWaterField(
     Math.max(spacingM * 2.5, minWidthM * 1.2 + 8),
   );
 
-  // 2. Mask-based EDT for lakes, ponds, and sea level (bilinear sampling avoids coarse blocky corners)
+  // 2. Mask-based exact binary EDT for lakes, ponds, and sea level (matches markAndCarveLakeBeds 1:1)
   const lakeMask = new Uint8Array(total);
   const lakeCov = new Float32Array(total);
+  const lakeIsSea = new Uint8Array(total);
   const lakeLevel = new Float32Array(total).fill(NaN);
   const lakeSpeed = new Float32Array(total);
 
@@ -413,18 +494,14 @@ export function buildUnifiedWaterField(
         const row = iz * n;
         for (let ix = ix0; ix <= ix1; ix++) {
           const wx = -half + ix * spacingM;
-          const cov = sampleMaskBilinear(lake.mask, mb, wx, wz);
-          if (cov <= 0.001) continue;
+          if (!isPointInLakeMask(lake.mask, mb, wx, wz)) continue;
           const idx = row + ix;
-          if (cov > lakeCov[idx]) lakeCov[idx] = cov;
-          if (cov >= 0.48) {
-            lakeMask[idx] = 1;
-            if (Number.isNaN(lakeLevel[idx]) || lv > lakeLevel[idx]) {
-              lakeLevel[idx] = lv;
-              lakeSpeed[idx] = 0.2;
-            }
-            halfWidth[idx] = Math.max(halfWidth[idx], 40);
+          lakeMask[idx] = 1;
+          if (Number.isNaN(lakeLevel[idx]) || lv > lakeLevel[idx]) {
+            lakeLevel[idx] = lv;
+            lakeSpeed[idx] = 0.2;
           }
+          halfWidth[idx] = Math.max(halfWidth[idx], 40);
         }
       }
     } else if (lake.type === 'pond' && lake.outline.length >= 3) {
@@ -467,6 +544,7 @@ export function buildUnifiedWaterField(
         if (heights[hz + hx] <= seaLevelY) {
           const idx = row + ix;
           lakeMask[idx] = 1;
+          lakeIsSea[idx] = 1;
           if (Number.isNaN(lakeLevel[idx]) || seaLevelY > lakeLevel[idx]) {
             lakeLevel[idx] = seaLevelY;
             lakeSpeed[idx] = 0.22;
@@ -497,31 +575,36 @@ export function buildUnifiedWaterField(
     }
   }
 
-  // 3. Combine exact river SDF and mask-based lake/sea SDF via min()
+  // 3. Smoothly combine exact river SDF and mask-based lake/sea SDF
   const sdf = new Float32Array(total);
   const level = new Float32Array(total).fill(NaN);
   const waterMask = new Uint8Array(total);
 
+  combineRiverAndLakeFields(
+    riverSdf,
+    riverLevel,
+    lakeSdf,
+    lakeLevel,
+    seaLevelY !== null ? lakeIsSea : null,
+    sdf,
+    level,
+    total,
+    Math.max(24, spacingM * 6),
+    Math.max(20, spacingM * 5),
+    speed,
+    lakeSpeed,
+  );
   for (let i = 0; i < total; i++) {
-    const rd = riverSdf[i];
-    const ld = lakeSdf[i];
-    const d = Math.min(rd, ld);
-    sdf[i] = d;
-    if (d <= 0) waterMask[i] = 1;
-
-    if (ld < rd) {
-      level[i] = !Number.isNaN(lakeLevel[i]) ? lakeLevel[i] : riverLevel[i];
-      if (lakeSpeed[i] > speed[i]) speed[i] = lakeSpeed[i];
-    } else {
-      level[i] = !Number.isNaN(riverLevel[i]) ? riverLevel[i] : lakeLevel[i];
-    }
+    if (sdf[i] <= 0) waterMask[i] = 1;
   }
 
   if (!hasRivers && !anyLake) {
     return { size: n, sizeM, spacingM, sdf, level, depth, speed, bendBias, halfWidth, waterMask };
   }
 
-  // 4. Propagate valid water levels out a few cells via BFS so shoreline triangles never hit NaN
+  // 4. Propagate valid water levels out a short margin via BFS so shoreline triangles never hit NaN
+  //    without bleeding across dry ridges between separate water bodies.
+  const bfsReachM = Math.max(spacingM * 3, 12);
   const queue = new Int32Array(total);
   const visited = new Uint8Array(total);
   let head = 0;
@@ -530,13 +613,13 @@ export function buildUnifiedWaterField(
     const row = z * n;
     for (let x = 0; x < n; x++) {
       const idx = row + x;
-      if (!Number.isNaN(level[idx])) {
+      if (Number.isFinite(level[idx])) {
         visited[idx] = 1;
         if (
-          (x > 0 && Number.isNaN(level[idx - 1])) ||
-          (x + 1 < n && Number.isNaN(level[idx + 1])) ||
-          (z > 0 && Number.isNaN(level[idx - n])) ||
-          (z + 1 < n && Number.isNaN(level[idx + n]))
+          (x > 0 && !Number.isFinite(level[idx - 1])) ||
+          (x + 1 < n && !Number.isFinite(level[idx + 1])) ||
+          (z > 0 && !Number.isFinite(level[idx - n])) ||
+          (z + 1 < n && !Number.isFinite(level[idx + n]))
         ) {
           queue[tail++] = idx;
         }
@@ -550,7 +633,7 @@ export function buildUnifiedWaterField(
     const lv = level[u];
     const tryFill = (v: number) => {
       if (visited[v]) return;
-      if (sdf[v] > spacingM * 5) return;
+      if (sdf[v] > bfsReachM) return;
       visited[v] = 1;
       level[v] = lv;
       speed[v] = speed[u];
@@ -562,31 +645,31 @@ export function buildUnifiedWaterField(
     if (uz + 1 < n) tryFill(u + n);
   }
 
-  // 5. Gentle Jacobi level smoothing across water + shore margin so clipped shoreline triangles never kink
-  const smoothMarginM = Math.max(2.6, spacingM * 0.85);
+  // 5. Gentle Jacobi smoothing across wet/shore cells where neighbors differ (keeps flat lakes/seas exact!)
+  const smoothMarginM = Math.max(2.6, spacingM * 0.9);
   const smoothedLv = new Float32Array(level);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
+    smoothedLv.set(level);
     for (let z = 1; z < n - 1; z++) {
       const row = z * n;
       for (let x = 1; x < n - 1; x++) {
         const idx = row + x;
-        if (sdf[idx] > smoothMarginM || Number.isNaN(level[idx])) continue;
+        if (sdf[idx] > smoothMarginM || !Number.isFinite(level[idx])) continue;
+        if (seaLevelY !== null && lakeIsSea[idx] === 1 && lakeSdf[idx] <= -Math.max(24, spacingM * 6)) continue;
         let sum = level[idx] * 2;
         let cnt = 2;
         const n1 = level[idx - 1];
         const n2 = level[idx + 1];
         const n3 = level[idx - n];
         const n4 = level[idx + n];
-        if (!Number.isNaN(n1) && sdf[idx - 1] <= smoothMarginM) { sum += n1; cnt++; }
-        if (!Number.isNaN(n2) && sdf[idx + 1] <= smoothMarginM) { sum += n2; cnt++; }
-        if (!Number.isNaN(n3) && sdf[idx - n] <= smoothMarginM) { sum += n3; cnt++; }
-        if (!Number.isNaN(n4) && sdf[idx + n] <= smoothMarginM) { sum += n4; cnt++; }
+        if (Number.isFinite(n1) && sdf[idx - 1] <= smoothMarginM) { sum += n1; cnt++; }
+        if (Number.isFinite(n2) && sdf[idx + 1] <= smoothMarginM) { sum += n2; cnt++; }
+        if (Number.isFinite(n3) && sdf[idx - n] <= smoothMarginM) { sum += n3; cnt++; }
+        if (Number.isFinite(n4) && sdf[idx + n] <= smoothMarginM) { sum += n4; cnt++; }
         smoothedLv[idx] = sum / cnt;
       }
     }
-    for (let i = 0; i < total; i++) {
-      if (sdf[i] <= smoothMarginM && !Number.isNaN(smoothedLv[i])) level[i] = smoothedLv[i];
-    }
+    level.set(smoothedLv);
   }
 
   return { size: n, sizeM, spacingM, sdf, level, depth, speed, bendBias, halfWidth, waterMask };

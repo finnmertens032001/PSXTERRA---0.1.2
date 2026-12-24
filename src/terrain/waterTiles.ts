@@ -9,10 +9,11 @@ import { clamp, lerp } from '../core/math';
 import type { ComputedLakeMesh, MapRiverPath, WaterTile, WaterTileMeta } from './mapTypes';
 import {
   applySubCellLakeEdt,
+  combineRiverAndLakeFields,
   computeEdt2d,
   evaluateRiverAnalyticSdf,
+  isPointInLakeMask,
   pointInPoly,
-  sampleMaskBilinear,
   WATER_SDF_INF,
 } from './waterSdf';
 
@@ -22,7 +23,15 @@ export const MIN_VISIBLE_RIVER_WIDTH_M = 8;
 /** Small horizontal tuck pushing water mesh edges slightly into sloping banks so zero gaps appear. */
 export const WATER_EDGE_TUCK_M = 2.4;
 
-const TILE_EDT_PAD = 10; // 40 m border around each wet tile for seamless EDT & Jacobi smoothing at edges
+/**
+ * Pad around each wet tile (18 cells = 72 m at 4 m resolution).
+ * Strictly exceeds river Jacobi passes (10) + final shore smoothing passes (4) = 14 < 18,
+ * AND gives MAX_LOCAL_SDF_M = (18 - 2) * 4 = 64 m so adjacent tiles produce bit-exact
+ * identical SDF & water-level values along every shared seam vertex.
+ */
+const TILE_EDT_PAD = 18;
+const RIVER_SMOOTH_PASSES = 10;
+const FINAL_SMOOTH_PASSES = 6;
 
 interface SegBounds {
   ri: number;
@@ -83,16 +92,24 @@ export function buildSparseWaterTiles(
     halfM,
   };
 
-  // Precompute segment bounds for fast tile culling
+  const edtPadM = cellSizeM * TILE_EDT_PAD;
+  // Local EDT magnitude cap guaranteed strictly inside the padded neighborhood of EVERY seam vertex
+  const maxLocalSdfM = Math.max(cellSizeM * 6, (TILE_EDT_PAD - 2) * cellSizeM);
+  const blendInM = Math.min(36, maxLocalSdfM * 0.6);
+  const blendOutM = Math.min(28, maxLocalSdfM * 0.5);
+
+  // Precompute segment bounds for seam-invariant tile culling:
+  // include every segment that can affect ANY point inside a tile's full padGrid
   const minHalfW = Math.max(0.5, minWidthM * 0.5);
-  const padM = Math.max(cellSizeM * TILE_EDT_PAD, 40);
+  const levelPadM = Math.max(edtPadM, 40);
+  const segCullPadM = edtPadM + levelPadM;
   const segList: SegBounds[] = [];
   for (let ri = 0; ri < rivers.length; ri++) {
     const pts = rivers[ri].points;
     for (let si = 0; si < pts.length - 1; si++) {
       const a = pts[si];
       const b = pts[si + 1];
-      const r = Math.max(a.widthM * 0.5, b.widthM * 0.5, minHalfW) + padM;
+      const r = Math.max(a.widthM * 0.5, b.widthM * 0.5, minHalfW) + segCullPadM;
       segList.push({
         ri,
         si,
@@ -104,7 +121,7 @@ export function buildSparseWaterTiles(
     }
   }
 
-  // Group candidate river segments by tile key (tx, tz)
+  // Group candidate river indices by tile key (tx, tz)
   const tileRivers = new Map<number, Set<number>>();
   const addTileRiver = (tx: number, tz: number, ri: number) => {
     const key = tz * tilesPerSide + tx;
@@ -138,12 +155,12 @@ export function buildSparseWaterTiles(
         if (p.z < minZ) minZ = p.z;
         if (p.z > maxZ) maxZ = p.z;
       }
-      return { lake, minX: minX - padM, maxX: maxX + padM, minZ: minZ - padM, maxZ: maxZ + padM };
+      return { lake, minX: minX - edtPadM, maxX: maxX + edtPadM, minZ: minZ - edtPadM, maxZ: maxZ + edtPadM };
     });
 
   const fillLakes = lakes.filter((l) => l.type === 'fillLake' && l.mask && l.maskBounds);
 
-  // Determine which tiles might touch any water body
+  // Determine candidate tiles with zero coarse-stride misses across seams
   const candidateKeys = new Set<number>(tileRivers.keys());
 
   for (const pb of pondBounds) {
@@ -156,58 +173,43 @@ export function buildSparseWaterTiles(
     }
   }
 
-  if (fillLakes.length > 0 || seaLevelY !== null) {
+  for (const fl of fillLakes) {
+    const mb = fl.maskBounds!;
+    const tx0 = clamp(Math.floor((mb.minX - edtPadM + halfM) / tileSizeM), 0, tilesPerSide - 1);
+    const tx1 = clamp(Math.floor((mb.minX + mb.sizeM + edtPadM + halfM) / tileSizeM), 0, tilesPerSide - 1);
+    const tz0 = clamp(Math.floor((mb.minZ - edtPadM + halfM) / tileSizeM), 0, tilesPerSide - 1);
+    const tz1 = clamp(Math.floor((mb.minZ + mb.sizeM + edtPadM + halfM) / tileSizeM), 0, tilesPerSide - 1);
+    for (let tz = tz0; tz <= tz1; tz++) {
+      for (let tx = tx0; tx <= tx1; tx++) candidateKeys.add(tz * tilesPerSide + tx);
+    }
+  }
+
+  if (seaLevelY !== null) {
+    // Scan at full heightfield resolution so no narrow cove or inlet crossing a tile seam is skipped
     for (let tz = 0; tz < tilesPerSide; tz++) {
       const tMinZ = -halfM + tz * tileSizeM;
-      const tMaxZ = tMinZ + tileSizeM;
+      const tMaxZ = Math.min(halfM, tMinZ + tileSizeM);
+      if (tMinZ >= halfM) continue;
+      const iz0 = Math.max(0, Math.floor(((tMinZ - cellSizeM * 2 + halfM) / sizeM) * (heightGridSize - 1)));
+      const iz1 = Math.min(heightGridSize - 1, Math.ceil(((tMaxZ + cellSizeM * 2 + halfM) / sizeM) * (heightGridSize - 1)));
       for (let tx = 0; tx < tilesPerSide; tx++) {
         const key = tz * tilesPerSide + tx;
         if (candidateKeys.has(key)) continue;
         const tMinX = -halfM + tx * tileSizeM;
-        const tMaxX = tMinX + tileSizeM;
+        const tMaxX = Math.min(halfM, tMinX + tileSizeM);
+        if (tMinX >= halfM) continue;
+        const ix0 = Math.max(0, Math.floor(((tMinX - cellSizeM * 2 + halfM) / sizeM) * (heightGridSize - 1)));
+        const ix1 = Math.min(heightGridSize - 1, Math.ceil(((tMaxX + cellSizeM * 2 + halfM) / sizeM) * (heightGridSize - 1)));
         let wet = false;
-
-        if (seaLevelY !== null) {
-          // Coarse stride probe inside tile + margin
-          const step = cellSizeM * 4;
-          for (let wz = tMinZ - step; wz <= tMaxZ + step && !wet; wz += step) {
-            for (let wx = tMinX - step; wx <= tMaxX + step; wx += step) {
-              if (sampleHeightAt(heights, heightGridSize, sizeM, wx, wz) <= seaLevelY) {
-                wet = true;
-                break;
-              }
+        for (let iz = iz0; iz <= iz1 && !wet; iz++) {
+          const row = iz * heightGridSize;
+          for (let ix = ix0; ix <= ix1; ix++) {
+            if (heights[row + ix] <= seaLevelY) {
+              wet = true;
+              break;
             }
           }
         }
-
-        if (!wet && fillLakes.length > 0) {
-          const step = cellSizeM * 6;
-          for (const fl of fillLakes) {
-            const mb = fl.maskBounds!;
-            if (
-              mb.minX > tMaxX + step ||
-              mb.minX + mb.sizeM < tMinX - step ||
-              mb.minZ > tMaxZ + step ||
-              mb.minZ + mb.sizeM < tMinZ - step
-            ) {
-              continue;
-            }
-            const m = fl.mask!;
-            for (let wz = tMinZ - step; wz <= tMaxZ + step && !wet; wz += step) {
-              const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
-              if (mz < 0 || mz >= mb.gridSize) continue;
-              for (let wx = tMinX - step; wx <= tMaxX + step; wx += step) {
-                const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
-                if (mx >= 0 && mx < mb.gridSize && m[mz * mb.gridSize + mx] === 1) {
-                  wet = true;
-                  break;
-                }
-              }
-            }
-            if (wet) break;
-          }
-        }
-
         if (wet) candidateKeys.add(key);
       }
     }
@@ -219,6 +221,7 @@ export function buildSparseWaterTiles(
   const padTotal = padGrid * padGrid;
   const scratchMask = new Uint8Array(padTotal);
   const scratchCov = new Float32Array(padTotal);
+  const scratchIsSea = new Uint8Array(padTotal);
   const scratchLevel = new Float32Array(padTotal);
   const scratchDistW = new Float32Array(padTotal);
   const scratchDistL = new Float32Array(padTotal);
@@ -236,12 +239,12 @@ export function buildSparseWaterTiles(
     const tz = (key / tilesPerSide) | 0;
     const minX = -halfM + tx * tileSizeM;
     const minZ = -halfM + tz * tileSizeM;
+    if (minX >= halfM || minZ >= halfM) continue;
     const padMinX = minX - TILE_EDT_PAD * cellSizeM;
     const padMinZ = minZ - TILE_EDT_PAD * cellSizeM;
     const padSpanM = (padGrid - 1) * cellSizeM;
 
-    // 1. Direct exact analytic capsule SDF for rivers overlapping this tile (evaluated on padded grid
-    // so wet-cell Jacobi smoothing matches seamlessly across adjacent water tile boundaries!)
+    // 1. Direct exact analytic capsule SDF for rivers overlapping this tile's padded region
     const riverIds = tileRivers.get(key);
     let hasRiverWater = false;
     if (riverIds && riverIds.size > 0) {
@@ -262,8 +265,8 @@ export function buildSparseWaterTiles(
         undefined,
         undefined,
         undefined,
-        padM,
-        10,
+        levelPadM,
+        RIVER_SMOOTH_PASSES,
       );
       for (let i = 0; i < padTotal; i++) {
         if (scratchPadRiverSdf[i] <= 0) {
@@ -276,8 +279,7 @@ export function buildSparseWaterTiles(
       scratchPadRiverLv.fill(NaN);
     }
 
-    // 2. Mask-based padded EDT for lakes, ponds & sea level in this tile
-    //    Cull against the FULL padded bounds so ponds/lakes near seams match in BOTH neighbor tiles!
+    // 2. Exact binary EDT for lakes, ponds & sea level matching markAndCarveLakeBeds 1:1
     const padMaxX = padMinX + padSpanM;
     const padMaxZ = padMinZ + padSpanM;
     let anyLakeWater = false;
@@ -294,7 +296,7 @@ export function buildSparseWaterTiles(
 
     if (checkMaskBodies) {
       scratchMask.fill(0);
-      scratchCov.fill(0);
+      scratchIsSea.fill(0);
       scratchLevel.fill(NaN);
 
       for (let iz = 0; iz < padGrid; iz++) {
@@ -307,19 +309,16 @@ export function buildSparseWaterTiles(
           if (seaLevelY !== null) {
             if (sampleHeightAt(heights, heightGridSize, sizeM, wx, wz) <= seaLevelY) {
               scratchMask[idx] = 1;
+              scratchIsSea[idx] = 1;
               scratchLevel[idx] = seaLevelY;
             }
           }
 
           for (let fi = 0; fi < localFillLakes.length; fi++) {
             const fl = localFillLakes[fi];
-            const cov = sampleMaskBilinear(fl.mask!, fl.maskBounds!, wx, wz);
-            if (cov <= 0.001) continue;
-            if (cov > scratchCov[idx]) scratchCov[idx] = cov;
-            if (cov >= 0.48) {
-              scratchMask[idx] = 1;
-              if (Number.isNaN(scratchLevel[idx]) || fl.levelM > scratchLevel[idx]) scratchLevel[idx] = fl.levelM;
-            }
+            if (!isPointInLakeMask(fl.mask!, fl.maskBounds!, wx, wz)) continue;
+            scratchMask[idx] = 1;
+            if (Number.isNaN(scratchLevel[idx]) || fl.levelM > scratchLevel[idx]) scratchLevel[idx] = fl.levelM;
           }
 
           for (let pi = 0; pi < localPonds.length; pi++) {
@@ -340,30 +339,41 @@ export function buildSparseWaterTiles(
 
     if (anyLakeWater) {
       if (!anyLakeDry) {
-        scratchLakeSdf.fill(-(TILE_EDT_PAD + 3.5) * cellSizeM);
+        scratchLakeSdf.fill(-maxLocalSdfM);
       } else {
         computeEdt2d(scratchMask, 1, padGrid, scratchDistW);
         computeEdt2d(scratchMask, 0, padGrid, scratchDistL);
-        applySubCellLakeEdt(scratchMask, scratchCov, scratchDistW, scratchDistL, cellSizeM, scratchLakeSdf, padTotal);
+        applySubCellLakeEdt(
+          scratchMask,
+          scratchCov,
+          scratchDistW,
+          scratchDistL,
+          cellSizeM,
+          scratchLakeSdf,
+          padTotal,
+          maxLocalSdfM,
+        );
       }
     } else {
       scratchLakeSdf.fill(WATER_SDF_INF);
     }
 
-    // 3. Combine river + lake SDF and run BFS level fill on padGrid so boundary vertices
-    //    are bit-consistent across adjacent water tiles.
-    scratchPadLv.fill(NaN);
-    for (let i = 0; i < padTotal; i++) {
-      const rd = scratchPadRiverSdf[i];
-      const ld = scratchLakeSdf[i];
-      scratchPadSdf[i] = Math.min(rd, ld);
-      if (ld < rd) {
-        scratchPadLv[i] = !Number.isNaN(scratchLevel[i]) ? scratchLevel[i] : scratchPadRiverLv[i];
-      } else {
-        scratchPadLv[i] = !Number.isNaN(scratchPadRiverLv[i]) ? scratchPadRiverLv[i] : scratchLevel[i];
-      }
-    }
+    // 3. Smoothly combine river + lake/sea SDF & levels (zero vertical cliffs at river mouths)
+    combineRiverAndLakeFields(
+      scratchPadRiverSdf,
+      scratchPadRiverLv,
+      scratchLakeSdf,
+      scratchLevel,
+      seaLevelY !== null ? scratchIsSea : null,
+      scratchPadSdf,
+      scratchPadLv,
+      padTotal,
+      blendInM,
+      blendOutM,
+    );
 
+    // Tight BFS margin so shoreline triangles never hit NaN without bleeding across dry ridges
+    const bfsReachM = Math.max(cellSizeM * 3, 12);
     scratchBfsVis.fill(0);
     let head = 0;
     let tail = 0;
@@ -371,13 +381,13 @@ export function buildSparseWaterTiles(
       const r = z * padGrid;
       for (let x = 0; x < padGrid; x++) {
         const idx = r + x;
-        if (!Number.isNaN(scratchPadLv[idx])) {
+        if (Number.isFinite(scratchPadLv[idx])) {
           scratchBfsVis[idx] = 1;
           if (
-            (x > 0 && Number.isNaN(scratchPadLv[idx - 1])) ||
-            (x + 1 < padGrid && Number.isNaN(scratchPadLv[idx + 1])) ||
-            (z > 0 && Number.isNaN(scratchPadLv[idx - padGrid])) ||
-            (z + 1 < padGrid && Number.isNaN(scratchPadLv[idx + padGrid]))
+            (x > 0 && !Number.isFinite(scratchPadLv[idx - 1])) ||
+            (x + 1 < padGrid && !Number.isFinite(scratchPadLv[idx + 1])) ||
+            (z > 0 && !Number.isFinite(scratchPadLv[idx - padGrid])) ||
+            (z + 1 < padGrid && !Number.isFinite(scratchPadLv[idx + padGrid]))
           ) {
             scratchBfsQ[tail++] = idx;
           }
@@ -390,7 +400,7 @@ export function buildSparseWaterTiles(
       const uz = (u / padGrid) | 0;
       const lv = scratchPadLv[u];
       const push = (v: number) => {
-        if (scratchBfsVis[v] || scratchPadSdf[v] > cellSizeM * 6) return;
+        if (scratchBfsVis[v] || scratchPadSdf[v] > bfsReachM) return;
         scratchBfsVis[v] = 1;
         scratchPadLv[v] = lv;
         scratchBfsQ[tail++] = v;
@@ -401,43 +411,48 @@ export function buildSparseWaterTiles(
       if (uz + 1 < padGrid) push(u + padGrid);
     }
 
-    // Gentle shoreline-margin Jacobi smoothing on padGrid so river-lake confluences & banks never kink
+    // Gentle shoreline & overlapping-lake Jacobi smoothing (flat lakes & seas stay bit-exact)
     const smoothLim = Math.max(WATER_EDGE_TUCK_M + cellSizeM * 0.5, cellSizeM * 1.1);
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < FINAL_SMOOTH_PASSES; pass++) {
       scratchSmoothLv.set(scratchPadLv);
       for (let z = 1; z < padGrid - 1; z++) {
         const r = z * padGrid;
         for (let x = 1; x < padGrid - 1; x++) {
           const idx = r + x;
-          if (scratchPadSdf[idx] > smoothLim || Number.isNaN(scratchPadLv[idx])) continue;
+          if (scratchPadSdf[idx] > smoothLim || !Number.isFinite(scratchPadLv[idx])) continue;
+          if (seaLevelY !== null && scratchIsSea[idx] === 1 && scratchLakeSdf[idx] <= -blendInM) continue;
           let sum = scratchPadLv[idx] * 2;
           let cnt = 2;
           const n1 = scratchPadLv[idx - 1];
           const n2 = scratchPadLv[idx + 1];
           const n3 = scratchPadLv[idx - padGrid];
           const n4 = scratchPadLv[idx + padGrid];
-          if (!Number.isNaN(n1) && scratchPadSdf[idx - 1] <= smoothLim) { sum += n1; cnt++; }
-          if (!Number.isNaN(n2) && scratchPadSdf[idx + 1] <= smoothLim) { sum += n2; cnt++; }
-          if (!Number.isNaN(n3) && scratchPadSdf[idx - padGrid] <= smoothLim) { sum += n3; cnt++; }
-          if (!Number.isNaN(n4) && scratchPadSdf[idx + padGrid] <= smoothLim) { sum += n4; cnt++; }
+          if (Number.isFinite(n1) && scratchPadSdf[idx - 1] <= smoothLim) { sum += n1; cnt++; }
+          if (Number.isFinite(n2) && scratchPadSdf[idx + 1] <= smoothLim) { sum += n2; cnt++; }
+          if (Number.isFinite(n3) && scratchPadSdf[idx - padGrid] <= smoothLim) { sum += n3; cnt++; }
+          if (Number.isFinite(n4) && scratchPadSdf[idx + padGrid] <= smoothLim) { sum += n4; cnt++; }
           scratchSmoothLv[idx] = sum / cnt;
         }
       }
       scratchPadLv.set(scratchSmoothLv);
     }
 
-    // Extract inner gridSize x gridSize tile
+    // Extract inner gridSize x gridSize tile (only count wetness inside world bounds [-halfM, +halfM])
     const sdf = new Float32Array(total);
     const level = new Float32Array(total);
     let anyWetInside = false;
     for (let iz = 0; iz < gridSize; iz++) {
+      const wz = minZ + iz * cellSizeM;
+      const inZ = wz <= halfM + cellSizeM;
       const dstRow = iz * gridSize;
       const srcRow = (iz + TILE_EDT_PAD) * padGrid + TILE_EDT_PAD;
       for (let ix = 0; ix < gridSize; ix++) {
         const d = scratchPadSdf[srcRow + ix];
         sdf[dstRow + ix] = d;
         level[dstRow + ix] = scratchPadLv[srcRow + ix];
-        if (d <= WATER_EDGE_TUCK_M) anyWetInside = true;
+        if (inZ && minX + ix * cellSizeM <= halfM + cellSizeM && d <= WATER_EDGE_TUCK_M) {
+          anyWetInside = true;
+        }
       }
     }
 

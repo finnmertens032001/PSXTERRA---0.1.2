@@ -78,7 +78,15 @@ function assertZeroViolationsAtAllLods(
     undefined,
     { isoBiasM: WATER_EDGE_TUCK_M },
   );
-  expect(exactRes.counts).toEqual({ total: 0, floatingEdge: 0, shallowBed: 0, uphill: 0 });
+  expect(exactRes.counts).toEqual({
+    total: 0,
+    floatingEdge: 0,
+    shallowBed: 0,
+    uphill: 0,
+    invalidValue: 0,
+    levelDiscontinuity: 0,
+    seamMismatch: 0,
+  });
 
   // 2. Validate against rendered adaptive chunk mesh geometry at LOD 0, LOD 1, AND LOD 2
   const tileMap = indexWaterTiles(res.waterTileMeta!, res.waterTiles!);
@@ -103,7 +111,15 @@ function assertZeroViolationsAtAllLods(
     const lodRes = validateWater(res.rivers, lodTerrainAt, res.waterTiles, undefined, {
       isoBiasM: WATER_EDGE_TUCK_M,
     });
-    expect(lodRes.counts).toEqual({ total: 0, floatingEdge: 0, shallowBed: 0, uphill: 0 });
+    expect(lodRes.counts).toEqual({
+      total: 0,
+      floatingEdge: 0,
+      shallowBed: 0,
+      uphill: 0,
+      invalidValue: 0,
+      levelDiscontinuity: 0,
+      seamMismatch: 0,
+    });
   }
 }
 

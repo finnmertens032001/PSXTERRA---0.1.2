@@ -159,7 +159,7 @@ function smoothOrganicLakeMask(
 ): void {
   if (sqGrid < 5) return;
   const tmp = new Uint8Array(mask.length);
-  const maxTerrainM = levelM + 0.06;
+  const maxTerrainM = levelM;
   for (let pass = 0; pass < 2; pass++) {
     tmp.set(mask);
     for (let lz = 1; lz < sqGrid - 1; lz++) {

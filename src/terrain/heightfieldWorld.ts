@@ -591,6 +591,12 @@ export class HeightfieldWorld {
 
     // Preferred: sparse 4 m water tiles (exact analytic river SDF, low memory, frustum-culled!)
     if (data.waterTiles && data.waterTiles.length > 0) {
+      const clipBounds = {
+        minX: -data.halfM,
+        maxX: data.halfM,
+        minZ: -data.halfM,
+        maxZ: data.halfM,
+      };
       for (const tile of data.waterTiles) {
         const built = buildWaterMeshFromSdf(
           tile.sdf,
@@ -602,6 +608,7 @@ export class HeightfieldWorld {
           WATER_EDGE_TUCK_M,
           tile.minX,
           tile.minZ,
+          clipBounds,
         );
         if (!built) continue;
         const mesh = new THREE.Mesh(built.geometry, this.waterMat);
@@ -949,7 +956,15 @@ export class HeightfieldWorld {
   validateCurrentWater(): WaterValidationResult {
     const empty: WaterValidationResult = {
       violations: [],
-      counts: { total: 0, floatingEdge: 0, shallowBed: 0, uphill: 0 },
+      counts: {
+        total: 0,
+        floatingEdge: 0,
+        shallowBed: 0,
+        uphill: 0,
+        invalidValue: 0,
+        levelDiscontinuity: 0,
+        seamMismatch: 0,
+      },
     };
     if (!this.map) {
       this.lastValidation = empty;

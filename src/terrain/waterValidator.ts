@@ -1,15 +1,24 @@
 /**
  * Pure automated water-geometry validator (ZERO Three.js or DOM imports).
- * Verifies the 3 core hydrology invariants against any terrain height sampler (LOD 0/1/2):
- * 1. uphill:        no river segment flows uphill (pts[i].y <= pts[i - 1].y)
- * 2. shallow_bed:   every interior wet sample sits >= 0.3 m above the terrain bed
- * 3. floating_edge: every water mesh iso-edge point is at or below the terrain surface
+ * Verifies core hydrology & geometry invariants against any terrain height sampler (LOD 0/1/2):
+ * 1. uphill:              no river segment flows uphill (pts[i].y <= pts[i - 1].y)
+ * 2. shallow_bed:         every interior wet sample sits >= minInteriorDepthM above the terrain bed
+ * 3. floating_edge:       every water mesh iso-edge point is at or below the terrain surface
+ * 4. invalid_value:       no NaN/Infinity in water SDF or wet water elevations
+ * 5. level_discontinuity: no abrupt single-cell elevation cliff inside connected water
+ * 6. seam_mismatch:       adjacent water tiles match SDF and elevation along shared boundaries
  */
 
 import type { MapRiverPath, WaterTile } from './mapTypes';
 import { WATER_EDGE_TUCK_M } from './waterTiles';
 
-export type WaterViolationKind = 'floating_edge' | 'shallow_bed' | 'uphill';
+export type WaterViolationKind =
+  | 'floating_edge'
+  | 'shallow_bed'
+  | 'uphill'
+  | 'invalid_value'
+  | 'level_discontinuity'
+  | 'seam_mismatch';
 
 export interface WaterViolation {
   kind: WaterViolationKind;
@@ -27,6 +36,9 @@ export interface WaterValidationResult {
     floatingEdge: number;
     shallowBed: number;
     uphill: number;
+    invalidValue: number;
+    levelDiscontinuity: number;
+    seamMismatch: number;
   };
 }
 
@@ -37,6 +49,10 @@ export interface WaterValidateOptions {
   minInteriorDepthM?: number;
   /** Water edge tuck iso-distance used when building water meshes (default WATER_EDGE_TUCK_M). */
   isoBiasM?: number;
+  /** Max allowed water surface jump across one grid cell (default 1.0 m). */
+  maxAdjacentJumpM?: number;
+  /** Max allowed SDF/level discrepancy along shared tile seam vertices (default 0.05 m). */
+  seamToleranceM?: number;
   /** Cap stored violation markers to avoid memory spikes on huge broken maps. */
   maxViolations?: number;
 }
@@ -59,6 +75,28 @@ function interpIso(a: IsoPt, b: IsoPt, iso: number): IsoPt {
   };
 }
 
+function recordViolation(
+  kind: WaterViolationKind,
+  x: number,
+  y: number,
+  z: number,
+  deltaM: number,
+  violations: WaterViolation[],
+  counts: WaterValidationResult['counts'],
+  maxViolations: number,
+): void {
+  counts.total++;
+  if (kind === 'floating_edge') counts.floatingEdge++;
+  else if (kind === 'shallow_bed') counts.shallowBed++;
+  else if (kind === 'uphill') counts.uphill++;
+  else if (kind === 'invalid_value') counts.invalidValue++;
+  else if (kind === 'level_discontinuity') counts.levelDiscontinuity++;
+  else if (kind === 'seam_mismatch') counts.seamMismatch++;
+  if (violations.length < maxViolations) {
+    violations.push({ kind, x, y, z, deltaM });
+  }
+}
+
 function checkSdfGrid(
   sdf: Float32Array,
   level: Float32Array,
@@ -69,6 +107,7 @@ function checkSdfGrid(
   terrainHeightAt: (wx: number, wz: number) => number,
   isoBiasM: number,
   minInteriorDepthM: number,
+  maxAdjacentJumpM: number,
   eps: number,
   violations: WaterViolation[],
   counts: WaterValidationResult['counts'],
@@ -78,31 +117,46 @@ function checkSdfGrid(
   // Interior wet threshold: strictly inside the shoreline margin
   const interiorSdf = -Math.max(step * 1.0, 4.0);
 
-  const record = (kind: WaterViolationKind, x: number, y: number, z: number, deltaM: number) => {
-    counts.total++;
-    if (kind === 'floating_edge') counts.floatingEdge++;
-    else if (kind === 'shallow_bed') counts.shallowBed++;
-    else counts.uphill++;
-    if (violations.length < maxViolations) {
-      violations.push({ kind, x, y, z, deltaM });
-    }
-  };
-
-  // 1. Check interior wet points have >= minInteriorDepthM clearance above the bed
+  // 1. Check invalid values, interior wet bed clearance, and adjacent water elevation jumps
   for (let iz = 0; iz < gridSize; iz++) {
     const wz = originZ + iz * step;
     const row = iz * gridSize;
     for (let ix = 0; ix < gridSize; ix++) {
       const idx = row + ix;
-      const d = sdf[idx];
-      if (d > interiorSdf) continue;
-      const wy = level[idx];
-      if (Number.isNaN(wy)) continue;
       const wx = originX + ix * step;
-      const th = terrainHeightAt(wx, wz);
-      const depth = wy - th;
-      if (depth < minInteriorDepthM - eps) {
-        record('shallow_bed', wx, wy, wz, minInteriorDepthM - depth);
+      const d = sdf[idx];
+      if (!Number.isFinite(d)) {
+        recordViolation('invalid_value', wx, 0, wz, 1, violations, counts, maxViolations);
+        continue;
+      }
+      const wy = level[idx];
+      if (d <= isoBiasM && !Number.isFinite(wy)) {
+        recordViolation('invalid_value', wx, 0, wz, 1, violations, counts, maxViolations);
+        continue;
+      }
+      if (!Number.isFinite(wy)) continue;
+
+      if (d <= interiorSdf) {
+        const th = terrainHeightAt(wx, wz);
+        const depth = wy - th;
+        if (depth < minInteriorDepthM - eps) {
+          recordViolation('shallow_bed', wx, wy, wz, minInteriorDepthM - depth, violations, counts, maxViolations);
+        }
+      }
+
+      if (d <= isoBiasM) {
+        if (ix + 1 < gridSize && sdf[idx + 1] <= isoBiasM && Number.isFinite(level[idx + 1])) {
+          const jump = Math.abs(level[idx + 1] - wy);
+          if (jump > maxAdjacentJumpM) {
+            recordViolation('level_discontinuity', wx + step * 0.5, wy, wz, jump, violations, counts, maxViolations);
+          }
+        }
+        if (iz + 1 < gridSize && sdf[idx + gridSize] <= isoBiasM && Number.isFinite(level[idx + gridSize])) {
+          const jump = Math.abs(level[idx + gridSize] - wy);
+          if (jump > maxAdjacentJumpM) {
+            recordViolation('level_discontinuity', wx, wy, wz + step * 0.5, jump, violations, counts, maxViolations);
+          }
+        }
       }
     }
   }
@@ -130,11 +184,11 @@ function checkSdfGrid(
 
     const h1 = terrainHeightAt(p1.x, p1.z);
     if (p1.y > h1 + eps) {
-      record('floating_edge', p1.x, p1.y, p1.z, p1.y - h1);
+      recordViolation('floating_edge', p1.x, p1.y, p1.z, p1.y - h1, violations, counts, maxViolations);
     }
     const h2 = terrainHeightAt(p2.x, p2.z);
     if (p2.y > h2 + eps) {
-      record('floating_edge', p2.x, p2.y, p2.z, p2.y - h2);
+      recordViolation('floating_edge', p2.x, p2.y, p2.z, p2.y - h2, violations, counts, maxViolations);
     }
   };
 
@@ -152,6 +206,10 @@ function checkSdfGrid(
       const d10 = sdf[i10];
       const d01 = sdf[i01];
       const d11 = sdf[i11];
+      if (
+        !Number.isFinite(d00) || !Number.isFinite(d10) ||
+        !Number.isFinite(d01) || !Number.isFinite(d11)
+      ) continue;
       if (d00 > isoBiasM && d10 > isoBiasM && d01 > isoBiasM && d11 > isoBiasM) continue;
       if (d00 <= isoBiasM && d10 <= isoBiasM && d01 <= isoBiasM && d11 <= isoBiasM) continue;
 
@@ -159,18 +217,90 @@ function checkSdfGrid(
       const y10 = level[i10];
       const y01 = level[i01];
       const y11 = level[i11];
-      if (Number.isNaN(y00) && Number.isNaN(y10) && Number.isNaN(y01) && Number.isNaN(y11)) continue;
-      const fb = !Number.isNaN(y00) ? y00 : !Number.isNaN(y10) ? y10 : !Number.isNaN(y01) ? y01 : y11;
+      const f00 = Number.isFinite(y00);
+      const f10 = Number.isFinite(y10);
+      const f01 = Number.isFinite(y01);
+      const f11 = Number.isFinite(y11);
+      let sum = 0;
+      let cnt = 0;
+      if (f00) { sum += y00; cnt++; }
+      if (f10) { sum += y10; cnt++; }
+      if (f01) { sum += y01; cnt++; }
+      if (f11) { sum += y11; cnt++; }
+      if (cnt === 0) continue;
+      const cellMean = sum / cnt;
 
       const x0 = originX + ix * step;
       const x1 = x0 + step;
-      const v00: IsoPt = { x: x0, y: Number.isNaN(y00) ? fb : y00, z: z0, d: d00 };
-      const v10: IsoPt = { x: x1, y: Number.isNaN(y10) ? fb : y10, z: z0, d: d10 };
-      const v01: IsoPt = { x: x0, y: Number.isNaN(y01) ? fb : y01, z: z1, d: d01 };
-      const v11: IsoPt = { x: x1, y: Number.isNaN(y11) ? fb : y11, z: z1, d: d11 };
+      const v00: IsoPt = { x: x0, y: f00 ? y00 : cellMean, z: z0, d: d00 };
+      const v10: IsoPt = { x: x1, y: f10 ? y10 : cellMean, z: z0, d: d10 };
+      const v01: IsoPt = { x: x0, y: f01 ? y01 : cellMean, z: z1, d: d01 };
+      const v11: IsoPt = { x: x1, y: f11 ? y11 : cellMean, z: z1, d: d11 };
 
       checkTriEdges(v00, v01, v10);
       checkTriEdges(v10, v01, v11);
+    }
+  }
+}
+
+function checkTileSeams(
+  waterTiles: ReadonlyArray<WaterTile>,
+  isoBiasM: number,
+  seamToleranceM: number,
+  violations: WaterViolation[],
+  counts: WaterValidationResult['counts'],
+  maxViolations: number,
+): void {
+  const byCoord = new Map<string, WaterTile>();
+  for (const t of waterTiles) byCoord.set(`${t.tx},${t.tz}`, t);
+  const checkBand = isoBiasM + 4;
+
+  for (const t of waterTiles) {
+    const n = t.gridSize;
+    const step = t.sizeM / Math.max(1, n - 1);
+
+    const east = byCoord.get(`${t.tx + 1},${t.tz}`);
+    if (east && east.gridSize === n) {
+      const wx = t.minX + t.sizeM;
+      for (let iz = 0; iz < n; iz++) {
+        const dA = t.sdf[iz * n + (n - 1)];
+        const dB = east.sdf[iz * n];
+        if (Math.min(dA, dB) > checkBand) continue;
+        const wz = t.minZ + iz * step;
+        const lA = t.level[iz * n + (n - 1)];
+        const lB = east.level[iz * n];
+        const sdDiff = Math.abs(dA - dB);
+        if (sdDiff > seamToleranceM) {
+          recordViolation('seam_mismatch', wx, Number.isFinite(lA) ? lA : 0, wz, sdDiff, violations, counts, maxViolations);
+        }
+        if (Number.isFinite(lA) !== Number.isFinite(lB)) {
+          recordViolation('seam_mismatch', wx, Number.isFinite(lA) ? lA : lB, wz, Infinity, violations, counts, maxViolations);
+        } else if (Number.isFinite(lA) && Math.abs(lA - lB) > seamToleranceM) {
+          recordViolation('seam_mismatch', wx, lA, wz, Math.abs(lA - lB), violations, counts, maxViolations);
+        }
+      }
+    }
+
+    const south = byCoord.get(`${t.tx},${t.tz + 1}`);
+    if (south && south.gridSize === n) {
+      const wz = t.minZ + t.sizeM;
+      for (let ix = 0; ix < n; ix++) {
+        const dA = t.sdf[(n - 1) * n + ix];
+        const dB = south.sdf[ix];
+        if (Math.min(dA, dB) > checkBand) continue;
+        const wx = t.minX + ix * step;
+        const lA = t.level[(n - 1) * n + ix];
+        const lB = south.level[ix];
+        const sdDiff = Math.abs(dA - dB);
+        if (sdDiff > seamToleranceM) {
+          recordViolation('seam_mismatch', wx, Number.isFinite(lA) ? lA : 0, wz, sdDiff, violations, counts, maxViolations);
+        }
+        if (Number.isFinite(lA) !== Number.isFinite(lB)) {
+          recordViolation('seam_mismatch', wx, Number.isFinite(lA) ? lA : lB, wz, Infinity, violations, counts, maxViolations);
+        } else if (Number.isFinite(lA) && Math.abs(lA - lB) > seamToleranceM) {
+          recordViolation('seam_mismatch', wx, lA, wz, Math.abs(lA - lB), violations, counts, maxViolations);
+        }
+      }
     }
   }
 }
@@ -189,6 +319,8 @@ export function validateWater(
   const eps = options?.epsilonM ?? 1e-3;
   const minInteriorDepthM = options?.minInteriorDepthM ?? 0.3;
   const isoBiasM = options?.isoBiasM ?? WATER_EDGE_TUCK_M;
+  const maxAdjacentJumpM = options?.maxAdjacentJumpM ?? 1.0;
+  const seamToleranceM = options?.seamToleranceM ?? 0.05;
   const maxViolations = options?.maxViolations ?? 2000;
 
   const violations: WaterViolation[] = [];
@@ -197,6 +329,9 @@ export function validateWater(
     floatingEdge: 0,
     shallowBed: 0,
     uphill: 0,
+    invalidValue: 0,
+    levelDiscontinuity: 0,
+    seamMismatch: 0,
   };
 
   // 1. Uphill river flow check
@@ -205,22 +340,12 @@ export function validateWater(
     for (let i = 1; i < pts.length; i++) {
       const diff = pts[i].y - pts[i - 1].y;
       if (diff > eps) {
-        counts.total++;
-        counts.uphill++;
-        if (violations.length < maxViolations) {
-          violations.push({
-            kind: 'uphill',
-            x: pts[i].x,
-            y: pts[i].y,
-            z: pts[i].z,
-            deltaM: diff,
-          });
-        }
+        recordViolation('uphill', pts[i].x, pts[i].y, pts[i].z, diff, violations, counts, maxViolations);
       }
     }
   }
 
-  // 2. Water edge & interior depth check over sparse 4 m water tiles (or fallback SDF)
+  // 2. Water edge, bed clearance, NaN/Inf, level continuity & inter-tile seam check
   if (waterTiles && waterTiles.length > 0) {
     for (const tile of waterTiles) {
       checkSdfGrid(
@@ -233,12 +358,14 @@ export function validateWater(
         terrainHeightAt,
         isoBiasM,
         minInteriorDepthM,
+        maxAdjacentJumpM,
         eps,
         violations,
         counts,
         maxViolations,
       );
     }
+    checkTileSeams(waterTiles, isoBiasM, seamToleranceM, violations, counts, maxViolations);
   } else if (fallbackSdf && fallbackSdf.size >= 2) {
     const half = fallbackSdf.sizeM * 0.5;
     checkSdfGrid(
@@ -251,6 +378,7 @@ export function validateWater(
       terrainHeightAt,
       isoBiasM,
       minInteriorDepthM,
+      maxAdjacentJumpM,
       eps,
       violations,
       counts,
