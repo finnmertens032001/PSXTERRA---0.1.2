@@ -84,6 +84,32 @@ export function pointInPoly(px: number, pz: number, poly: ReadonlyArray<Vec2>): 
   return inside;
 }
 
+/** Exact polygon containment + Euclidean distance to nearest polygon edge (metres). */
+export function pointInPolyWithDist(
+  px: number,
+  pz: number,
+  poly: ReadonlyArray<Vec2>,
+): { inside: boolean; edgeDist: number } {
+  let inside = false;
+  let bestSq = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j];
+    const b = poly[i];
+    if ((b.z > pz) !== (a.z > pz) && px < ((a.x - b.x) * (pz - b.z)) / (a.z - b.z + 1e-9) + b.x) {
+      inside = !inside;
+    }
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq > 1e-8 ? clamp(((px - a.x) * dx + (pz - a.z) * dz) / lenSq, 0, 1) : 0;
+    const ex = px - (a.x + dx * t);
+    const ez = pz - (a.z + dz * t);
+    const dSq = ex * ex + ez * ez;
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return { inside, edgeDist: Math.sqrt(bestSq) };
+}
+
 /** Bilinearly samples a binary fillLake mask in [0, 1] strictly inside maskBounds. */
 export function sampleMaskBilinear(
   mask: Uint8Array,
@@ -107,14 +133,75 @@ export function sampleMaskBilinear(
   return lerp(a, b, tz);
 }
 
+/**
+ * Smooth C2-continuous uniform cubic B-spline interpolation over a binary fillLake mask.
+ * Non-negative weights summing to 1 eliminate overshoot/ringing while rounding coarse
+ * grid staircases, protruding 1-cell spikes, and 1-cell dry holes organically.
+ */
+export function sampleMaskSmooth(
+  mask: Uint8Array,
+  mb: { minX: number; minZ: number; sizeM: number; gridSize: number },
+  wx: number,
+  wz: number,
+): number {
+  const g = mb.gridSize;
+  if (g <= 1 || mb.sizeM <= 0) return 0;
+  const fx = ((wx - mb.minX) / mb.sizeM) * (g - 1);
+  const fz = ((wz - mb.minZ) / mb.sizeM) * (g - 1);
+  if (fx < 0 || fz < 0 || fx > g - 1 || fz > g - 1) return 0;
+
+  const ix = Math.floor(fx);
+  const iz = Math.floor(fz);
+  const tx = fx - ix;
+  const tz = fz - iz;
+  const tx2 = tx * tx;
+  const tx3 = tx2 * tx;
+  const itx = 1 - tx;
+  const wx0 = (itx * itx * itx) / 6;
+  const wx1 = (3 * tx3 - 6 * tx2 + 4) / 6;
+  const wx2 = (-3 * tx3 + 3 * tx2 + 3 * tx + 1) / 6;
+  const wx3 = tx3 / 6;
+
+  const tz2 = tz * tz;
+  const tz3 = tz2 * tz;
+  const itz = 1 - tz;
+  const wz0 = (itz * itz * itz) / 6;
+  const wz1 = (3 * tz3 - 6 * tz2 + 4) / 6;
+  const wz2 = (-3 * tz3 + 3 * tz2 + 3 * tz + 1) / 6;
+  const wz3 = tz3 / 6;
+
+  const gm1 = g - 1;
+  const x0 = ix - 1 < 0 ? 0 : ix - 1;
+  const x1 = ix > gm1 ? gm1 : ix;
+  const x2 = ix + 1 > gm1 ? gm1 : ix + 1;
+  const x3 = ix + 2 > gm1 ? gm1 : ix + 2;
+
+  const z0 = iz - 1 < 0 ? 0 : iz - 1;
+  const z1 = iz > gm1 ? gm1 : iz;
+  const z2 = iz + 1 > gm1 ? gm1 : iz + 1;
+  const z3 = iz + 2 > gm1 ? gm1 : iz + 2;
+
+  const r0 = z0 * g;
+  const r1 = z1 * g;
+  const r2 = z2 * g;
+  const r3 = z3 * g;
+
+  const s0 = mask[r0 + x0] * wx0 + mask[r0 + x1] * wx1 + mask[r0 + x2] * wx2 + mask[r0 + x3] * wx3;
+  const s1 = mask[r1 + x0] * wx0 + mask[r1 + x1] * wx1 + mask[r1 + x2] * wx2 + mask[r1 + x3] * wx3;
+  const s2 = mask[r2 + x0] * wx0 + mask[r2 + x1] * wx1 + mask[r2 + x2] * wx2 + mask[r2 + x3] * wx3;
+  const s3 = mask[r3 + x0] * wx0 + mask[r3 + x1] * wx1 + mask[r3 + x2] * wx2 + mask[r3 + x3] * wx3;
+
+  return s0 * wz0 + s1 * wz1 + s2 * wz2 + s3 * wz3;
+}
+
 function czClamp(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
 /**
  * Single authoritative fillLake mask membership test shared by terrain carving,
- * bank shaping, unified water SDF, and sparse water tiles so carving and water
- * rendering NEVER disagree on which cells are wet.
+ * bank shaping, unified water SDF, sparse water tiles, and 2D editor picking so
+ * carving and smooth water rendering NEVER disagree on which cells are wet.
  */
 export function isPointInLakeMask(
   mask: Uint8Array,
@@ -122,35 +209,58 @@ export function isPointInLakeMask(
   wx: number,
   wz: number,
 ): boolean {
-  const g = mb.gridSize;
-  if (g <= 1 || mb.sizeM <= 0) return false;
-  const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (g - 1));
-  const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (g - 1));
-  if (mx < 0 || mx >= g || mz < 0 || mz >= g) return false;
-  return mask[mz * g + mx] === 1;
+  return sampleMaskSmooth(mask, mb, wx, wz) >= 0.5;
 }
 
 /**
  * Converts exact 2D binary Euclidean distance transforms into a monotonic signed
  * distance field (metres): < 0 inside water, > 0 on land, clamped optionally to
  * [-maxAbsM, +maxAbsM] so padded tile EDTs are mathematically identical across seams.
+ * When `lakeCov` (`[0, 1]`, or `< 0` for unset) and `gridWidth` are provided, shoreline
+ * ring cells use gradient-normalized sub-cell offset so curved ponds, lakes, wetland pools,
+ * and coastal beaches have silky sub-meter contours instead of grid staircases.
  */
 export function applySubCellLakeEdt(
   lakeMask: Uint8Array,
-  _lakeCov: Float32Array,
+  lakeCov: Float32Array | null | undefined,
   distToWater: Float32Array,
   distToLand: Float32Array,
   spacingM: number,
   outSdf: Float32Array,
   total: number,
   maxAbsM = Infinity,
+  gridWidth = 0,
 ): void {
   const useClamp = Number.isFinite(maxAbsM) && maxAbsM > 0;
+  const useCov = !!lakeCov && gridWidth > 2 && lakeCov.length >= total;
+  const gridHeight = useCov ? (total / gridWidth) | 0 : 0;
+
   for (let i = 0; i < total; i++) {
     const inside = lakeMask[i] === 1;
     let d = inside
       ? -(distToLand[i] - 0.5) * spacingM
       : (distToWater[i] - 0.5) * spacingM;
+
+    if (useCov && (inside ? distToLand[i] <= 1.01 : distToWater[i] <= 1.01)) {
+      const c = lakeCov[i];
+      if (c >= 0) {
+        const x = i % gridWidth;
+        const z = (i / gridWidth) | 0;
+        if (x > 0 && x + 1 < gridWidth && z > 0 && z + 1 < gridHeight) {
+          const cL = lakeCov[i - 1] >= 0 ? lakeCov[i - 1] : 0;
+          const cR = lakeCov[i + 1] >= 0 ? lakeCov[i + 1] : 0;
+          const cU = lakeCov[i - gridWidth] >= 0 ? lakeCov[i - gridWidth] : 0;
+          const cD = lakeCov[i + gridWidth] >= 0 ? lakeCov[i + gridWidth] : 0;
+          const grad = Math.hypot((cR - cL) * 0.5, (cD - cU) * 0.5);
+          if (grad > 1e-4) {
+            const rawCells = (0.5 - c) / grad;
+            const subCells = inside ? clamp(rawCells, -0.98, -0.02) : clamp(rawCells, 0.02, 0.98);
+            d = subCells * spacingM;
+          }
+        }
+      }
+    }
+
     if (useClamp) {
       if (d < -maxAbsM) d = -maxAbsM;
       else if (d > maxAbsM) d = maxAbsM;
@@ -163,6 +273,73 @@ export function applySubCellLakeEdt(
  * Smoothly combines analytic river SDF/level with mask-based lake/sea SDF/level.
  * Eliminates abrupt vertical steps at river mouths while keeping open lakes and
  * seas flat at their exact target elevation.
+ */
+/**
+ * Propagates valid lake/pond/sea levels outward across a dry margin `0 < ld <= maxReachM`
+ * via BFS from wet mask boundary cells. Ensures `combineRiverAndLakeFields` NEVER sees
+ * `lakeLevel` abruptly switch from finite to NaN at `ld = 0` (eliminating vertical water walls
+ * along binary lake mask edges).
+ */
+export function propagateLakeLevelMargin(
+  lakeLevel: Float32Array,
+  lakeSdf: Float32Array,
+  lakeIsSea: Uint8Array | null,
+  nx: number,
+  nz: number,
+  maxReachM: number,
+  queueBuf?: Int32Array,
+  visBuf?: Uint8Array,
+): void {
+  if (maxReachM <= 0) return;
+  const total = nx * nz;
+  const queue = queueBuf && queueBuf.length >= total ? queueBuf : new Int32Array(total);
+  const visited = visBuf && visBuf.length >= total ? visBuf : new Uint8Array(total);
+  visited.fill(0, 0, total);
+
+  let head = 0;
+  let tail = 0;
+  for (let z = 0; z < nz; z++) {
+    const row = z * nx;
+    for (let x = 0; x < nx; x++) {
+      const idx = row + x;
+      if (!Number.isFinite(lakeLevel[idx])) continue;
+      visited[idx] = 1;
+      if (
+        (x > 0 && !Number.isFinite(lakeLevel[idx - 1])) ||
+        (x + 1 < nx && !Number.isFinite(lakeLevel[idx + 1])) ||
+        (z > 0 && !Number.isFinite(lakeLevel[idx - nx])) ||
+        (z + 1 < nz && !Number.isFinite(lakeLevel[idx + nx]))
+      ) {
+        queue[tail++] = idx;
+      }
+    }
+  }
+  if (tail === 0) return;
+
+  while (head < tail) {
+    const u = queue[head++];
+    const ux = u % nx;
+    const uz = (u / nx) | 0;
+    const lv = lakeLevel[u];
+    const isSea = lakeIsSea !== null ? lakeIsSea[u] : 0;
+    const push = (v: number) => {
+      if (visited[v] || lakeSdf[v] > maxReachM) return;
+      visited[v] = 1;
+      lakeLevel[v] = lv;
+      if (lakeIsSea !== null) lakeIsSea[v] = isSea;
+      queue[tail++] = v;
+    };
+    if (ux > 0) push(u - 1);
+    if (ux + 1 < nx) push(u + 1);
+    if (uz > 0) push(u - nx);
+    if (uz + 1 < nz) push(u + nx);
+  }
+}
+
+/**
+ * Smoothly combines analytic river SDF/level with mask-based lake/sea SDF/level.
+ * Expects `lakeLevel` to already be propagated past `ld = 0` up to `blendOutM` via
+ * `propagateLakeLevelMargin` so blending is strictly C1-continuous with zero cliff jumps.
  */
 export function combineRiverAndLakeFields(
   riverSdf: Float32Array,
@@ -200,8 +377,9 @@ export function combineRiverAndLakeFields(
       } else if (ld >= blendOutM) {
         outLevel[i] = rLv;
       } else {
-        // Smooth transition across river mouth; prevent rivers from dipping below sea/lake surface
-        const effR = isSea || ld <= 0 ? Math.max(rLv, lLv) : rLv;
+        // Strictly continuous blend across [-blendInM, +blendOutM] with NO branch flip at ld=0.
+        // Sea mouths never dip below sea level across the entire blend band.
+        const effR = isSea ? Math.max(rLv, lLv) : rLv;
         const t = smoothstep(-blendInM, blendOutM, ld);
         outLevel[i] = lerp(lLv, effR, t);
       }
@@ -340,12 +518,12 @@ export function evaluateRiverAnalyticSdf(
           if (sd < outSdf[idx]) outSdf[idx] = sd;
           if (sd <= 0) touched = true;
 
-          // Smooth bank-fade & width-independent rational endcap decay so overlapping
-          // reaches at bends & confluences blend seamlessly with zero circular cliffs,
-          // while wide rivers stay tightly pinned to their local slope at slope breaks.
+          // Smooth bank-fade & width-scaled rational endcap decay so overlapping reaches
+          // at bends & confluences blend seamlessly on both narrow creeks and 400-2000 m rivers.
           const beyond = rawT < 0 ? -rawT * segLen : rawT > 1 ? (rawT - 1) * segLen : 0;
           const effDist = dist + beyond * 4.0;
-          const endcapW = 1 / Math.pow(1.0 + beyond * 0.35, 4);
+          const endcapDecay = 1 / clamp(3.0 + hw * 0.08, 3.0, 18.0);
+          const endcapW = 1 / Math.pow(1.0 + beyond * endcapDecay, 4);
           const distW = 1 / Math.pow(1.0 + dist * 0.02, 2);
           const invW = endcapW * distW;
 
@@ -473,9 +651,10 @@ export function buildUnifiedWaterField(
     Math.max(spacingM * 2.5, minWidthM * 1.2 + 8),
   );
 
-  // 2. Mask-based exact binary EDT for lakes, ponds, and sea level (matches markAndCarveLakeBeds 1:1)
+  // 2. Mask-based EDT with continuous sub-cell coverage for lakes, ponds, and sea level
+  //    (matches markAndCarveLakeBeds 1:1 via sampleMaskSmooth >= 0.5)
   const lakeMask = new Uint8Array(total);
-  const lakeCov = new Float32Array(total);
+  const lakeCov = new Float32Array(total).fill(-1);
   const lakeIsSea = new Uint8Array(total);
   const lakeLevel = new Float32Array(total).fill(NaN);
   const lakeSpeed = new Float32Array(total);
@@ -494,8 +673,10 @@ export function buildUnifiedWaterField(
         const row = iz * n;
         for (let ix = ix0; ix <= ix1; ix++) {
           const wx = -half + ix * spacingM;
-          if (!isPointInLakeMask(lake.mask, mb, wx, wz)) continue;
+          const c = sampleMaskSmooth(lake.mask, mb, wx, wz);
           const idx = row + ix;
+          if (c > lakeCov[idx]) lakeCov[idx] = c;
+          if (c < 0.5) continue;
           lakeMask[idx] = 1;
           if (Number.isNaN(lakeLevel[idx]) || lv > lakeLevel[idx]) {
             lakeLevel[idx] = lv;
@@ -512,17 +693,27 @@ export function buildUnifiedWaterField(
         if (p.z < minZ) minZ = p.z;
         if (p.z > maxZ) maxZ = p.z;
       }
-      const ix0 = Math.max(0, Math.floor(((minX + half) / sizeM) * (n - 1)) - 1);
-      const ix1 = Math.min(n - 1, Math.ceil(((maxX + half) / sizeM) * (n - 1)) + 1);
-      const iz0 = Math.max(0, Math.floor(((minZ + half) / sizeM) * (n - 1)) - 1);
-      const iz1 = Math.min(n - 1, Math.ceil(((maxZ + half) / sizeM) * (n - 1)) + 1);
+      const padM = spacingM * 2;
+      const ix0 = Math.max(0, Math.floor(((minX - padM + half) / sizeM) * (n - 1)) - 1);
+      const ix1 = Math.min(n - 1, Math.ceil(((maxX + padM + half) / sizeM) * (n - 1)) + 1);
+      const iz0 = Math.max(0, Math.floor(((minZ - padM + half) / sizeM) * (n - 1)) - 1);
+      const iz1 = Math.min(n - 1, Math.ceil(((maxZ + padM + half) / sizeM) * (n - 1)) + 1);
+      const invBand = 1 / Math.max(1e-3, spacingM * 2);
       for (let iz = iz0; iz <= iz1; iz++) {
         const wz = -half + iz * spacingM;
         const row = iz * n;
         for (let ix = ix0; ix <= ix1; ix++) {
           const wx = -half + ix * spacingM;
-          if (pointInPoly(wx, wz, lake.outline)) {
-            const idx = row + ix;
+          const pd = pointInPolyWithDist(wx, wz, lake.outline);
+          const idx = row + ix;
+          if (pd.inside || pd.edgeDist <= spacingM * 2) {
+            const sd = pd.inside ? -pd.edgeDist : pd.edgeDist;
+            const cPoly = pd.inside
+              ? clamp(0.5 - sd * invBand, 0.5, 1)
+              : clamp(0.5 - sd * invBand, 0, 0.499);
+            if (cPoly > lakeCov[idx]) lakeCov[idx] = cPoly;
+          }
+          if (pd.inside) {
             lakeMask[idx] = 1;
             if (Number.isNaN(lakeLevel[idx]) || lv > lakeLevel[idx]) {
               lakeLevel[idx] = lv;
@@ -536,13 +727,49 @@ export function buildUnifiedWaterField(
   }
 
   if (seaLevelY !== null) {
+    // Use bilinear sampling matching buildSparseWaterTiles 1:1 + continuous sub-cell shoreline coverage
+    const sampleH = (ix: number, iz: number): number => {
+      const fx = clamp((ix / Math.max(1, n - 1)) * (heightGridSize - 1), 0, heightGridSize - 1.0001);
+      const fz = clamp((iz / Math.max(1, n - 1)) * (heightGridSize - 1), 0, heightGridSize - 1.0001);
+      const x0 = Math.floor(fx);
+      const z0 = Math.floor(fz);
+      const tx = fx - x0;
+      const tz = fz - z0;
+      const r0 = z0 * heightGridSize;
+      const r1 = r0 + heightGridSize;
+      return lerp(
+        lerp(heights[r0 + x0], heights[r0 + x0 + 1], tx),
+        lerp(heights[r1 + x0], heights[r1 + x0 + 1], tx),
+        tz,
+      );
+    };
+    const seaHeights = new Float32Array(total);
     for (let iz = 0; iz < n; iz++) {
-      const hz = Math.min(heightGridSize - 1, Math.round((iz / (n - 1)) * (heightGridSize - 1))) * heightGridSize;
       const row = iz * n;
       for (let ix = 0; ix < n; ix++) {
-        const hx = Math.min(heightGridSize - 1, Math.round((ix / (n - 1)) * (heightGridSize - 1)));
-        if (heights[hz + hx] <= seaLevelY) {
-          const idx = row + ix;
+        seaHeights[row + ix] = sampleH(ix, iz);
+      }
+    }
+    for (let iz = 0; iz < n; iz++) {
+      const row = iz * n;
+      const zU = iz > 0 ? iz - 1 : 0;
+      const zD = iz + 1 < n ? iz + 1 : n - 1;
+      for (let ix = 0; ix < n; ix++) {
+        const idx = row + ix;
+        const h = seaHeights[idx];
+        const dh = h - seaLevelY;
+        if (Math.abs(dh) <= Math.max(4.0, spacingM * 1.5)) {
+          const xL = ix > 0 ? ix - 1 : 0;
+          const xR = ix + 1 < n ? ix + 1 : n - 1;
+          const gx = (seaHeights[row + xR] - seaHeights[row + xL]) / Math.max(1, xR - xL);
+          const gz = (seaHeights[zD * n + ix] - seaHeights[zU * n + ix]) / Math.max(1, zD - zU);
+          const grad = Math.max(0.08, Math.hypot(gx, gz));
+          const cSea = dh <= 0
+            ? clamp(0.5 - dh / (grad * 2), 0.5, 1)
+            : clamp(0.5 - dh / (grad * 2), 0, 0.499);
+          if (cSea > lakeCov[idx]) lakeCov[idx] = cSea;
+        }
+        if (dh <= 0) {
           lakeMask[idx] = 1;
           lakeIsSea[idx] = 1;
           if (Number.isNaN(lakeLevel[idx]) || seaLevelY > lakeLevel[idx]) {
@@ -571,11 +798,25 @@ export function buildUnifiedWaterField(
       const distToLand = new Float32Array(total);
       computeEdt2d(lakeMask, 1, n, distToWater);
       computeEdt2d(lakeMask, 0, n, distToLand);
-      applySubCellLakeEdt(lakeMask, lakeCov, distToWater, distToLand, spacingM, lakeSdf, total);
+      applySubCellLakeEdt(lakeMask, lakeCov, distToWater, distToLand, spacingM, lakeSdf, total, Infinity, n);
     }
   }
 
-  // 3. Smoothly combine exact river SDF and mask-based lake/sea SDF
+  // 3. Propagate lake/sea levels across the blendOut margin so ld=0 never jumps to rLv,
+  //    then smoothly combine exact river SDF and mask-based lake/sea SDF.
+  const blendInM = Math.max(24, spacingM * 6);
+  const blendOutM = Math.max(20, spacingM * 5);
+  if (anyLake && anyDryLake) {
+    propagateLakeLevelMargin(
+      lakeLevel,
+      lakeSdf,
+      seaLevelY !== null ? lakeIsSea : null,
+      n,
+      n,
+      blendOutM + spacingM * 2,
+    );
+  }
+
   const sdf = new Float32Array(total);
   const level = new Float32Array(total).fill(NaN);
   const waterMask = new Uint8Array(total);
@@ -589,8 +830,8 @@ export function buildUnifiedWaterField(
     sdf,
     level,
     total,
-    Math.max(24, spacingM * 6),
-    Math.max(20, spacingM * 5),
+    blendInM,
+    blendOutM,
     speed,
     lakeSpeed,
   );

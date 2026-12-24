@@ -54,7 +54,7 @@ import {
   markAndCarveLakeBeds,
   shapeLakeBanks,
 } from './waterEdits';
-import { buildUnifiedWaterField, WATER_SDF_INF } from './waterSdf';
+import { buildUnifiedWaterField, isPointInLakeMask, WATER_SDF_INF } from './waterSdf';
 import { buildSparseWaterTiles, MIN_VISIBLE_RIVER_WIDTH_M, WATER_EDGE_TUCK_M } from './waterTiles';
 
 // 8-connected D8 neighbor offsets (index 0..7)
@@ -993,10 +993,7 @@ export function buildRiversAndCarve(
   // Network-wide non-increasing alignment for lake inlets/outlets & user rivers
   const isInsideLake = (lake: ComputedLakeMesh, wx: number, wz: number): boolean => {
     if (lake.type === 'fillLake' && lake.mask && lake.maskBounds) {
-      const mb = lake.maskBounds;
-      const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
-      const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
-      return mx >= 0 && mz >= 0 && mx < mb.gridSize && mz < mb.gridSize && lake.mask[mz * mb.gridSize + mx] === 1;
+      return isPointInLakeMask(lake.mask, lake.maskBounds, wx, wz);
     }
     if (lake.type === 'pond' && lake.outline.length >= 3) {
       let inside = false;
@@ -1013,26 +1010,123 @@ export function buildRiversAndCarve(
     return false;
   };
 
-  for (let pass = 0; pass < 2; pass++) {
+  // Keep auto lakes subsumed below sea level aligned to seaLevelY (no sunken pits inside sea)
+  if (seaLevelY !== null) {
+    for (const lake of lakes) {
+      if (lake.isAuto && lake.levelM < seaLevelY) lake.levelM = seaLevelY;
+    }
+  }
+
+  // Helper to check if two lake footprints overlap or touch within a small margin
+  const lakesOverlap = (a: ComputedLakeMesh, b: ComputedLakeMesh): boolean => {
+    const padM = spacingM * 1.5;
+    const getBox = (l: ComputedLakeMesh) => {
+      if (l.type === 'fillLake' && l.maskBounds) {
+        const mb = l.maskBounds;
+        return { minX: mb.minX - padM, maxX: mb.minX + mb.sizeM + padM, minZ: mb.minZ - padM, maxZ: mb.minZ + mb.sizeM + padM };
+      }
+      let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+      for (const p of l.outline) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+      return { minX: minX - padM, maxX: maxX + padM, minZ: minZ - padM, maxZ: maxZ + padM };
+    };
+    const ba = getBox(a);
+    const bb = getBox(b);
+    if (ba.maxX < bb.minX || ba.minX > bb.maxX || ba.maxZ < bb.minZ || ba.minZ > bb.maxZ) return false;
+    const minX = Math.max(ba.minX, bb.minX);
+    const maxX = Math.min(ba.maxX, bb.maxX);
+    const minZ = Math.max(ba.minZ, bb.minZ);
+    const maxZ = Math.min(ba.maxZ, bb.maxZ);
+    const step = Math.max(spacingM, Math.max(maxX - minX, maxZ - minZ) / 48);
+    for (let z = minZ; z <= maxZ; z += step) {
+      for (let x = minX; x <= maxX; x += step) {
+        if (isInsideLake(a, x, z) && isInsideLake(b, x, z)) return true;
+      }
+    }
+    return false;
+  };
+
+  for (let pass = 0; pass < 3; pass++) {
+    // 1. Reconcile overlapping/connected lakes so no binary-edge vertical water wall exists between them
+    for (let i = 0; i < lakes.length; i++) {
+      for (let j = i + 1; j < lakes.length; j++) {
+        const la = lakes[i];
+        const lb = lakes[j];
+        if (Math.abs(la.levelM - lb.levelM) <= 0.05) continue;
+        if (lakesOverlap(la, lb)) {
+          const unified = Math.min(la.levelM, lb.levelM);
+          la.levelM = unified;
+          lb.levelM = unified;
+        }
+      }
+    }
+
+    // 2. Reconcile rivers with ALL lakes they enter, exit, OR flow straight through
     for (const lake of lakes) {
       for (const r of rivers) {
         const pts = r.points;
         if (pts.length === 0) continue;
-        // Inlet: river ends inside lake while starting outside -> lake cannot sit above its inlet
-        const endPt = pts[pts.length - 1];
         const startPt = pts[0];
+        const endPt = pts[pts.length - 1];
+
+        // Track any river points crossing/inside this lake
+        let anyInside = false;
+        let minInsideY = Infinity;
+        let firstInsideIdx = -1;
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          if (r.editId !== lake.editId && isInsideLake(lake, p.x, p.z)) {
+            anyInside = true;
+            if (firstInsideIdx === -1) firstInsideIdx = i;
+            if (p.y < minInsideY) minInsideY = p.y;
+          }
+        }
+
+        // Inlet: river ends inside lake while starting outside -> lake cannot sit above its inlet
         if (r.editId !== lake.editId && isInsideLake(lake, endPt.x, endPt.z) && !isInsideLake(lake, startPt.x, startPt.z)) {
           if (endPt.y < lake.levelM) lake.levelM = endPt.y;
         }
+
+        // River crossing/passing through an auto lake: never leave an elevated lake hanging above the river
+        if (anyInside) {
+          if (lake.isAuto && minInsideY < lake.levelM) {
+            lake.levelM = minInsideY;
+          }
+          // River points inside the lake sit at <= lake.levelM (never perched above the lake basin)
+          let loweredEntry = false;
+          for (let i = firstInsideIdx; i < pts.length; i++) {
+            if (isInsideLake(lake, pts[i].x, pts[i].z) && pts[i].y > lake.levelM) {
+              pts[i].y = lake.levelM;
+              if (i === firstInsideIdx) loweredEntry = true;
+            }
+          }
+          // Grade upstream approach smoothly at <= 6% slope so lowering the river into the lake
+          // never creates an abrupt vertical waterfall step right at the lake edge.
+          if (loweredEntry && firstInsideIdx > 0) {
+            const maxApproachGrade = 0.06;
+            for (let i = firstInsideIdx - 1; i >= 0; i--) {
+              const segLen = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+              const maxUpY = pts[i + 1].y + segLen * maxApproachGrade;
+              if (pts[i].y > maxUpY) pts[i].y = maxUpY;
+              else break;
+            }
+          }
+        }
+
         // Outlet: starts near overflow point -> start <= lake.levelM
         if (
           lake.overflowPoint &&
           Math.hypot(startPt.x - lake.overflowPoint.x, startPt.z - lake.overflowPoint.z) <= spacingM * 6
         ) {
           startPt.y = Math.min(startPt.y, lake.levelM);
-          for (let i = 1; i < pts.length; i++) {
-            if (pts[i].y > pts[i - 1].y) pts[i].y = pts[i - 1].y;
-          }
+        }
+
+        for (let i = 1; i < pts.length; i++) {
+          if (pts[i].y > pts[i - 1].y) pts[i].y = pts[i - 1].y;
         }
       }
     }
@@ -1226,13 +1320,10 @@ export function buildRiversAndCarve(
         const iz1 = Math.min(gridSize - 1, Math.ceil(((mb.minZ + mb.sizeM + cellM + half) / sizeM) * (gridSize - 1)) + 1);
         for (let z = iz0; z <= iz1 && !hasWet; z++) {
           const wz = -half + (z / (gridSize - 1)) * sizeM;
-          const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
-          if (mz < 0 || mz >= mb.gridSize) continue;
           const row = z * gridSize;
           for (let x = ix0; x <= ix1; x++) {
             const wx = -half + (x / (gridSize - 1)) * sizeM;
-            const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
-            if (mx >= 0 && mx < mb.gridSize && lk.mask[mz * mb.gridSize + mx] === 1 && isWet[row + x]) {
+            if (isWet[row + x] && isPointInLakeMask(lk.mask, mb, wx, wz)) {
               hasWet = true;
               break;
             }
@@ -1720,6 +1811,47 @@ export function buildRiversAndCarve(
         }
       };
 
+      const checkDiagonalBilinearTuck = (
+        x0: number, z0: number, x1: number, z1: number,
+        d10: number, y10: number, d01: number, y01: number,
+      ) => {
+        const in10 = d10 <= WATER_EDGE_TUCK_M;
+        const in01 = d01 <= WATER_EDGE_TUCK_M;
+        if (in10 === in01) return;
+        if (Number.isNaN(y10) || Number.isNaN(y01)) return;
+        const denom = d01 - d10;
+        const t = Math.abs(denom) > 1e-6 ? clamp((WATER_EDGE_TUCK_M - d10) / denom, 0, 1) : 0.5;
+        const u = 1 - t;
+        const v = t;
+        const iy = y10 + (y01 - y10) * t;
+        const i00 = worldToIdx(x0, z0);
+        const i10 = worldToIdx(x1, z0);
+        const i01 = worldToIdx(x0, z1);
+        const i11 = worldToIdx(x1, z1);
+        if (i00 < 0 || i10 < 0 || i01 < 0 || i11 < 0) return;
+
+        const w00 = (1 - u) * (1 - v);
+        const w10 = u * (1 - v);
+        const w01 = (1 - u) * v;
+        const w11 = u * v;
+        const ih = heights[i00] * w00 + heights[i10] * w10 + heights[i01] * w01 + heights[i11] * w11;
+        if (iy <= ih - 0.04) return;
+
+        const deficit = iy + 0.08 - ih;
+        // Distribute only across dry quad corners using minimum-norm weighting (clamped denom >= 0.25)
+        const dryCorners: Array<{ idx: number; w: number }> = [];
+        let normSq = 0;
+        if (isWet[i00] !== 1) { dryCorners.push({ idx: i00, w: w00 }); normSq += w00 * w00; }
+        if (isWet[i10] !== 1) { dryCorners.push({ idx: i10, w: w10 }); normSq += w10 * w10; }
+        if (isWet[i01] !== 1) { dryCorners.push({ idx: i01, w: w01 }); normSq += w01 * w01; }
+        if (isWet[i11] !== 1) { dryCorners.push({ idx: i11, w: w11 }); normSq += w11 * w11; }
+        if (dryCorners.length === 0 || normSq <= 1e-6) return;
+        const safeDenom = Math.max(0.25, normSq);
+        for (const c of dryCorners) {
+          liftDryVertex(c.idx, heights[c.idx] + (deficit * c.w) / safeDenom);
+        }
+      };
+
       for (let edgePass = 0; edgePass < 3; edgePass++) {
         for (let ti = 0; ti < waterTiles.length; ti++) {
           const tile = waterTiles[ti];
@@ -1750,6 +1882,7 @@ export function buildRiversAndCarve(
               checkEdgeTuck(x0, z0, d00, y00, x1, z0, d10, y10);
               checkEdgeTuck(x0, z0, d00, y00, x0, z1, d01, y01);
               checkEdgeTuck(x1, z0, d10, y10, x0, z1, d01, y01);
+              checkDiagonalBilinearTuck(x0, z0, x1, z1, d10, y10, d01, y01);
               checkEdgeTuck(x1, z0, d10, y10, x1, z1, d11, y11);
               checkEdgeTuck(x0, z1, d01, y01, x1, z1, d11, y11);
             }
@@ -1758,29 +1891,35 @@ export function buildRiversAndCarve(
       }
 
       if (anyDryTouched) {
-        // Dilate the dry smooth mask by 1 ring outward so raised shorelines taper smoothly into banks
+        // Dilate the dry smooth mask outward proportionally so raised shorelines always taper smoothly
+        // into surrounding banks instead of creating sharp vertical grass/rock ledges.
         const smoothDry = new Uint8Array(touchedDry);
-        for (let z = 1; z < gridSize - 1; z++) {
-          const row = z * gridSize;
-          for (let x = 1; x < gridSize - 1; x++) {
-            const i = row + x;
-            if (!touchedDry[i]) continue;
-            if (!isWet[i - 1]) smoothDry[i - 1] = 1;
-            if (!isWet[i + 1]) smoothDry[i + 1] = 1;
-            if (!isWet[i - gridSize]) smoothDry[i - gridSize] = 1;
-            if (!isWet[i + gridSize]) smoothDry[i + gridSize] = 1;
+        const nextRing = new Uint8Array(total);
+        for (let ring = 0; ring < 3; ring++) {
+          nextRing.set(smoothDry);
+          for (let z = 1; z < gridSize - 1; z++) {
+            const row = z * gridSize;
+            for (let x = 1; x < gridSize - 1; x++) {
+              const i = row + x;
+              if (!smoothDry[i]) continue;
+              if (!isWet[i - 1]) nextRing[i - 1] = 1;
+              if (!isWet[i + 1]) nextRing[i + 1] = 1;
+              if (!isWet[i - gridSize]) nextRing[i - gridSize] = 1;
+              if (!isWet[i + gridSize]) nextRing[i + gridSize] = 1;
+            }
           }
+          smoothDry.set(nextRing);
         }
         const rBuf = new Float32Array(total);
-        for (let pass = 0; pass < 3; pass++) {
+        for (let pass = 0; pass < 5; pass++) {
           rBuf.set(heights);
           for (let z = 1; z < gridSize - 1; z++) {
             const row = z * gridSize;
             for (let x = 1; x < gridSize - 1; x++) {
               const i = row + x;
               if (!smoothDry[i] || isWet[i]) continue;
-              let sum = heights[i] * 2;
-              let wt = 2;
+              let sum = heights[i] * 1.5;
+              let wt = 1.5;
               if (!isWet[i - 1]) { sum += heights[i - 1]; wt += 1; }
               if (!isWet[i + 1]) { sum += heights[i + 1]; wt += 1; }
               if (!isWet[i - gridSize]) { sum += heights[i - gridSize]; wt += 1; }

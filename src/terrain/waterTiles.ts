@@ -12,8 +12,9 @@ import {
   combineRiverAndLakeFields,
   computeEdt2d,
   evaluateRiverAnalyticSdf,
-  isPointInLakeMask,
-  pointInPoly,
+  pointInPolyWithDist,
+  propagateLakeLevelMargin,
+  sampleMaskSmooth,
   WATER_SDF_INF,
 } from './waterSdf';
 
@@ -24,14 +25,14 @@ export const MIN_VISIBLE_RIVER_WIDTH_M = 8;
 export const WATER_EDGE_TUCK_M = 2.4;
 
 /**
- * Pad around each wet tile (18 cells = 72 m at 4 m resolution).
- * Strictly exceeds river Jacobi passes (10) + final shore smoothing passes (4) = 14 < 18,
- * AND gives MAX_LOCAL_SDF_M = (18 - 2) * 4 = 64 m so adjacent tiles produce bit-exact
- * identical SDF & water-level values along every shared seam vertex.
+ * Pad around each wet tile (24 cells = 96 m at 4 m resolution).
+ * Strictly exceeds max(river smoothing passes 10, lake margin propagation 9)
+ * + post-combine BFS (3) + final shore smoothing passes (8) = 21 < 24,
+ * so adjacent tiles produce bit-exact identical SDF & water-level values along every shared seam.
  */
-const TILE_EDT_PAD = 18;
+const TILE_EDT_PAD = 24;
 const RIVER_SMOOTH_PASSES = 10;
-const FINAL_SMOOTH_PASSES = 6;
+const FINAL_SMOOTH_PASSES = 8;
 
 interface SegBounds {
   ri: number;
@@ -296,9 +297,12 @@ export function buildSparseWaterTiles(
 
     if (checkMaskBodies) {
       scratchMask.fill(0);
+      scratchCov.fill(-1);
       scratchIsSea.fill(0);
       scratchLevel.fill(NaN);
 
+      const invPondBand = 1 / Math.max(1e-3, cellSizeM * 2);
+      const seaCovBandM = Math.max(4.0, cellSizeM * 1.5);
       for (let iz = 0; iz < padGrid; iz++) {
         const wz = padMinZ + iz * cellSizeM;
         const row = iz * padGrid;
@@ -307,7 +311,20 @@ export function buildSparseWaterTiles(
           const idx = row + ix;
 
           if (seaLevelY !== null) {
-            if (sampleHeightAt(heights, heightGridSize, sizeM, wx, wz) <= seaLevelY) {
+            const h = sampleHeightAt(heights, heightGridSize, sizeM, wx, wz);
+            const dh = h - seaLevelY;
+            if (Math.abs(dh) <= seaCovBandM) {
+              const hL = sampleHeightAt(heights, heightGridSize, sizeM, wx - cellSizeM, wz);
+              const hR = sampleHeightAt(heights, heightGridSize, sizeM, wx + cellSizeM, wz);
+              const hU = sampleHeightAt(heights, heightGridSize, sizeM, wx, wz - cellSizeM);
+              const hD = sampleHeightAt(heights, heightGridSize, sizeM, wx, wz + cellSizeM);
+              const grad = Math.max(0.08, Math.hypot((hR - hL) * 0.5, (hD - hU) * 0.5));
+              const cSea = dh <= 0
+                ? clamp(0.5 - dh / (grad * 2), 0.5, 1)
+                : clamp(0.5 - dh / (grad * 2), 0, 0.499);
+              if (cSea > scratchCov[idx]) scratchCov[idx] = cSea;
+            }
+            if (dh <= 0) {
               scratchMask[idx] = 1;
               scratchIsSea[idx] = 1;
               scratchLevel[idx] = seaLevelY;
@@ -316,14 +333,24 @@ export function buildSparseWaterTiles(
 
           for (let fi = 0; fi < localFillLakes.length; fi++) {
             const fl = localFillLakes[fi];
-            if (!isPointInLakeMask(fl.mask!, fl.maskBounds!, wx, wz)) continue;
+            const c = sampleMaskSmooth(fl.mask!, fl.maskBounds!, wx, wz);
+            if (c > scratchCov[idx]) scratchCov[idx] = c;
+            if (c < 0.5) continue;
             scratchMask[idx] = 1;
             if (Number.isNaN(scratchLevel[idx]) || fl.levelM > scratchLevel[idx]) scratchLevel[idx] = fl.levelM;
           }
 
           for (let pi = 0; pi < localPonds.length; pi++) {
             const pl = localPonds[pi].lake;
-            if (pointInPoly(wx, wz, pl.outline)) {
+            const pd = pointInPolyWithDist(wx, wz, pl.outline);
+            if (pd.inside || pd.edgeDist <= cellSizeM * 2) {
+              const sd = pd.inside ? -pd.edgeDist : pd.edgeDist;
+              const cPoly = pd.inside
+                ? clamp(0.5 - sd * invPondBand, 0.5, 1)
+                : clamp(0.5 - sd * invPondBand, 0, 0.499);
+              if (cPoly > scratchCov[idx]) scratchCov[idx] = cPoly;
+            }
+            if (pd.inside) {
               scratchMask[idx] = 1;
               if (Number.isNaN(scratchLevel[idx]) || pl.levelM > scratchLevel[idx]) scratchLevel[idx] = pl.levelM;
             }
@@ -352,13 +379,27 @@ export function buildSparseWaterTiles(
           scratchLakeSdf,
           padTotal,
           maxLocalSdfM,
+          padGrid,
         );
       }
     } else {
       scratchLakeSdf.fill(WATER_SDF_INF);
     }
 
-    // 3. Smoothly combine river + lake/sea SDF & levels (zero vertical cliffs at river mouths)
+    // 3. Propagate lake/sea levels across blendOutM so ld=0 never drops sharply to river level,
+    //    then smoothly combine river + lake/sea SDF & levels (zero vertical cliffs at river mouths)
+    if (anyLakeWater && anyLakeDry) {
+      propagateLakeLevelMargin(
+        scratchLevel,
+        scratchLakeSdf,
+        seaLevelY !== null ? scratchIsSea : null,
+        padGrid,
+        padGrid,
+        blendOutM + cellSizeM * 2,
+        scratchBfsQ,
+        scratchBfsVis,
+      );
+    }
     combineRiverAndLakeFields(
       scratchPadRiverSdf,
       scratchPadRiverLv,

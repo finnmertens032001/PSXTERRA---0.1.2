@@ -388,3 +388,89 @@ export function validateWater(
 
   return { violations, counts };
 }
+
+export interface WaterMeshValidationResult {
+  totalTris: number;
+  invalidVerts: number;
+  degenerateTris: number;
+  invertedTris: number;
+  oversizedTris: number;
+  overhangVerts: number;
+  invalidNormals: number;
+  maxEdgeM: number;
+  minNormalY: number;
+}
+
+/**
+ * Validates raw triangle soup attributes (`position` and optional `normal`) produced by
+ * `buildWaterMeshFromSdf`: checks finiteness, CCW +Y winding, non-zero area, max edge length,
+ * optional clip-bounds containment, and valid unit normals.
+ */
+export function validateWaterMeshTriangles(
+  positions: ArrayLike<number>,
+  normals?: ArrayLike<number>,
+  maxEdgeM = 12,
+  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number },
+  eps = 1e-3,
+): WaterMeshValidationResult {
+  let totalTris = 0;
+  let invalidVerts = 0;
+  let degenerateTris = 0;
+  let invertedTris = 0;
+  let oversizedTris = 0;
+  let overhangVerts = 0;
+  let invalidNormals = 0;
+  let maxSeenEdgeM = 0;
+  let minNormalY = Infinity;
+
+  for (let i = 0; i + 8 < positions.length; i += 9) {
+    totalTris++;
+    const ax = positions[i]; const ay = positions[i + 1]; const az = positions[i + 2];
+    const bx = positions[i + 3]; const by = positions[i + 4]; const bz = positions[i + 5];
+    const cx = positions[i + 6]; const cy = positions[i + 7]; const cz = positions[i + 8];
+    if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz)) {
+      invalidVerts++;
+      continue;
+    }
+    if (bounds) {
+      const checkB = (x: number, z: number) =>
+        x < bounds.minX - eps || x > bounds.maxX + eps || z < bounds.minZ - eps || z > bounds.maxZ + eps;
+      if (checkB(ax, az) || checkB(bx, bz) || checkB(cx, cz)) overhangVerts++;
+    }
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    if (ny < -1e-6) invertedTris++;
+    if (Math.abs(ny) < 1e-4) degenerateTris++;
+    const e1 = Math.hypot(bx - ax, by - ay, bz - az);
+    const e2 = Math.hypot(cx - bx, cy - by, cz - bz);
+    const e3 = Math.hypot(ax - cx, ay - cy, az - cz);
+    const triMax = Math.max(e1, e2, e3);
+    if (triMax > maxSeenEdgeM) maxSeenEdgeM = triMax;
+    if (triMax > maxEdgeM) oversizedTris++;
+
+    if (normals) {
+      for (let v = 0; v < 9; v += 3) {
+        const nx = normals[i + v];
+        const nny = normals[i + v + 1];
+        const nz = normals[i + v + 2];
+        const nLen = Math.hypot(nx, nny, nz);
+        if (!Number.isFinite(nLen) || Math.abs(nLen - 1) > 0.05 || nny <= 0) {
+          invalidNormals++;
+        }
+        if (Number.isFinite(nny) && nny < minNormalY) minNormalY = nny;
+      }
+    }
+  }
+
+  return {
+    totalTris,
+    invalidVerts,
+    degenerateTris,
+    invertedTris,
+    oversizedTris,
+    overhangVerts,
+    invalidNormals,
+    maxEdgeM: maxSeenEdgeM,
+    minNormalY: Number.isFinite(minNormalY) ? minNormalY : 1,
+  };
+}
+

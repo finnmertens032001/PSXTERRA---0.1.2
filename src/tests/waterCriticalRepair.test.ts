@@ -21,14 +21,17 @@ import {
   type ComputedLakeMesh,
   type MapRiverPath,
 } from '../terrain/mapTypes';
+import { extractNaturalLakes, refineAutoLakesToGrid } from '../terrain/naturalLakes';
+import { sampleRiverProfile } from '../terrain/riverGeometry';
+import { computePondLake } from '../terrain/waterEdits';
 import { buildWaterMeshFromSdf } from '../terrain/waterMeshBuilder';
-import { isPointInLakeMask } from '../terrain/waterSdf';
+import { isPointInLakeMask, sampleMaskSmooth } from '../terrain/waterSdf';
 import {
   buildSparseWaterTiles,
   indexWaterTiles,
   WATER_EDGE_TUCK_M,
 } from '../terrain/waterTiles';
-import { validateWater } from '../terrain/waterValidator';
+import { validateWater, validateWaterMeshTriangles } from '../terrain/waterValidator';
 
 function makeGrid(sizeM: number, spacingM: number, fn: (wx: number, wz: number) => number) {
   const gridSize = Math.round(sizeM / spacingM) + 1;
@@ -509,5 +512,575 @@ describe('Critical water system repair regressions', () => {
     const rVal = validateWater([], (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz), rebuilt.tiles);
     expect(rVal.counts.seamMismatch).toBe(0);
     expect(rVal.counts.invalidValue).toBe(0);
+  });
+
+  it('11. Elongated fillLake in a square maskBounds does NOT stamp square beach/clearing pads', () => {
+    // Flat terrain right at lake level — the old bug stamped bankWeight across the ENTIRE square maskBounds!
+    const g = makeGrid(512, 4, () => 12.2);
+    const mg = 65;
+    const span = 260;
+    const mb = { minX: -130, minZ: -130, sizeM: span, gridSize: mg };
+    const mask = new Uint8Array(mg * mg);
+    // Narrow horizontal pond strip only (z within +-16 m, x within +-90 m) inside a 260x260 m square
+    for (let iz = 0; iz < mg; iz++) {
+      const wz = mb.minZ + (iz / (mg - 1)) * mb.sizeM;
+      for (let ix = 0; ix < mg; ix++) {
+        const wx = mb.minX + (ix / (mg - 1)) * mb.sizeM;
+        if (Math.abs(wx) <= 90 && Math.abs(wz) <= 16) mask[iz * mg + ix] = 1;
+      }
+    }
+    const lake: ComputedLakeMesh = {
+      editId: 'thin-lake',
+      type: 'fillLake',
+      waterKind: 'lake',
+      levelM: 12,
+      outline: [],
+      maskBounds: mb,
+      mask,
+    };
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [],
+      undefined,
+      [],
+      [lake],
+    );
+    // Far inside the square maskBounds corners (90+ m from the actual shoreline!) must have zero bankWeight
+    const checkZero = (wx: number, wz: number) => {
+      const ix = Math.round(((wx + g.sizeM * 0.5) / g.sizeM) * (g.gridSize - 1));
+      const iz = Math.round(((wz + g.sizeM * 0.5) / g.sizeM) * (g.gridSize - 1));
+      expect(res.bankWeight[iz * g.gridSize + ix]).toBe(0);
+    };
+    checkZero(-100, -100);
+    checkZero(100, -100);
+    checkZero(-100, 100);
+    checkZero(100, 100);
+    checkZero(0, 95);
+    checkZero(0, -95);
+    // While cells right next to the actual shoreline (z = 16 m, 4 m outside the wet strip edge) DO get shoreline blending
+    const nearIx = Math.round(((0 + g.sizeM * 0.5) / g.sizeM) * (g.gridSize - 1));
+    const nearIz = Math.round(((16 + g.sizeM * 0.5) / g.sizeM) * (g.gridSize - 1));
+    expect(res.bankWeight[nearIz * g.gridSize + nearIx]).toBeGreaterThan(0.2);
+  });
+
+  it('12. Elevated auto lake crossed by a lower river produces zero vertical curtain wall', () => {
+    const g = makeGrid(512, 4, () => 18);
+    const lake = { ...makeCircleFillLake('elev-auto-lake', 0, 0, 80, 22, 'lake'), isAuto: true };
+    const river: MapRiverPath = {
+      id: 77,
+      points: Array.from({ length: 25 }, (_, i) => ({
+        x: -240 + i * 20,
+        y: 14.5 - i * 0.08,
+        z: 0,
+        widthM: 28,
+        depthM: 2.2,
+        speed: 0.9,
+        slope: 0.005,
+      })),
+    };
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [river],
+      undefined,
+      [],
+      [lake],
+    );
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+      undefined,
+      { maxAdjacentJumpM: 0.45 },
+    );
+    expect(val.counts.levelDiscontinuity).toBe(0);
+    expect(val.counts.seamMismatch).toBe(0);
+    expect(val.counts.invalidValue).toBe(0);
+    expect(val.counts.floatingEdge).toBe(0);
+    expect(val.counts.shallowBed).toBe(0);
+    // Auto lake must have been lowered to match the lower river cutting through it
+    expect(res.lakes[0].levelM).toBeLessThanOrEqual(14.5);
+  });
+
+  it('13. Higher river crossing a lower lake creates zero sunken rectangular pit wall', () => {
+    const g = makeGrid(512, 4, () => 18);
+    const lake = { ...makeCircleFillLake('low-pit-lake', 0, 0, 68, 12, 'lake'), isAuto: true };
+    const river: MapRiverPath = {
+      id: 78,
+      points: Array.from({ length: 25 }, (_, i) => ({
+        x: -240 + i * 20,
+        y: 20 - i * 0.08,
+        z: 0,
+        widthM: 32,
+        depthM: 2.0,
+        speed: 1.0,
+        slope: 0.005,
+      })),
+    };
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [river],
+      undefined,
+      [],
+      [lake],
+    );
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+      undefined,
+      { maxAdjacentJumpM: 0.4 },
+    );
+    expect(val.counts.levelDiscontinuity).toBe(0);
+    expect(val.counts.seamMismatch).toBe(0);
+    expect(val.counts.invalidValue).toBe(0);
+  });
+
+  it('14. Overlapping lakes with 8 m initial difference unify cleanly with zero vertical wall', () => {
+    const g = makeGrid(512, 4, () => 8);
+    const la = makeCircleFillLake('ov-low', -30, 0, 72, 10, 'lake');
+    const lb = makeCircleFillLake('ov-high', 30, 0, 72, 18, 'lake');
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [],
+      undefined,
+      [],
+      [la, lb],
+    );
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+      undefined,
+      { maxAdjacentJumpM: 0.15 },
+    );
+    expect(val.counts.total).toBe(0);
+    expect(res.lakes[0].levelM).toBeCloseTo(10, 4);
+    expect(res.lakes[1].levelM).toBeCloseTo(10, 4);
+  });
+
+  it('15. Coarse FlowAnalysis lake whose spill exceeds the fine-grid rim cannot perch above fine terrain', () => {
+    const sizeM = 512;
+    const spacingM = 8;
+    const gridSize = 65;
+    // Fine terrain: shallow bowl (center=8 m, rim on south=10.5 m, surrounding slopes up to 14 m)
+    const g = makeGrid(sizeM, spacingM, (x, z) => {
+      const r = Math.hypot(x, z);
+      if (z > 80 && Math.abs(x) < 40) return 10.2; // low narrow breach missed by coarse DEM
+      return r < 100 ? 8 + (r / 100) * 3.5 : 11.5 + (r - 100) * 0.04;
+    });
+    // Coarse FlowAnalysis claims spill elevation is 24 m (13.8 m ABOVE fine breach!)
+    const an = 9;
+    const aTotal = an * an;
+    const rawDem = new Float32Array(aTotal).fill(8);
+    const filledDem = new Float32Array(aTotal).fill(24);
+    const accumCells = new Float32Array(aTotal).fill(10);
+    const slope = new Float32Array(aTotal).fill(0.02);
+    const fakeAnalysis = {
+      size: an,
+      spanM: 800,
+      cellSizeM: 100,
+      cellAreaKm2: 0.01,
+      rawDem,
+      filledDem,
+      flowDir: new Int8Array(aTotal),
+      accumCells,
+      slope,
+      reliefMin: 0,
+      reliefMax: 30,
+    };
+    const lakes = extractNaturalLakes({
+      baseHeights: g.heights,
+      gridSize,
+      sizeM,
+      spacingM,
+      minElev: g.minElev,
+      maxElev: g.maxElev,
+      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, seaLevelEnabled: false },
+      rivers: [],
+      existingLakes: [],
+      analysis: fakeAnalysis,
+    });
+    for (const lk of lakes) {
+      // No extracted lake may perch anywhere near the coarse 24 m fake spill elevation
+      expect(lk.levelM).toBeLessThan(12.5);
+    }
+  });
+
+  it('16. Wide 400 m river across varying terrain produces smooth normals and catches narrow channel dips', () => {
+    const sizeM = 768;
+    const spacingM = 4;
+    // Flat valley with a narrow 30 m gully at z = +65 (between coarse old probes!)
+    const g = makeGrid(sizeM, spacingM, (x, z) => {
+      const gully = Math.abs(z - 65) < 18 ? -4.5 : 0;
+      return 20 - (x + 384) * 0.01 + gully;
+    });
+    const rawRiver: MapRiverPath = {
+      id: 99,
+      points: [
+        { x: -300, z: 0, y: 20, widthM: 400, depthM: 3, speed: 0.7, slope: 0.01 },
+        { x: 300, z: 0, y: 14, widthM: 400, depthM: 3, speed: 0.7, slope: 0.01 },
+      ],
+    };
+    const prof = sampleRiverProfile(
+      rawRiver.points,
+      (wx, wz) => sampleHeightfieldWorld(g.heights, g.gridSize, g.sizeM, wx, wz),
+      8,
+      sizeM * 0.5,
+      8,
+    );
+    // Profile MUST detect the -4.5 m dip at z=+65 inside the 400 m wide channel
+    expect(prof.points[0].y).toBeLessThan(16.0);
+
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [{ ...rawRiver, points: prof.points }],
+      undefined,
+      [],
+      [],
+    );
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.total).toBe(0);
+
+    const halfM = sizeM * 0.5;
+    const clipBounds = { minX: -halfM, maxX: halfM, minZ: -halfM, maxZ: halfM };
+    let checkedAny = false;
+    for (const t of res.waterTiles ?? []) {
+      const built = buildWaterMeshFromSdf(
+        t.sdf, t.level, t.gridSize, t.sizeM, 0, 0.065, WATER_EDGE_TUCK_M, t.minX, t.minZ, clipBounds,
+      );
+      if (!built) continue;
+      checkedAny = true;
+      const pos = built.geometry.getAttribute('position').array as Float32Array;
+      const nrm = built.geometry.getAttribute('normal').array as Float32Array;
+      const mv = validateWaterMeshTriangles(pos, nrm, 6.5, clipBounds);
+      expect(mv.invalidVerts).toBe(0);
+      expect(mv.degenerateTris).toBe(0);
+      expect(mv.invertedTris).toBe(0);
+      expect(mv.oversizedTris).toBe(0);
+      expect(mv.overhangVerts).toBe(0);
+      expect(mv.invalidNormals).toBe(0);
+      expect(mv.minNormalY).toBeGreaterThan(0.95);
+      built.geometry.dispose();
+    }
+    expect(checkedAny).toBe(true);
+  });
+
+  it('17. Coarse 28 m wetlandPool mask with 1-cell hole smooths organically onto 4 m tiles with zero blocky speckles', () => {
+    const g = makeGrid(512, 4, () => 12);
+    // Deliberately coarse 28 m binary mask (like a 256x256 preview mask on a 7x7 km map!)
+    const mg = 11;
+    const cellM = 28;
+    const span = (mg - 1) * cellM; // 280 m
+    const mb = { minX: -span * 0.5, minZ: -span * 0.5, sizeM: span, gridSize: mg };
+    const mask = new Uint8Array(mg * mg);
+    // Jagged rectangular/stair-stepped wetland pool with an isolated 1-cell dry hole in the middle
+    for (let z = 2; z <= 8; z++) {
+      const xStart = z <= 3 ? 3 : z >= 7 ? 4 : 2;
+      const xEnd = z <= 4 ? 7 : 8;
+      for (let x = xStart; x <= xEnd; x++) mask[z * mg + x] = 1;
+    }
+    mask[5 * mg + 5] = 0; // isolated 1-cell dry hole that used to become a square green island
+
+    const wet: ComputedLakeMesh = {
+      editId: 'coarse-wetland',
+      type: 'fillLake',
+      isAuto: true,
+      waterKind: 'wetlandPool',
+      levelM: 12.6,
+      outline: [],
+      maskBounds: mb,
+      mask,
+    };
+
+    // Center of isolated 1-cell dry hole must smoothly flood (no square island)
+    expect(sampleMaskSmooth(mask, mb, 0, 0)).toBeGreaterThanOrEqual(0.5);
+    expect(isPointInLakeMask(mask, mb, 0, 0)).toBe(true);
+
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [],
+      undefined,
+      [],
+      [wet],
+    );
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.total).toBe(0);
+
+    // Measure shoreline edge normal angles on the built mesh: smooth curves have many distinct diagonal normals,
+    // NOT just 0/90-degree axis-aligned Minecraft staircase edges!
+    const halfM = g.sizeM * 0.5;
+    const clipBounds = { minX: -halfM, maxX: halfM, minZ: -halfM, maxZ: halfM };
+    const edgeAngles = new Set<number>();
+    const edgeKeyCount = new Map<string, number>();
+    const qKey = (x: number, z: number) => `${Math.round(x * 10)},${Math.round(z * 10)}`;
+    const eKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+    const edgeCoords = new Map<string, [number, number, number, number]>();
+
+    for (const t of res.waterTiles ?? []) {
+      const built = buildWaterMeshFromSdf(
+        t.sdf, t.level, t.gridSize, t.sizeM, 0, 0.065, WATER_EDGE_TUCK_M, t.minX, t.minZ, clipBounds,
+      );
+      if (!built) continue;
+      const pos = built.geometry.getAttribute('position').array as Float32Array;
+      const nrm = built.geometry.getAttribute('normal').array as Float32Array;
+      const mv = validateWaterMeshTriangles(pos, nrm, 6.5, clipBounds);
+      expect(mv.invalidVerts).toBe(0);
+      expect(mv.degenerateTris).toBe(0);
+      expect(mv.invertedTris).toBe(0);
+      for (let i = 0; i < pos.length; i += 9) {
+        const verts: Array<[number, number]> = [
+          [pos[i], pos[i + 2]],
+          [pos[i + 3], pos[i + 5]],
+          [pos[i + 6], pos[i + 8]],
+        ];
+        for (let e = 0; e < 3; e++) {
+          const [ax, az] = verts[e];
+          const [bx, bz] = verts[(e + 1) % 3];
+          const ka = qKey(ax, az);
+          const kb = qKey(bx, bz);
+          const ek = eKey(ka, kb);
+          edgeKeyCount.set(ek, (edgeKeyCount.get(ek) ?? 0) + 1);
+          edgeCoords.set(ek, [ax, az, bx, bz]);
+        }
+      }
+      built.geometry.dispose();
+    }
+
+    let diagonalBoundaryEdges = 0;
+    for (const [ek, count] of edgeKeyCount) {
+      if (count !== 1) continue;
+      const [ax, az, bx, bz] = edgeCoords.get(ek)!;
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.25) continue;
+      const ang = Math.atan2(bz - az, bx - ax);
+      const deg = ((ang * 180) / Math.PI + 180) % 180;
+      edgeAngles.add(Math.round(deg / 5) * 5);
+      // Not purely horizontal (0/180) or vertical (90)
+      if (deg > 6 && deg < 174 && Math.abs(deg - 90) > 6) diagonalBoundaryEdges++;
+    }
+    expect(diagonalBoundaryEdges).toBeGreaterThan(20);
+    expect(edgeAngles.size).toBeGreaterThanOrEqual(8);
+
+    // Every point inside the smooth mask must be carved & wet (sdf <= 0)
+    const tileMap = indexWaterTiles(res.waterTileMeta!, res.waterTiles!);
+    for (let z = -120; z <= 120; z += 4) {
+      for (let x = -120; x <= 120; x += 4) {
+        if (!isPointInLakeMask(mask, mb, x, z)) continue;
+        const tx = Math.floor((x + halfM) / 256);
+        const tz = Math.floor((z + halfM) / 256);
+        const tile = tileMap.get(tz * res.waterTileMeta!.tilesPerSide + tx);
+        expect(tile).toBeDefined();
+        const ix = Math.round((x - tile!.minX) / 4);
+        const iz = Math.round((z - tile!.minZ) / 4);
+        expect(tile!.sdf[iz * tile!.gridSize + ix]).toBeLessThanOrEqual(0);
+      }
+    }
+  });
+
+  it('18. refineAutoLakesToGrid refines coarse 28 m wetlandPools to 4 m and removes tiny L-shaped bumps while keeping tall rocks', () => {
+    const sizeM = 512;
+    const spacingM = 4;
+    const g = makeGrid(sizeM, spacingM, (x, z) => {
+      const r = Math.hypot(x, z);
+      // Shallow flat wetland bowl with:
+      // 1) tiny low 12x12 m L-shaped bump (+0.35 m above water -> should be removed)
+      const inTinyL =
+        (x >= -24 && x <= -12 && z >= -16 && z <= -10) ||
+        (x >= -24 && x <= -18 && z >= -16 && z <= -4);
+      // 2) tall rocky outcrop (+4.0 m above water -> should be preserved)
+      const inTallRock = Math.hypot(x - 36, z - 24) <= 10;
+      const bowl = r < 110 ? 9.5 + (r / 110) * 1.4 : 11.2 + (r - 110) * 0.04;
+      if (inTinyL) return 11.25;
+      if (inTallRock) return 15.0;
+      return bowl;
+    });
+
+    // Coarse 28 m preview lake mask
+    const mg = 11;
+    const mb = { minX: -140, minZ: -140, sizeM: 280, gridSize: mg };
+    const mask = new Uint8Array(mg * mg);
+    for (let z = 1; z < mg - 1; z++) {
+      for (let x = 1; x < mg - 1; x++) {
+        if (Math.hypot(x - 5, z - 5) <= 4.1) mask[z * mg + x] = 1;
+      }
+    }
+    const coarseLake: ComputedLakeMesh = {
+      editId: 'auto-wetland-refine',
+      type: 'fillLake',
+      isAuto: true,
+      waterKind: 'wetlandPool',
+      levelM: 10.9,
+      outline: [],
+      maskBounds: mb,
+      mask,
+    };
+
+    const refined = refineAutoLakesToGrid(
+      [coarseLake],
+      g.heights,
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true, seaLevelEnabled: false },
+    );
+    expect(refined.length).toBe(1);
+    const rl = refined[0];
+    const rmb = rl.maskBounds!;
+    const refinedCellM = rmb.sizeM / (rmb.gridSize - 1);
+    expect(refinedCellM).toBeCloseTo(4, 3);
+    // Tiny shallow L-bump must be filled (wet)
+    expect(isPointInLakeMask(rl.mask!, rmb, -20, -12)).toBe(true);
+    // Tall rocky outcrop must remain dry
+    expect(isPointInLakeMask(rl.mask!, rmb, 36, 24)).toBe(false);
+  });
+
+  it('19. All pond and lake types (circle pond, poly pond, coarse fillLake, wetlandPool, seaLevelY) produce smooth valid meshes', () => {
+    const g = makeGrid(768, 4, (x, z) => {
+      // Gently sloping shoreline on west side (sea), flat plateau elsewhere
+      const seaSlope = x < -210 ? 7.5 + (x + 210) * 0.04 : 11.5;
+      return seaSlope + Math.sin(z * 0.03) * 0.6;
+    });
+
+    const largeCircle = computePondLake(
+      { id: 'big-circle', type: 'pond', mode: 'circle', center: { x: 140, z: -120 }, radiusM: 95, outline: [], depthM: 4 },
+      g.heights, g.gridSize, g.sizeM, g.minElev, g.maxElev, DEFAULT_MAP_SLIDERS,
+    ).lake!;
+    expect(largeCircle.outline.length).toBeGreaterThanOrEqual(48);
+
+    const polyPond = computePondLake(
+      {
+        id: 'poly-pond',
+        type: 'pond',
+        mode: 'polygon',
+        center: { x: 150, z: 120 },
+        radiusM: 40,
+        outline: [
+          { x: 95, z: 80 },
+          { x: 205, z: 75 },
+          { x: 225, z: 145 },
+          { x: 145, z: 175 },
+          { x: 85, z: 135 },
+        ],
+        depthM: 3.5,
+      },
+      g.heights, g.gridSize, g.sizeM, g.minElev, g.maxElev, DEFAULT_MAP_SLIDERS,
+    ).lake!;
+
+    // Coarse manual fillLake (e.g. 40 m cells)
+    const mg = 9;
+    const mb = { minX: -120, minZ: -120, sizeM: 240, gridSize: mg };
+    const mask = new Uint8Array(mg * mg);
+    for (let z = 2; z <= 6; z++) for (let x = 2; x <= 6; x++) mask[z * mg + x] = 1;
+    const manualFill: ComputedLakeMesh = {
+      editId: 'manual-fill',
+      type: 'fillLake',
+      levelM: 12.2,
+      outline: [],
+      maskBounds: mb,
+      mask,
+    };
+
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: true, seaLevelOffsetM: 9.2 - g.minElev },
+      [],
+      undefined,
+      [
+        { id: 'big-circle', type: 'pond', mode: 'circle', center: { x: 140, z: -120 }, radiusM: 95, outline: [], depthM: 4 },
+        {
+          id: 'poly-pond',
+          type: 'pond',
+          mode: 'polygon',
+          center: { x: 150, z: 120 },
+          radiusM: 40,
+          outline: polyPond.outline,
+          depthM: 3.5,
+        },
+      ],
+      [largeCircle, polyPond, manualFill],
+    );
+
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.seamMismatch).toBe(0);
+    expect(val.counts.invalidValue).toBe(0);
+    expect(val.counts.floatingEdge).toBe(0);
+    expect(val.counts.shallowBed).toBe(0);
+    expect(val.counts.levelDiscontinuity).toBe(0);
+
+    const geo = inspectMeshGeometry(res, g.sizeM);
+    expect(geo.totalTris).toBeGreaterThan(2000);
+    expect(geo.invalidVerts).toBe(0);
+    expect(geo.degenTris).toBe(0);
+    expect(geo.invertedTris).toBe(0);
+    expect(geo.overhangVerts).toBe(0);
   });
 });

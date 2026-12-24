@@ -512,21 +512,15 @@ export function sampleRiverProfile(
     const hw = Math.max(minVisibleWidthM, widthM) * 0.5;
     const centerH = sampleElev(wx, wz);
     let minH = centerH;
-    const lH = sampleElev(wx + nx * hw, wz + nz * hw);
-    const rH = sampleElev(wx - nx * hw, wz - nz * hw);
-    if (lH < minH) minH = lH;
-    if (rH < minH) minH = rH;
-    if (hw > 36) {
-      const mL = sampleElev(wx + nx * hw * 0.5, wz + nz * hw * 0.5);
-      const mR = sampleElev(wx - nx * hw * 0.5, wz - nz * hw * 0.5);
-      if (mL < minH) minH = mL;
-      if (mR < minH) minH = mR;
-    }
-    if (hw > 160) {
-      for (const f of [-0.75, -0.25, 0.25, 0.75]) {
-        const sH = sampleElev(wx + nx * hw * f, wz + nz * hw * f);
-        if (sH < minH) minH = sH;
-      }
+    // Sample evenly across [-hw, +hw] at <= 25 m spacing (capped at 21 probes total)
+    // so wide rivers (200–2000 m) never miss low valley channels or dips between probes.
+    const halfSteps = Math.max(1, Math.min(10, Math.ceil(hw / 25)));
+    for (let k = 1; k <= halfSteps; k++) {
+      const off = (k / halfSteps) * hw;
+      const lH = sampleElev(wx + nx * off, wz + nz * off);
+      const rH = sampleElev(wx - nx * off, wz - nz * off);
+      if (lH < minH) minH = lH;
+      if (rH < minH) minH = rH;
     }
     return { minH, centerH };
   };

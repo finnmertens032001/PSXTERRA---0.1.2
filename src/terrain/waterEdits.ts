@@ -547,8 +547,8 @@ export function computePondLake(
     const p1 = ((h & 0xffff) / 65535) * Math.PI * 2;
     const p2 = (((h >>> 16) & 0xffff) / 65535) * Math.PI * 2;
     const p3 = ((Math.imul(h, 2654435761) >>> 16) / 65535) * Math.PI * 2;
-    const segs = 36;
     const baseR = Math.max(8, edit.radiusM);
+    const segs = clamp(Math.ceil((2 * Math.PI * baseR) / 12), 48, 128);
     for (let i = 0; i < segs; i++) {
       const ang = (i / segs) * Math.PI * 2;
       const wobble =
@@ -814,45 +814,103 @@ export function shapeLakeBanks(
       const cellM = mb.sizeM / Math.max(1, mb.gridSize - 1);
       const eqRadiusM = Math.sqrt(Math.max(1, wetCount) * cellM * cellM / Math.PI);
       const lakeBPad = clamp(Math.max(spacingM * 1.15, (4.5 + eqRadiusM * 0.08) * beachMult), 3.0, 28.0 * Math.max(0.5, beachMult));
-      const padM = Math.max(lakeBPad, cellM * 2, spacingM * 2);
+      const padM = Math.max(lakeBPad + spacingM * 2, cellM * 2, spacingM * 3);
       const ix0 = Math.max(0, Math.floor(((mb.minX - padM + half) / sizeM) * (gridSize - 1)) - 1);
       const ix1 = Math.min(gridSize - 1, Math.ceil(((mb.minX + mb.sizeM + padM + half) / sizeM) * (gridSize - 1)) + 1);
       const iz0 = Math.max(0, Math.floor(((mb.minZ - padM + half) / sizeM) * (gridSize - 1)) - 1);
       const iz1 = Math.min(gridSize - 1, Math.ceil(((mb.minZ + mb.sizeM + padM + half) / sizeM) * (gridSize - 1)) + 1);
+      const bw = ix1 - ix0 + 1;
+      const bh = iz1 - iz0 + 1;
+      if (bw <= 0 || bh <= 0) continue;
+
+      // Exact membership mask & outward distance (metres) from THIS lake's actual wet footprint
+      const localCount = bw * bh;
+      const inMask = new Uint8Array(localCount);
+      let anyIn = false;
       for (let z = iz0; z <= iz1; z++) {
         const wz = -half + (z / (gridSize - 1)) * sizeM;
-        const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
-        const mzIn = mz >= 0 && mz < mb.gridSize;
-        const row = z * gridSize;
+        const lRow = (z - iz0) * bw;
         for (let x = ix0; x <= ix1; x++) {
+          const wx = -half + (x / (gridSize - 1)) * sizeM;
+          if (isPointInLakeMask(lake.mask, mb, wx, wz)) {
+            inMask[lRow + (x - ix0)] = 1;
+            anyIn = true;
+          }
+        }
+      }
+      if (!anyIn) continue;
+
+      // Two-pass Euclidean-approximated chamfer distance (1.0 ortho, 1.414 diag) strictly outward
+      // from wet lake cells, eliminating square maskBounds beach/clearing artifacts completely.
+      const INF_D = 1e9;
+      const distM = new Float32Array(localCount).fill(INF_D);
+      const diagM = spacingM * Math.SQRT2;
+      for (let i = 0; i < localCount; i++) {
+        if (inMask[i]) distM[i] = 0;
+      }
+      for (let lz = 0; lz < bh; lz++) {
+        const row = lz * bw;
+        for (let lx = 0; lx < bw; lx++) {
+          const i = row + lx;
+          let d = distM[i];
+          if (d === 0) continue;
+          if (lx > 0 && distM[i - 1] + spacingM < d) d = distM[i - 1] + spacingM;
+          if (lz > 0) {
+            const up = i - bw;
+            if (distM[up] + spacingM < d) d = distM[up] + spacingM;
+            if (lx > 0 && distM[up - 1] + diagM < d) d = distM[up - 1] + diagM;
+            if (lx + 1 < bw && distM[up + 1] + diagM < d) d = distM[up + 1] + diagM;
+          }
+          distM[i] = d;
+        }
+      }
+      for (let lz = bh - 1; lz >= 0; lz--) {
+        const row = lz * bw;
+        for (let lx = bw - 1; lx >= 0; lx--) {
+          const i = row + lx;
+          let d = distM[i];
+          if (d === 0) continue;
+          if (lx + 1 < bw && distM[i + 1] + spacingM < d) d = distM[i + 1] + spacingM;
+          if (lz + 1 < bh) {
+            const dn = i + bw;
+            if (distM[dn] + spacingM < d) d = distM[dn] + spacingM;
+            if (lx + 1 < bw && distM[dn + 1] + diagM < d) d = distM[dn + 1] + diagM;
+            if (lx > 0 && distM[dn - 1] + diagM < d) d = distM[dn - 1] + diagM;
+          }
+          distM[i] = d;
+        }
+      }
+
+      const smoothDistM = Math.max(coreRimM * 2, lakeBPad, spacingM * 3);
+      for (let z = iz0; z <= iz1; z++) {
+        const wz = -half + (z / (gridSize - 1)) * sizeM;
+        const row = z * gridSize;
+        const lRow = (z - iz0) * bw;
+        for (let x = ix0; x <= ix1; x++) {
+          const li = lRow + (x - ix0);
+          if (inMask[li]) continue;
           const idx = row + x;
           if (isWet[idx]) continue;
+
+          const edgeDist = distM[li];
+          if (edgeDist > smoothDistM) continue;
+
           const wx = -half + (x / (gridSize - 1)) * sizeM;
-          const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
-          const mxIn = mx >= 0 && mx < mb.gridSize;
-          const nearFlood =
-            (mxIn && mzIn && (
-              (mx > 0 && lake.mask[mz * mb.gridSize + (mx - 1)] === 1) ||
-              (mx + 1 < mb.gridSize && lake.mask[mz * mb.gridSize + (mx + 1)] === 1) ||
-              (mz > 0 && lake.mask[(mz - 1) * mb.gridSize + mx] === 1) ||
-              (mz + 1 < mb.gridSize && lake.mask[(mz + 1) * mb.gridSize + mx] === 1)
-            )) ||
-            (mz === -1 && mxIn && lake.mask[mx] === 1) ||
-            (mz === mb.gridSize && mxIn && lake.mask[(mb.gridSize - 1) * mb.gridSize + mx] === 1) ||
-            (mx === -1 && mzIn && lake.mask[mz * mb.gridSize] === 1) ||
-            (mx === mb.gridSize && mzIn && lake.mask[mz * mb.gridSize + (mb.gridSize - 1)] === 1);
-          if (nearFlood) {
+          if (edgeDist <= spacingM * 1.55) {
             const isOutflowNotch = outPt !== undefined && Math.hypot(wx - outPt.x, wz - outPt.z) <= spacingM * 4;
             if (!isOutflowNotch) {
               const reqY = levelM + edgeClearM;
               if (reqY > bankRaiseY[idx]) bankRaiseY[idx] = reqY;
             }
-            if (drySmoothMask) drySmoothMask[idx] = 1;
           }
-          if (beachMult > 0.02 && Math.abs(heights[idx] - levelM) <= lakeBPad * 0.45) {
+          if (drySmoothMask) drySmoothMask[idx] = 1;
+
+          // True shoreline-distance beach band, softly attenuated on steep ground (no beaches on cliffs!)
+          if (beachMult > 0.02 && edgeDist <= lakeBPad) {
             const dh = Math.abs(heights[idx] - levelM);
-            if (dh < bankDistBest[idx]) {
-              bankDistBest[idx] = dh * 1.6;
+            const effShoreDist = edgeDist + Math.max(0, dh - edgeDist * 0.65) * 0.85;
+            if (effShoreDist <= lakeBPad && effShoreDist < bankDistBest[idx]) {
+              bankDistBest[idx] = effShoreDist;
               bankMaxWidth[idx] = lakeBPad;
               bankRefSpeed[idx] = 0.22;
             }

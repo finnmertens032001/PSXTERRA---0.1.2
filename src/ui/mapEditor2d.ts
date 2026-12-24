@@ -32,6 +32,7 @@ import {
 } from '../world/biomeEcology';
 import { computeSnowRgb, evaluateSnowAt } from '../world/snowZones';
 import { fbm2D } from '../core/noise';
+import { isPointInLakeMask } from '../terrain/waterSdf';
 
 export type MapEditorTool = 'select' | 'river' | 'fillLake' | 'pondCircle' | 'pondPoly';
 export type MapViewMode = 'relief' | 'biome';
@@ -778,13 +779,8 @@ export class MapEditor2D {
       } else if (e.type === 'fillLake') {
         if (Math.hypot(wx - e.seed.x, wz - e.seed.z) <= pickTolM * 1.4) return e.id;
         const lake = this.lakes.find((l) => l.editId === e.id);
-        if (lake?.mask && lake.maskBounds) {
-          const mb = lake.maskBounds;
-          const mx = Math.round(((wx - mb.minX) / mb.sizeM) * (mb.gridSize - 1));
-          const mz = Math.round(((wz - mb.minZ) / mb.sizeM) * (mb.gridSize - 1));
-          if (mx >= 0 && mz >= 0 && mx < mb.gridSize && mz < mb.gridSize && lake.mask[mz * mb.gridSize + mx] === 1) {
-            return e.id;
-          }
+        if (lake?.mask && lake.maskBounds && isPointInLakeMask(lake.mask, lake.maskBounds, wx, wz)) {
+          return e.id;
         }
       }
     }

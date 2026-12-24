@@ -21,6 +21,7 @@ import {
 } from './bakedTrees';
 import { buildBiomeAndColorTemplate } from './biomeMask';
 import { buildFlowAnalysis, buildRiversAndCarve, type FlowAnalysis } from './flowHydrology';
+import { refineAutoLakesToGrid } from './naturalLakes';
 import { buildOuterLandscape } from './outerLandscapeBuilder';
 import {
   createCenteredOrigin,
@@ -428,6 +429,18 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
       const preview = buildPreview(area, sliders, waterEdits, req.riverOverrides);
 
       ctx.postMessage({ id: req.id, type: 'progress', frac: 0.2, stage: `Carving full ${area.spacingM}m terrain, lakes & beaches...` });
+      const refinedLakes = refineAutoLakesToGrid(
+        area.lastLakes,
+        area.originalHeights,
+        area.gridSize,
+        area.sizeM,
+        area.spacingM,
+        area.minElev,
+        area.maxElev,
+        sliders,
+      );
+      area.lastLakes = refinedLakes;
+
       const fullRes = buildRiversAndCarve(
         area.flowAnalysis,
         area.originalHeights,
@@ -443,7 +456,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
           ctx.postMessage({ id: req.id, type: 'progress', frac: 0.2 + f * 0.52, stage: `Carving full ${area.spacingM}m terrain, lakes & beaches...` });
         },
         waterEdits,
-        area.lastLakes,
+        refinedLakes,
         sliders.autoRivers && sliders.matchRealWidth ? area.imageryWater : undefined,
         req.riverOverrides,
       );
