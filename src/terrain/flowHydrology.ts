@@ -382,7 +382,7 @@ export function extractRiverPaths(
     const rawH =
       Math.abs(wx) <= halfInner && Math.abs(wz) <= halfInner
         ? sampleHeightfieldWorld(originalHeights, origGridSize, innerSizeM, wx, wz)
-        : sampleHeightfieldWorld(analysis.filledDem, n, analysis.spanM, wx, wz);
+        : sampleHeightfieldWorld(analysis.rawDem, n, analysis.spanM, wx, wz);
     return transformElevWithSliders(rawH, minElev, maxElev, sliders);
   };
 
@@ -578,6 +578,7 @@ export function extractRiverPaths(
       MIN_VISIBLE_RIVER_WIDTH_M,
       halfInner,
       8,
+      WATER_EDGE_TUCK_M,
     );
     r.points = profiled.points;
     r.rawCenterElev = profiled.rawCenterElev;
@@ -736,6 +737,252 @@ export function extractRiverPaths(
     detectedWidthM: r.detectedWidthM,
     points: r.points,
   }));
+}
+
+/**
+ * Re-profiles precomputed river/creek/outflow reaches onto a finer heightfield (e.g. when
+ * materializing 27 m preview rivers onto the full 4 m world grid).
+ * - Only ever lowers perched elevations (never lifts a river above a lake/confluence cap).
+ * - Subdivides segments inside [-sizeM/2, +sizeM/2] at <= 8 m steps wherever fine gullies
+ *   or steep side-slopes dip below the linear water chord.
+ * - Re-enforces monotonic downhill flow across every reach and shared junction endpoint.
+ */
+export function reprofileRiversToGrid(
+  rivers: ReadonlyArray<MapRiverPath>,
+  sampleElev: (wx: number, wz: number) => number,
+  sizeM: number,
+  minVisibleWidthM = MIN_VISIBLE_RIVER_WIDTH_M,
+  bankMarginM = WATER_EDGE_TUCK_M,
+): MapRiverPath[] {
+  if (rivers.length === 0) return [];
+  const half = sizeM * 0.5;
+  const extraMargin = Math.max(0, Math.min(bankMarginM, 3.0));
+  const crossMinFine = (wx: number, wz: number, nx: number, nz: number, widthM: number): number => {
+    const hw = Math.max(minVisibleWidthM, widthM) * 0.5 + extraMargin;
+    let minH = sampleElev(wx, wz);
+    const halfSteps = Math.max(1, Math.min(10, Math.ceil(hw / 25)));
+    for (let k = 1; k <= halfSteps; k++) {
+      const off = (k / halfSteps) * hw;
+      const lx = wx + nx * off;
+      const lz = wz + nz * off;
+      if (Math.abs(lx) <= half && Math.abs(lz) <= half) {
+        const lh = sampleElev(lx, lz);
+        if (lh < minH) minH = lh;
+      }
+      const rx = wx - nx * off;
+      const rz = wz - nz * off;
+      if (Math.abs(rx) <= half && Math.abs(rz) <= half) {
+        const rh = sampleElev(rx, rz);
+        if (rh < minH) minH = rh;
+      }
+    }
+    return minH;
+  };
+
+  const out: MapRiverPath[] = rivers.map((r) => {
+    const pts = r.points;
+    if (pts.length === 0) return { ...r, points: [] };
+    if (pts.length === 1) {
+      const p = pts[0];
+      const inside = Math.abs(p.x) <= half && Math.abs(p.z) <= half;
+      const y = inside ? Math.min(p.y, sampleElev(p.x, p.z) - 0.4) : p.y;
+      return { ...r, points: [{ ...p, y }] };
+    }
+
+    const dense: RiverPathPoint[] = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 1e-4) continue;
+      const nx = -dz / segLen;
+      const nz = dx / segLen;
+      const maxHW = Math.max(a.widthM, b.widthM, minVisibleWidthM) * 0.5 + extraMargin;
+      const segBoxIn =
+        Math.max(a.x, b.x) + maxHW >= -half &&
+        Math.min(a.x, b.x) - maxHW <= half &&
+        Math.max(a.z, b.z) + maxHW >= -half &&
+        Math.min(a.z, b.z) - maxHW <= half;
+
+      if (!segBoxIn) {
+        if (i === 0) dense.push({ ...a });
+        else if (a.y < dense[dense.length - 1].y) dense[dense.length - 1].y = a.y;
+        dense.push({ ...b });
+        continue;
+      }
+
+      const numSteps = Math.max(1, Math.ceil(segLen / 8));
+      const samples: Array<{ t: number; y: number }> = [];
+      for (let s = 0; s <= numSteps; s++) {
+        const t = s / numSteps;
+        const wx = lerp(a.x, b.x, t);
+        const wz = lerp(a.z, b.z, t);
+        const baseY = lerp(a.y, b.y, t);
+        if (Math.abs(wx) <= half && Math.abs(wz) <= half) {
+          const w = lerp(a.widthM, b.widthM, t);
+          const minH = crossMinFine(wx, wz, nx, nz, w);
+          samples.push({ t, y: Math.min(baseY, minH - 0.4) });
+        } else {
+          samples.push({ t, y: baseY });
+        }
+      }
+
+      const keepIdx: number[] = [0];
+      const stack: Array<[number, number]> = [[0, samples.length - 1]];
+      while (stack.length > 0) {
+        const [lo, hi] = stack.pop()!;
+        if (hi - lo <= 1) continue;
+        const yLo = samples[lo].y;
+        const yHi = samples[hi].y;
+        let worstIdx = -1;
+        let worstErr = 0;
+        for (let k = lo + 1; k < hi; k++) {
+          const u = (k - lo) / (hi - lo);
+          const linY = lerp(yLo, yHi, u);
+          const err = Math.abs(samples[k].y - linY);
+          const threshold = samples[k].y < linY ? 0.08 : 0.35;
+          if (err > threshold && err > worstErr) {
+            worstErr = err;
+            worstIdx = k;
+          }
+        }
+        if (worstIdx >= 0) {
+          keepIdx.push(worstIdx);
+          stack.push([lo, worstIdx], [worstIdx, hi]);
+        }
+      }
+      keepIdx.push(samples.length - 1);
+      keepIdx.sort((p, q) => p - q);
+
+      for (let ki = 0; ki < keepIdx.length; ki++) {
+        const sm = samples[keepIdx[ki]];
+        if (i > 0 && ki === 0) {
+          const prev = dense[dense.length - 1];
+          if (sm.y < prev.y) prev.y = sm.y;
+          continue;
+        }
+        dense.push({
+          x: lerp(a.x, b.x, sm.t),
+          y: sm.y,
+          z: lerp(a.z, b.z, sm.t),
+          widthM: lerp(a.widthM, b.widthM, sm.t),
+          depthM: lerp(a.depthM, b.depthM, sm.t),
+          speed: lerp(a.speed, b.speed, sm.t),
+          slope: lerp(a.slope, b.slope, sm.t),
+          curvature: lerp(a.curvature ?? 0, b.curvature ?? 0, sm.t),
+        });
+      }
+    }
+
+    return { ...r, points: dense };
+  });
+
+  // Propagate non-increasing water elevations across reaches & shared endpoints (confluences)
+  const ptKey = (x: number, z: number) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+  const nodeY = new Map<string, number>();
+  const maxIters = Math.max(6, out.length + 4);
+  for (let iter = 0; iter < maxIters; iter++) {
+    let changed = false;
+    for (const r of out) {
+      const pts = r.points;
+      if (pts.length === 0) continue;
+      const startKey = ptKey(pts[0].x, pts[0].z);
+      const endKey = ptKey(pts[pts.length - 1].x, pts[pts.length - 1].z);
+
+      const startCap = nodeY.get(startKey);
+      if (startCap !== undefined && pts[0].y > startCap + 1e-4) {
+        pts[0].y = startCap;
+        changed = true;
+      }
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].y > pts[i - 1].y) {
+          pts[i].y = pts[i - 1].y;
+          changed = true;
+        }
+      }
+      const endIdx = pts.length - 1;
+      const curEnd = nodeY.get(endKey);
+      if (curEnd === undefined || pts[endIdx].y < curEnd - 1e-4) {
+        nodeY.set(endKey, pts[endIdx].y);
+        changed = true;
+      } else if (pts[endIdx].y > curEnd + 1e-4) {
+        pts[endIdx].y = curEnd;
+        changed = true;
+      }
+      const curStart = nodeY.get(startKey);
+      if (curStart === undefined || pts[0].y < curStart - 1e-4) {
+        nodeY.set(startKey, pts[0].y);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Re-clamp tributary points that sit inside a wider receiving river's channel
+  for (const trib of out) {
+    if (trib.points.length < 2) continue;
+    const endKey = ptKey(trib.points[trib.points.length - 1].x, trib.points[trib.points.length - 1].z);
+    const tribEndW = trib.points[trib.points.length - 1].widthM;
+    const wide = out.filter((m) => {
+      if (m === trib || m.points.length < 2) return false;
+      const mStart = ptKey(m.points[0].x, m.points[0].z);
+      const mEnd = ptKey(m.points[m.points.length - 1].x, m.points[m.points.length - 1].z);
+      if (mStart !== endKey && mEnd !== endKey) return false;
+      return m.points.reduce((acc, p) => Math.max(acc, p.widthM), 0) > tribEndW * 1.25;
+    });
+    if (wide.length === 0) continue;
+    let changed = false;
+    const maxApproachGrade = 0.08;
+    for (let ti = 0; ti < trib.points.length; ti++) {
+      const tp = trib.points[ti];
+      let bestMainY: number | null = null;
+      let bestEff = Infinity;
+      for (const m of wide) {
+        const mPts = m.points;
+        for (let si = 0; si < mPts.length - 1; si++) {
+          const a = mPts[si];
+          const b = mPts[si + 1];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const lenSq = dx * dx + dz * dz;
+          if (lenSq < 1e-4) continue;
+          const rawT = ((tp.x - a.x) * dx + (tp.z - a.z) * dz) / lenSq;
+          const t = clamp(rawT, 0, 1);
+          const dist = Math.hypot(tp.x - (a.x + dx * t), tp.z - (a.z + dz * t));
+          const hw = lerp(a.widthM, b.widthM, t) * 0.5;
+          if (dist <= hw + 8.0) {
+            const beyond = rawT < 0 ? -rawT * Math.sqrt(lenSq) : rawT > 1 ? (rawT - 1) * Math.sqrt(lenSq) : 0;
+            const eff = dist + beyond * 4.0;
+            if (eff < bestEff) {
+              bestEff = eff;
+              bestMainY = lerp(a.y, b.y, t);
+            }
+          }
+        }
+      }
+      if (bestMainY !== null && tp.y > bestMainY) {
+        tp.y = bestMainY;
+        changed = true;
+        // Smoothly grade upstream approach at <= 8% slope so tributary creeks carve natural
+        // ravines into wider receiving rivers instead of plunging vertically at the river edge.
+        for (let j = ti - 1; j >= 0; j--) {
+          const segLen = Math.hypot(trib.points[j + 1].x - trib.points[j].x, trib.points[j + 1].z - trib.points[j].z);
+          const maxUpY = trib.points[j + 1].y + segLen * maxApproachGrade;
+          if (trib.points[j].y > maxUpY) trib.points[j].y = maxUpY;
+          else break;
+        }
+      }
+    }
+    if (changed) {
+      for (let i = 1; i < trib.points.length; i++) {
+        if (trib.points[i].y > trib.points[i - 1].y) trib.points[i].y = trib.points[i - 1].y;
+      }
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -966,15 +1213,14 @@ export function buildRiversAndCarve(
   const riverSurfY = new Float32Array(total).fill(Infinity);
   const riverSpdAt = new Float32Array(total);
 
-  // Closest-river dry-bank tracking (prevents upstream/downstream segments fighting each other)
+  // Smooth distance-weighted dry-bank valley lowering (prevents Voronoi cliffs between creeks
+  // and wide main rivers) + closest-river core edge protection for floating-edge invariants.
   const dryRiverId = new Int32Array(total).fill(-1);
   const dryBestShore = new Float32Array(total).fill(Infinity);
-  const dryBestSurfY = new Float32Array(total).fill(Infinity);
-  const dryBestHalfW = new Float32Array(total);
-  const dryBestFloorMult = new Float32Array(total).fill(1.0);
-  const dryBestApronMult = new Float32Array(total).fill(1.0);
   const dryBestCoreY = new Float32Array(total).fill(-Infinity);
   const dryAltCoreY = new Float32Array(total).fill(-Infinity);
+  const valleyLowerWt = new Float32Array(total);
+  const valleyLowerSum = new Float32Array(total);
   const bankRaiseY = new Float32Array(total).fill(-Infinity);
   const bankDistBest = new Float32Array(total).fill(Infinity);
   const bankMaxWidth = new Float32Array(total);
@@ -1359,7 +1605,8 @@ export function buildRiversAndCarve(
 
   onProgress?.(0.62);
 
-  // ---- PASS B: Closest-river bank & valley apron shaping for DRY cells ONLY ----
+  // ---- PASS B: Smooth distance-weighted bank & valley apron shaping for DRY cells ONLY ----
+  const inciseStrength = clamp(0.5 + erosion * 0.45, 0.35, 0.95);
   for (let ri = 0; ri < rivers.length; ri++) {
     const r = rivers[ri];
     const pts = r.points;
@@ -1372,14 +1619,18 @@ export function buildRiversAndCarve(
       if (segLenSq < 1e-4) continue;
 
       const maxW = Math.max(a.widthM, b.widthM, minVisibleWidthM);
+      const maxHW = maxW * 0.5;
       const avgSlope = (a.slope + b.slope) * 0.5;
       const slopeFactor = clamp(avgSlope / 0.16, 0, 1);
 
-      const floorMult = erosion > 0.01 ? lerp(1.32, 1.12, slopeFactor) : 1.06;
-      const slopeApronMult = erosion > 0.01 ? lerp(2.6, 1.45, slopeFactor) * (0.45 + erosion * 0.55) : 0.9;
+      // Bound shelf & valley apron widths so wide 200-2000 m rivers carve believable valleys
+      // without bulldozing 20 m cliffs through neighboring hills or tributary creeks.
+      const maxFloorExtra = erosion > 0.01 ? clamp(maxHW * lerp(0.32, 0.12, slopeFactor), 2.5, 16) : clamp(maxHW * 0.06, 1.5, 6);
+      const maxApronExtra = erosion > 0.01 ? clamp(maxHW * lerp(1.4, 0.85, slopeFactor) * (0.45 + erosion * 0.55), 14, 140) : clamp(maxHW * 0.5, 10, 40);
+      const maxProtectExtra = Math.max(maxFloorExtra + maxApronExtra, clamp(maxHW * 2.5, 42, 90));
       const beachPad = Math.max(spacingM * 1.4, (7.0 + maxW * 0.24) * beachMult);
-      const smoothPad = Math.max(24, Math.min(68, maxW * 0.45));
-      const influenceR = Math.max(maxW * 0.5 * (floorMult + slopeApronMult) + beachPad, maxW * 0.5 + smoothPad);
+      const smoothPad = Math.max(28, Math.min(84, maxHW * 0.9));
+      const influenceR = maxHW + Math.max(maxProtectExtra, beachPad, smoothPad, bankCoreM);
 
       const minX = Math.min(a.x, b.x) - influenceR;
       const maxX = Math.max(a.x, b.x) + influenceR;
@@ -1407,15 +1658,18 @@ export function buildRiversAndCarve(
           const shoreDist = dist - halfW;
           if (shoreDist <= 0) continue;
 
+          const floorExtra = erosion > 0.01 ? clamp(halfW * lerp(0.32, 0.12, slopeFactor), 2.5, 16) : clamp(halfW * 0.06, 1.5, 6);
+          const apronExtra = erosion > 0.01 ? clamp(halfW * lerp(1.4, 0.85, slopeFactor) * (0.45 + erosion * 0.55), 14, 140) : clamp(halfW * 0.5, 10, 40);
+          const outerExtra = floorExtra + apronExtra;
+          const protectExtra = Math.max(outerExtra, clamp(halfW * 2.5, 42, 90));
+          const bPad = Math.max(spacingM * 1.6, (7.5 + halfW * 0.55) * beachMult);
+          const smoothBandM = Math.max(28, Math.min(84, halfW * 0.9));
+          if (shoreDist > Math.max(protectExtra, bPad, bankCoreM, smoothBandM)) continue;
+
           const surfY = lerp(a.y, b.y, t);
           const spd = lerp(a.speed, b.speed, t);
-          const floorR = halfW * floorMult;
-          const outerR = floorR + Math.max(12, halfW * slopeApronMult);
-          const bPad = Math.max(spacingM * 1.6, (7.5 + halfW * 0.55) * beachMult);
-          const smoothBandM = Math.max(24, Math.min(68, halfW * 0.9));
-          if (dist > outerR + bPad && shoreDist > Math.max(bankCoreM, smoothBandM)) continue;
 
-          if (shoreDist <= smoothBandM) {
+          if (shoreDist <= Math.max(smoothBandM, protectExtra)) {
             drySmoothMask[idx] = 1;
           }
 
@@ -1424,6 +1678,32 @@ export function buildRiversAndCarve(
             bankDistBest[idx] = shoreDist;
             bankMaxWidth[idx] = bPad;
             bankRefSpeed[idx] = spd;
+          }
+
+          // Accumulate smooth distance-weighted valley lowering target across all nearby reaches
+          // (with a hillside protection envelope around tributaries so wide rivers never cut
+          // vertical Voronoi cliffs along both sides of entering creeks).
+          if (shoreDist < protectExtra) {
+            const h0 = heights[idx];
+            let targetLower = h0;
+            if (shoreDist < outerExtra) {
+              const apronTop = surfY + Math.min(1.6, bankEdgeClearM + halfW * 0.012);
+              if (shoreDist <= floorExtra) {
+                const u = shoreDist / Math.max(1e-3, floorExtra);
+                targetLower = Math.min(h0, lerp(surfY + bankEdgeClearM, apronTop, smoothstep(0, 1, u)));
+              } else {
+                const u = (shoreDist - floorExtra) / Math.max(1e-3, apronExtra);
+                const incise = lerp(apronTop, h0, smoothstep(0, 1, u));
+                targetLower = Math.min(h0, lerp(h0, incise, inciseStrength));
+              }
+            }
+            const fadeOut = 1 - smoothstep(0, 1, shoreDist / Math.max(1e-3, protectExtra));
+            const prox = 1 / (1 + shoreDist * 0.045);
+            const wt = fadeOut * prox * prox;
+            if (wt > 1e-6) {
+              valleyLowerWt[idx] += wt;
+              valleyLowerSum[idx] += wt * targetLower;
+            }
           }
 
           const prevRid = dryRiverId[idx];
@@ -1435,10 +1715,6 @@ export function buildRiversAndCarve(
             }
             dryRiverId[idx] = ri;
             dryBestShore[idx] = shoreDist;
-            dryBestSurfY[idx] = surfY;
-            dryBestHalfW[idx] = halfW;
-            dryBestFloorMult[idx] = floorMult;
-            dryBestApronMult[idx] = slopeApronMult;
             dryBestCoreY[idx] = shoreDist <= bankCoreM ? surfY + bankEdgeClearM : -Infinity;
           } else if (ri !== prevRid && shoreDist <= bankCoreM) {
             const reqY = surfY + bankEdgeClearM;
@@ -1489,35 +1765,16 @@ export function buildRiversAndCarve(
     }
   }
 
-  // Combine closest-river valley apron lowering & strict edge minimums on DRY cells ONLY
+  // Combine smoothly blended valley apron lowering & strict edge minimums on DRY cells ONLY
   const minBankClamp = new Float32Array(total).fill(-Infinity);
   for (let i = 0; i < total; i++) {
     if (isWet[i]) continue;
     let h = heights[i];
 
-    if (dryRiverId[i] !== -1) {
-      const hw = dryBestHalfW[i];
-      const sd = dryBestShore[i];
-      const surfY = dryBestSurfY[i];
-      const dist = sd + hw;
-      const floorR = hw * dryBestFloorMult[i];
-      const outerR = floorR + Math.max(12, hw * dryBestApronMult[i]);
-
-      // Gentle valley-wall lowering purely from the CLOSEST river reach (no upstream/downstream fighting,
-      // and never creating an artificial raised dyke/levee crest!).
-      if (dist < outerR) {
-        const apronTop = surfY + Math.min(1.6, bankEdgeClearM + hw * 0.012);
-        let targetLower = h;
-        if (dist <= floorR) {
-          const u = (dist - hw) / Math.max(1e-3, floorR - hw);
-          targetLower = Math.min(h, lerp(surfY + bankEdgeClearM, apronTop, smoothstep(0, 1, u)));
-        } else {
-          const u = (dist - floorR) / Math.max(1e-3, outerR - floorR);
-          const incise = lerp(apronTop, h, smoothstep(0, 1, u));
-          targetLower = lerp(h, incise, clamp(0.5 + erosion * 0.45, 0.35, 0.95));
-        }
-        if (targetLower < h) h = targetLower;
-      }
+    const wt = valleyLowerWt[i];
+    if (wt > 0) {
+      const targetLower = valleyLowerSum[i] / wt;
+      if (targetLower < h) h = targetLower;
     }
 
     const reqMin = Math.max(bankRaiseY[i], dryBestCoreY[i], dryAltCoreY[i]);
@@ -1742,6 +1999,17 @@ export function buildRiversAndCarve(
                 waterDepth[hi] = Math.max(waterDepth[hi], wy - targetBed);
                 waterSurface[hi] = wy;
                 anyChanged = true;
+              } else if (sd > -Math.max(step * 1.5, 6.0) && heights[hi] < wy - 1.2 && baseHeights[hi] > wy - 1.2) {
+                // Confluence Pass A can over-carve an immediate shoreline wet cell to a lower
+                // neighboring reach's elevation; bring it back just below the final blended surface
+                // so edge-tucking never launches the adjacent dry bank into a sharp spike.
+                const clampedBed = Math.min(baseHeights[hi], wy - Math.max(0.38, minClear));
+                if (clampedBed > heights[hi]) {
+                  heights[hi] = clampedBed;
+                  waterDepth[hi] = Math.max(0, wy - clampedBed);
+                  waterSurface[hi] = wy;
+                  anyChanged = true;
+                }
               }
             } else if (!isWet[hi]) {
               const shoreT = clamp(sd / Math.max(1e-3, WATER_EDGE_TUCK_M), 0, 1);

@@ -14,7 +14,7 @@ import {
   buildAdaptiveChunkGeometry,
   sampleAdaptiveChunkSurfaceHeight,
 } from '../terrain/chunkLodBuilder';
-import { buildRiversAndCarve } from '../terrain/flowHydrology';
+import { buildRiversAndCarve, reprofileRiversToGrid } from '../terrain/flowHydrology';
 import { sampleHeightfieldWorld } from '../terrain/heightfield';
 import {
   DEFAULT_MAP_SLIDERS,
@@ -22,6 +22,7 @@ import {
   type MapRiverPath,
 } from '../terrain/mapTypes';
 import { extractNaturalLakes, refineAutoLakesToGrid } from '../terrain/naturalLakes';
+import { buildOuterWaterGeometry } from '../terrain/outerLandscapeRenderer';
 import { sampleRiverProfile } from '../terrain/riverGeometry';
 import { computePondLake } from '../terrain/waterEdits';
 import { buildWaterMeshFromSdf } from '../terrain/waterMeshBuilder';
@@ -1083,4 +1084,285 @@ describe('Critical water system repair regressions', () => {
     expect(geo.invertedTris).toBe(0);
     expect(geo.overhangVerts).toBe(0);
   });
+
+  it('20. Outer landscape water cells straddling the map border never intrude into playable terrain', () => {
+    const gridSize = 11;
+    const halfM = 200;
+    const extentM = 300; // outerHalf = 500, cellM = 100 (cells clearly straddle +-200!)
+    const waterSurface = new Float32Array(gridSize * gridSize).fill(NaN);
+    // Stamp water along the east/north border band (both sides of +-200)
+    for (let gz = 0; gz < gridSize; gz++) {
+      for (let gx = 0; gx < gridSize; gx++) {
+        const wx = -500 + gx * 100;
+        const wz = -500 + gz * 100;
+        if (Math.abs(wx) >= 100 || Math.abs(wz) >= 100) {
+          waterSurface[gz * gridSize + gx] = 15 + gz * 0.5;
+        }
+      }
+    }
+    const built = buildOuterWaterGeometry({
+      extentM,
+      halfM,
+      gridSize,
+      heights: new Float32Array(gridSize * gridSize).fill(10),
+      biomeRgba: new Uint8Array(gridSize * gridSize * 4),
+      waterSurface,
+      borderSamples: 2,
+      borderHeightsNorth: new Float32Array(2),
+      borderHeightsSouth: new Float32Array(2),
+      borderHeightsWest: new Float32Array(2),
+      borderHeightsEast: new Float32Array(2),
+      impostorSites: new Float32Array(0),
+      minElev: 10,
+      maxElev: 20,
+    });
+
+    expect(built).not.toBeNull();
+    const pos = built!.geo.getAttribute('position').array as Float32Array;
+    const idx = built!.geo.getIndex()!.array;
+    let intrudingTris = 0;
+    for (let i = 0; i < idx.length; i += 3) {
+      const i0 = idx[i] * 3;
+      const i1 = idx[i + 1] * 3;
+      const i2 = idx[i + 2] * 3;
+      const cx = (pos[i0] + pos[i1] + pos[i2]) / 3;
+      const cz = (pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3;
+      if (Math.abs(cx) < halfM - 1e-2 && Math.abs(cz) < halfM - 1e-2) intrudingTris++;
+    }
+    expect(intrudingTris).toBe(0);
+    // Verify zero vertices sit strictly inside the open playable square
+    for (let v = 0; v < pos.length; v += 3) {
+      const insideOpen = Math.abs(pos[v]) < halfM - 1e-2 && Math.abs(pos[v + 2]) < halfM - 1e-2;
+      expect(insideOpen).toBe(false);
+    }
+    built!.geo.dispose();
+  });
+
+  it('21. Coarse preview creek perched above a fine gully re-profiles down with zero aqueduct ridge', () => {
+    const g = makeGrid(512, 4, (x, z) => {
+      // Gentle slope downhill toward +z with a sharp narrow gully across z in [-40, +80]
+      const slope = 20 - z * 0.02;
+      const gullyDip = Math.exp(-Math.pow((z - 20) / 38, 2)) * 6.5;
+      return slope - gullyDip + Math.abs(x) * 0.015;
+    });
+    // Coarse preview river missed the gully completely (stays ~6 m in the air across z = 20)
+    const coarseRiver: MapRiverPath = {
+      id: 21,
+      riverClass: 'stream',
+      points: [
+        { x: 0, z: -180, y: 20 - -180 * 0.02 - 0.4, widthM: 10, depthM: 1.4, speed: 1.0, slope: 0.02 },
+        { x: 0, z: 180, y: 20 - 180 * 0.02 - 0.4, widthM: 10, depthM: 1.4, speed: 1.0, slope: 0.02 },
+      ],
+    };
+
+    const refined = reprofileRiversToGrid(
+      [coarseRiver],
+      (wx, wz) => sampleHeightfieldWorld(g.heights, g.gridSize, g.sizeM, wx, wz),
+      g.sizeM,
+    );
+    expect(refined[0].points.length).toBeGreaterThan(6);
+
+    // Water elevation across the gully must sit strictly below the pre-carve fine ground
+    for (const p of refined[0].points) {
+      const groundH = sampleHeightfieldWorld(g.heights, g.gridSize, g.sizeM, p.x, p.z);
+      expect(p.y).toBeLessThanOrEqual(groundH - 0.39);
+    }
+
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      refined,
+      undefined,
+      [],
+      [],
+    );
+
+    let maxArtificialRaise = -Infinity;
+    for (let i = 0; i < g.heights.length; i++) {
+      const diff = res.heights[i] - g.heights[i];
+      if (diff > maxArtificialRaise) maxArtificialRaise = diff;
+    }
+    expect(maxArtificialRaise).toBeLessThan(0.8);
+
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.invalidValue).toBe(0);
+    expect(val.counts.seamMismatch).toBe(0);
+    expect(val.counts.floatingEdge).toBe(0);
+    expect(val.counts.levelDiscontinuity).toBe(0);
+  });
+
+  it('22. Deep narrow creek on a gentle slope never spikes dry banks into cliff-walled embankments', () => {
+    const g = makeGrid(512, 4, (_x, z) => 15 - z * 0.02);
+    const pts = Array.from({ length: 25 }, (_, i) => {
+      const wz = -200 + i * 16;
+      const h = 15 - wz * 0.02;
+      return { x: Math.sin(i * 0.35) * 18, z: wz, y: h - 0.4, widthM: 10, depthM: 6.0, speed: 1.0, slope: 0.02 };
+    });
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [{ id: 22, points: pts, riverClass: 'stream' }],
+      undefined,
+      [],
+      [],
+    );
+    let maxRaise = -Infinity;
+    for (let i = 0; i < g.heights.length; i++) {
+      const diff = res.heights[i] - g.heights[i];
+      if (diff > maxRaise) maxRaise = diff;
+    }
+    expect(maxRaise).toBeLessThan(1.5);
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.invalidValue).toBe(0);
+    expect(val.counts.seamMismatch).toBe(0);
+    expect(val.counts.floatingEdge).toBe(0);
+  });
+
+  it('23. Tributary creek entering a wide main river on a hillside leaves zero Voronoi cliffs or vertical drops', () => {
+    // Recreates the 42.5300, -72.1800 failure mode: a wide 280 m main river along x = -180
+    // next to a rising hillside (x > -40) with a narrow 18 m creek entering perpendicularly.
+    const g = makeGrid(768, 4, (x) => {
+      if (x <= -40) return 12.6;
+      return 12.6 + (x + 40) * 0.08;
+    });
+    const mainPts = Array.from({ length: 21 }, (_, i) => {
+      const wz = -320 + i * 32;
+      return { x: -180, z: wz, y: 12.0, widthM: 280, depthM: 3.0, speed: 0.6, slope: 0.002 };
+    });
+    // Tributary runs straight downhill from x = 260 to the main river centerline x = -180
+    const tribPts = Array.from({ length: 23 }, (_, i) => {
+      const wx = 260 - i * 20;
+      const baseH = wx <= -40 ? 12.6 : 12.6 + (wx + 40) * 0.08;
+      return { x: wx, z: 0, y: Math.max(12.0, baseH - 0.5), widthM: 18, depthM: 1.4, speed: 1.1, slope: 0.06 };
+    });
+
+    const refined = reprofileRiversToGrid(
+      [
+        { id: 101, points: mainPts, riverClass: 'main' },
+        { id: 102, points: tribPts, riverClass: 'river' },
+      ],
+      (wx, wz) => sampleHeightfieldWorld(g.heights, g.gridSize, g.sizeM, wx, wz),
+      g.sizeM,
+    );
+
+    // Verify tributary smoothly grades down into the wide receiving river (no vertical plunge)
+    const refTrib = refined.find((r) => r.id === 102)!;
+    for (let i = 1; i < refTrib.points.length; i++) {
+      const a = refTrib.points[i - 1];
+      const b = refTrib.points[i];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      const drop = a.y - b.y;
+      expect(drop).toBeLessThanOrEqual(segLen * 0.09 + 0.5);
+    }
+
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false, erosionStrength: 1.0 },
+      refined,
+      undefined,
+      [],
+      [],
+    );
+
+    // No artificial dry-to-dry Voronoi cliff walls along either side of the creek
+    let maxDryCliff = 0;
+    for (let iz = 0; iz < g.gridSize - 1; iz++) {
+      const row = iz * g.gridSize;
+      for (let ix = 0; ix < g.gridSize - 1; ix++) {
+        const i = row + ix;
+        if (Number.isFinite(res.waterSurface[i])) continue;
+        const dA = res.heights[i] - g.heights[i];
+        for (const ni of [i + 1, i + g.gridSize]) {
+          if (Number.isFinite(res.waterSurface[ni])) continue;
+          const jump = Math.abs(dA - (res.heights[ni] - g.heights[ni]));
+          if (jump > maxDryCliff) maxDryCliff = jump;
+        }
+      }
+    }
+    expect(maxDryCliff).toBeLessThan(3.0);
+
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.invalidValue).toBe(0);
+    expect(val.counts.seamMismatch).toBe(0);
+    expect(val.counts.levelDiscontinuity).toBe(0);
+    expect(val.counts.floatingEdge).toBe(0);
+  });
+
+  it('24. Confluence of rivers at different elevations never spikes dry shoreline banks', () => {
+    const g = makeGrid(512, 4, (x, z) => 20 - x * 0.015 - z * 0.01);
+    const highPts = Array.from({ length: 17 }, (_, i) => {
+      const wx = -200 + i * 16;
+      const wz = -120 + i * 8;
+      return { x: wx, z: wz, y: 19.0 - i * 0.12, widthM: 120, depthM: 2.2, speed: 0.9, slope: 0.01 };
+    });
+    const lowPts = Array.from({ length: 17 }, (_, i) => {
+      const wz = -160 + i * 20;
+      return { x: 80, z: wz, y: 13.5 - i * 0.05, widthM: 160, depthM: 2.8, speed: 0.7, slope: 0.004 };
+    });
+    const res = buildRiversAndCarve(
+      null,
+      g.heights,
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false },
+      [
+        { id: 201, points: highPts, riverClass: 'main' },
+        { id: 202, points: lowPts, riverClass: 'main' },
+      ],
+      undefined,
+      [],
+      [],
+    );
+    let maxRaise = -Infinity;
+    for (let i = 0; i < g.heights.length; i++) {
+      const diff = res.heights[i] - g.heights[i];
+      if (diff > maxRaise) maxRaise = diff;
+    }
+    expect(maxRaise).toBeLessThan(2.0);
+    const val = validateWater(
+      res.rivers,
+      (wx, wz) => sampleHeightfieldWorld(res.heights, g.gridSize, g.sizeM, wx, wz),
+      res.waterTiles,
+    );
+    expect(val.counts.invalidValue).toBe(0);
+    expect(val.counts.seamMismatch).toBe(0);
+  });
 });
+

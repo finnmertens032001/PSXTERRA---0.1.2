@@ -20,7 +20,7 @@ import {
   TREE_SPACING_M,
 } from './bakedTrees';
 import { buildBiomeAndColorTemplate } from './biomeMask';
-import { buildFlowAnalysis, buildRiversAndCarve, type FlowAnalysis } from './flowHydrology';
+import { buildFlowAnalysis, buildRiversAndCarve, reprofileRiversToGrid, type FlowAnalysis } from './flowHydrology';
 import { refineAutoLakesToGrid } from './naturalLakes';
 import { buildOuterLandscape } from './outerLandscapeBuilder';
 import {
@@ -29,6 +29,7 @@ import {
   downsampleFloatGrid,
   resampleHeightfield,
   sampleHeightfieldWorld,
+  transformElevWithSliders,
 } from './heightfield';
 import {
   ANALYSIS_GRID_SIZE,
@@ -441,6 +442,21 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
       );
       area.lastLakes = refinedLakes;
 
+      const refinedRivers = reprofileRiversToGrid(
+        area.lastRivers,
+        (wx, wz) =>
+          transformElevWithSliders(
+            sampleHeightfieldWorld(area.originalHeights, area.gridSize, area.sizeM, wx, wz),
+            area.minElev,
+            area.maxElev,
+            sliders,
+          ),
+        area.sizeM,
+        undefined,
+        undefined,
+      );
+      area.lastRivers = refinedRivers;
+
       const fullRes = buildRiversAndCarve(
         area.flowAnalysis,
         area.originalHeights,
@@ -451,7 +467,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         area.minElev,
         area.maxElev,
         sliders,
-        area.lastRivers,
+        refinedRivers,
         (f) => {
           ctx.postMessage({ id: req.id, type: 'progress', frac: 0.2 + f * 0.52, stage: `Carving full ${area.spacingM}m terrain, lakes & beaches...` });
         },

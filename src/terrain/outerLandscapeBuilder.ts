@@ -755,7 +755,7 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
       const gzM = -outerHalfM + (pz / (gSize - 1)) * outerSpanM;
       for (let px = x0; px <= x1; px++) {
         const gxM = -outerHalfM + (px / (gSize - 1)) * outerSpanM;
-        if (Math.abs(gxM) < halfM - cellM * 0.25 && Math.abs(gzM) < halfM - cellM * 0.25) continue;
+        if (Math.abs(gxM) < halfM && Math.abs(gzM) < halfM) continue;
         const d = Math.hypot(gxM - wx, gzM - wz);
         if (d > rad) continue;
         const idx = pz * gSize + px;

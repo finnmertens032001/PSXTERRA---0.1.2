@@ -244,7 +244,7 @@ function buildOuterRingGeometry(data: OuterLandscapeData): { geo: THREE.BufferGe
   return { geo, triangles: indices.length / 3 };
 }
 
-function buildOuterWaterGeometry(data: OuterLandscapeData): { geo: THREE.BufferGeometry; triangles: number } | null {
+export function buildOuterWaterGeometry(data: OuterLandscapeData): { geo: THREE.BufferGeometry; triangles: number } | null {
   const n = data.gridSize;
   const outerHalf = data.halfM + data.extentM;
   const outerSpan = outerHalf * 2;
@@ -256,6 +256,37 @@ function buildOuterWaterGeometry(data: OuterLandscapeData): { geo: THREE.BufferG
   const indices: number[] = [];
   let vPtr = 0;
 
+  const emitRect = (
+    sx0: number,
+    sz0: number,
+    sx1: number,
+    sz1: number,
+    cx0: number,
+    cz0: number,
+    y00: number,
+    y10: number,
+    y01: number,
+    y11: number,
+  ) => {
+    if (sx1 - sx0 <= 1e-3 || sz1 - sz0 <= 1e-3) return;
+    const sampleY = (x: number, z: number) => {
+      const u = (x - cx0) / cellM;
+      const v = (z - cz0) / cellM;
+      const top = y00 + (y10 - y00) * u;
+      const bot = y01 + (y11 - y01) * u;
+      return top + (bot - top) * v;
+    };
+    positions.push(
+      sx0, sampleY(sx0, sz0), sz0,
+      sx1, sampleY(sx1, sz0), sz0,
+      sx0, sampleY(sx0, sz1), sz1,
+      sx1, sampleY(sx1, sz1), sz1,
+    );
+    indices.push(vPtr, vPtr + 2, vPtr + 1);
+    indices.push(vPtr + 1, vPtr + 2, vPtr + 3);
+    vPtr += 4;
+  };
+
   for (let gz = 0; gz < n - 1; gz++) {
     const z0 = -outerHalf + gz * cellM;
     const z1 = z0 + cellM;
@@ -263,7 +294,7 @@ function buildOuterWaterGeometry(data: OuterLandscapeData): { geo: THREE.BufferG
       const x0 = -outerHalf + gx * cellM;
       const x1 = x0 + cellM;
       // Skip cells wholly inside the playable map
-      if (x0 > -innerHalf && x1 < innerHalf && z0 > -innerHalf && z1 < innerHalf) continue;
+      if (x0 >= -innerHalf - 1e-3 && x1 <= innerHalf + 1e-3 && z0 >= -innerHalf - 1e-3 && z1 <= innerHalf + 1e-3) continue;
 
       const i00 = gz * n + gx;
       const i10 = i00 + 1;
@@ -292,15 +323,29 @@ function buildOuterWaterGeometry(data: OuterLandscapeData): { geo: THREE.BufferG
       const y01 = f01 ? w01 : avgY;
       const y11 = f11 ? w11 : avgY;
 
-      positions.push(
-        x0, y00, z0,
-        x1, y10, z0,
-        x0, y01, z1,
-        x1, y11, z1,
-      );
-      indices.push(vPtr, vPtr + 2, vPtr + 1);
-      indices.push(vPtr + 1, vPtr + 2, vPtr + 3);
-      vPtr += 4;
+      // Wholly outside playable square: emit single quad directly
+      if (x1 <= -innerHalf || x0 >= innerHalf || z1 <= -innerHalf || z0 >= innerHalf) {
+        emitRect(x0, z0, x1, z1, x0, z0, y00, y10, y01, y11);
+        continue;
+      }
+
+      // Straddles playable border: emit ONLY the complement outside [-innerHalf, +innerHalf]
+      if (x0 < -innerHalf) {
+        emitRect(x0, z0, Math.min(x1, -innerHalf), z1, x0, z0, y00, y10, y01, y11);
+      }
+      if (x1 > innerHalf) {
+        emitRect(Math.max(x0, innerHalf), z0, x1, z1, x0, z0, y00, y10, y01, y11);
+      }
+      const midX0 = Math.max(x0, -innerHalf);
+      const midX1 = Math.min(x1, innerHalf);
+      if (midX1 - midX0 > 1e-3) {
+        if (z0 < -innerHalf) {
+          emitRect(midX0, z0, midX1, Math.min(z1, -innerHalf), x0, z0, y00, y10, y01, y11);
+        }
+        if (z1 > innerHalf) {
+          emitRect(midX0, Math.max(z0, innerHalf), midX1, z1, x0, z0, y00, y10, y01, y11);
+        }
+      }
     }
   }
 

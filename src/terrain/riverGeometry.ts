@@ -494,22 +494,26 @@ export function sampleRiverProfile(
   minVisibleWidthM = 8,
   innerHalfM = Infinity,
   sampleStepM = 8,
+  bankMarginM = 0,
+  clampToExisting = false,
 ): RiverProfileResult {
   if (pts.length === 0) {
     return { points: [], rawCenterElev: new Float32Array(0), maxCutM: 0 };
   }
+  const extraMargin = Math.max(0, Math.min(bankMarginM, 3.0));
   if (pts.length === 1) {
     const p = pts[0];
     const ch = sampleElev(p.x, p.z);
+    const y = clampToExisting ? Math.min(p.y, ch - 0.4) : ch - 0.4;
     return {
-      points: [{ ...p, y: ch - 0.4 }],
+      points: [{ ...p, y }],
       rawCenterElev: new Float32Array([ch]),
-      maxCutM: 0.4,
+      maxCutM: Math.max(0, ch - y),
     };
   }
 
   const crossMin = (wx: number, wz: number, nx: number, nz: number, widthM: number): { minH: number; centerH: number } => {
-    const hw = Math.max(minVisibleWidthM, widthM) * 0.5;
+    const hw = Math.max(minVisibleWidthM, widthM) * 0.5 + extraMargin;
     const centerH = sampleElev(wx, wz);
     let minH = centerH;
     // Sample evenly across [-hw, +hw] at <= 25 m spacing (capped at 21 probes total)
@@ -553,7 +557,9 @@ export function sampleRiverProfile(
       const wz = lerp(a.z, b.z, t);
       const w = lerp(a.widthM, b.widthM, t);
       const { minH, centerH } = crossMin(wx, wz, nx, nz, w);
-      segSamples.push({ t, y: minH - 0.4, centerH });
+      const profY = minH - 0.4;
+      const y = clampToExisting ? Math.min(lerp(a.y, b.y, t), profY) : profY;
+      segSamples.push({ t, y, centerH });
     }
 
     // Keep endpoints and greedily split wherever interior samples drop below linear or diverge strongly on rapids
