@@ -8,6 +8,7 @@
 
 import { clamp, lerp, smoothstep } from '../core/math';
 import { fbm2D } from '../core/noise';
+import type { ClimateKind } from './climate';
 
 export type WeatherMode =
   | 'auto'
@@ -178,6 +179,18 @@ function resolveTarget(kind: ActiveWeatherKind, scale: number): ModeTarget {
  * so rain smoothly fades into sleet and then pure snow as you climb toward cold regions
  * or mountain tops (never snapping at a biome border!).
  */
+export function isWarmLowlandClimate(
+  climateKind: ClimateKind,
+  elevM: number,
+  baseSnowLineM: number,
+): boolean {
+  if (climateKind === 'temperate') return false;
+  if (!Number.isFinite(elevM) || !Number.isFinite(baseSnowLineM)) return true;
+  // Warm belts never receive natural lowland snow unless well up toward alpine peaks.
+  const marginM = climateKind === 'hotDesert' ? 60 : 140;
+  return elevM < baseSnowLineM - marginM;
+}
+
 export function computeLocalSnowBlend(params: {
   elevM: number;
   baseSnowLineM: number;
@@ -187,6 +200,7 @@ export function computeLocalSnowBlend(params: {
   wx?: number;
   wz?: number;
   seed?: number;
+  warmLowland?: boolean;
 }): number {
   const {
     elevM,
@@ -197,10 +211,16 @@ export function computeLocalSnowBlend(params: {
     wx = 0,
     wz = 0,
     seed = 0,
+    warmLowland = false,
   } = params;
 
   // Explicit Snow mode gradually takes over regardless of elevation so users can see snow on any map.
   const forcedSnow = clamp(snowModeBlend, 0, 1);
+
+  // Warm lowlands (desert, savanna, rainforest, Mediterranean coast) strictly never get natural snow.
+  if (warmLowland) {
+    return forcedSnow;
+  }
 
   if (!snowEnabled || !Number.isFinite(elevM)) {
     // Polar fallback if terrain snow is disabled on a far-north map
@@ -237,6 +257,7 @@ export class WeatherSystem {
   private readonly baseCoverage: number;
   private overrideCoverage: number | null = null;
   private mode: WeatherMode = 'auto';
+  private climateKind: ClimateKind = 'temperate';
   private autoKind: ActiveWeatherKind = 'clear';
   private autoTimerS = 140;
   private intensityTarget = 0.72;
@@ -334,6 +355,57 @@ export class WeatherSystem {
     return this.intensityTarget;
   }
 
+  /**
+   * Sets the dominant Köppen climate driving dynamic 'auto' weather probabilities.
+   * When `seedInitial` is true (or climate changes while in auto mode), seeds an authentic
+   * starting condition (e.g. humid rain in tropical rainforest, dry clear in hot desert).
+   */
+  setClimateKind(kind: ClimateKind, seedInitial = false): void {
+    const changed = this.climateKind !== kind;
+    this.climateKind = kind;
+    if (!seedInitial && !changed) return;
+
+    if (kind === 'tropicalRainforest') {
+      this.autoKind = this.rand() < 0.45 ? 'rain' : this.rand() < 0.78 ? 'heavy_rain' : 'light_rain';
+      this.autoTimerS = 95 + this.rand() * 75;
+    } else if (kind === 'hotDesert') {
+      this.autoKind = 'clear';
+      this.autoTimerS = 260 + this.rand() * 140;
+    } else if (kind === 'savanna') {
+      this.autoKind = 'clear';
+      this.autoTimerS = 180 + this.rand() * 120;
+    } else if (kind === 'mediterranean') {
+      this.autoKind = 'clear';
+      this.autoTimerS = 210 + this.rand() * 120;
+    } else {
+      // Preserve exact default temperate behavior
+      if (seedInitial) {
+        this.autoKind = 'clear';
+        this.autoTimerS = 140;
+      }
+    }
+
+    if (this.mode === 'auto') {
+      this.state.activeKind = this.autoKind;
+      if (seedInitial || changed) {
+        const target = resolveTarget(this.autoKind, this.intensityTarget);
+        this.state.rainIntensity = target.rain;
+        this.state.snowModeBlend = target.snowMode;
+        this.state.precipAmount = Math.max(target.rain, target.snowMode);
+        this.state.stormIntensity = target.storm;
+        this.state.fogBoost = target.fogBoost;
+        this.state.wetness = kind === 'hotDesert' ? 0 : target.rain > 0.05 ? clamp(target.rain * 0.9, 0, 1) : 0;
+        if (kind !== 'temperate') {
+          this.state.localSnowFactor = 0;
+        }
+      }
+    }
+  }
+
+  getClimateKind(): ClimateKind {
+    return this.climateKind;
+  }
+
   /** Smoothly feeds current world altitude/latitude coldness so rain and snow crossfade gracefully. */
   updateLocalColdness(targetSnowFactor: number, dtSeconds: number, immediate = false): void {
     const t = clamp(targetSnowFactor, 0, 1);
@@ -383,6 +455,90 @@ export class WeatherSystem {
     if (this.autoTimerS > 0) return;
 
     const r = this.rand();
+    if (this.climateKind === 'hotDesert') {
+      // Sahara / hot desert: bone-dry (~95% clear, rare dry distant thunder, zero auto rain/snow)
+      if (this.autoKind === 'clear' && r < 0.05) {
+        this.autoKind = 'distant_thunder';
+        this.autoTimerS = 50 + this.rand() * 45;
+      } else {
+        this.autoKind = 'clear';
+        this.autoTimerS = 260 + this.rand() * 180;
+      }
+      this.state.activeKind = this.autoKind;
+      return;
+    }
+
+    if (this.climateKind === 'tropicalRainforest') {
+      // Tropical rainforest: almost always raining (~85% rain/heavy_rain/thunderstorm, brief misty breaks)
+      if (r < 0.14) {
+        this.autoKind = 'clear';
+        this.autoTimerS = 26 + this.rand() * 24;
+      } else if (r < 0.34) {
+        this.autoKind = 'light_rain';
+        this.autoTimerS = 75 + this.rand() * 60;
+      } else if (r < 0.66) {
+        this.autoKind = 'rain';
+        this.autoTimerS = 95 + this.rand() * 75;
+      } else if (r < 0.88) {
+        this.autoKind = 'heavy_rain';
+        this.autoTimerS = 80 + this.rand() * 65;
+      } else {
+        this.autoKind = 'thunderstorm';
+        this.autoTimerS = 65 + this.rand() * 55;
+      }
+      this.state.activeKind = this.autoKind;
+      return;
+    }
+
+    if (this.climateKind === 'savanna') {
+      // Savanna: warm sunny dry spells + occasional dramatic afternoon thunderstorms
+      if (this.autoKind === 'clear') {
+        if (r < 0.72) {
+          this.autoKind = 'clear';
+          this.autoTimerS = 170 + this.rand() * 120;
+        } else if (r < 0.90) {
+          this.autoKind = 'distant_thunder';
+          this.autoTimerS = 65 + this.rand() * 45;
+        } else {
+          this.autoKind = 'thunderstorm';
+          this.autoTimerS = 65 + this.rand() * 55;
+        }
+      } else if (this.autoKind === 'distant_thunder') {
+        this.autoKind = r < 0.55 ? 'thunderstorm' : 'clear';
+        this.autoTimerS = r < 0.55 ? 65 + this.rand() * 50 : 170 + this.rand() * 120;
+      } else if (this.autoKind === 'thunderstorm') {
+        this.autoKind = r < 0.50 ? 'rain' : 'clear';
+        this.autoTimerS = r < 0.50 ? 55 + this.rand() * 40 : 180 + this.rand() * 130;
+      } else {
+        this.autoKind = 'clear';
+        this.autoTimerS = 185 + this.rand() * 130;
+      }
+      this.state.activeKind = this.autoKind;
+      return;
+    }
+
+    if (this.climateKind === 'mediterranean') {
+      // Mediterranean: mostly sunny clear skies with occasional light passing showers
+      if (this.autoKind === 'clear') {
+        if (r < 0.76) {
+          this.autoKind = 'clear';
+          this.autoTimerS = 190 + this.rand() * 130;
+        } else if (r < 0.94) {
+          this.autoKind = 'light_rain';
+          this.autoTimerS = 55 + this.rand() * 45;
+        } else {
+          this.autoKind = 'rain';
+          this.autoTimerS = 50 + this.rand() * 40;
+        }
+      } else {
+        this.autoKind = r < 0.25 && this.autoKind === 'light_rain' ? 'rain' : 'clear';
+        this.autoTimerS = this.autoKind === 'clear' ? 200 + this.rand() * 140 : 50 + this.rand() * 40;
+      }
+      this.state.activeKind = this.autoKind;
+      return;
+    }
+
+    // Temperate default cycle (strictly unchanged)
     if (this.autoKind === 'clear') {
       if (r < 0.32) {
         this.autoKind = 'distant_thunder';
@@ -476,8 +632,11 @@ export class WeatherSystem {
     // Combined precipitation density so rain<->snow crossfade stays rich without dipping to 0
     this.state.precipAmount = clamp(Math.max(this.state.rainIntensity, this.state.snowModeBlend), 0, 1);
 
-    // Wetness rises during rain (slowed when falling mostly as snow), dries gradually after
-    const activeLiquidRain = this.state.rainIntensity * (1 - clamp(this.state.localSnowFactor, 0, 1) * 0.85);
+    // Wetness rises during rain (slowed when falling mostly as snow, suppressed in hot desert auto mode)
+    const activeLiquidRain =
+      this.climateKind === 'hotDesert' && this.mode === 'auto'
+        ? 0
+        : this.state.rainIntensity * (1 - clamp(this.state.localSnowFactor, 0, 1) * 0.85);
     const wetTarget = activeLiquidRain > 0.05 ? clamp(activeLiquidRain * 1.15, 0, 1) : 0;
     const wetRate = wetTarget > this.state.wetness ? 0.26 : 0.06;
     this.state.wetness = approachExp(this.state.wetness, wetTarget, wetRate, dt);

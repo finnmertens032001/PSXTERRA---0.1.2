@@ -19,15 +19,31 @@ import {
   FOREST_TYPE_ALPINE,
   FOREST_TYPE_BOREAL,
   FOREST_TYPE_BROADLEAF,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_MEDITERRANEAN,
   FOREST_TYPE_MIXED,
   FOREST_TYPE_MOUNTAIN_CONIFER,
   FOREST_TYPE_NONE,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_PINE_HEATH,
+  FOREST_TYPE_RAINFOREST,
   FOREST_TYPE_RIPARIAN,
+  FOREST_TYPE_SAVANNA,
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_TYPE_WETLAND,
   type ForestTypeCode,
 } from './biomeEcology';
+import { MEDITERRANEAN_SWATCH_HEX } from './mediterraneanData';
+import {
+  HOT_DESERT_SWATCH_HEX,
+  OLIVE_GROVE_SWATCH_HEX,
+  ORANGE_GROVE_SWATCH_HEX,
+  PALM_COAST_SWATCH_HEX,
+  RAINFOREST_SWATCH_HEX,
+  SAVANNA_SWATCH_HEX,
+} from './warmBiomeData';
 import { computeCelestialState } from './celestial';
 
 export const MAX_ACTIVE_GLADES = 4;
@@ -433,6 +449,13 @@ export type BiomeTeleportId =
   | 'mountainConifer'
   | 'boreal'
   | 'alpine'
+  | 'mediterranean'
+  | 'oliveGrove'
+  | 'orangeGrove'
+  | 'palmCoast'
+  | 'savanna'
+  | 'hotDesert'
+  | 'rainforest'
   | 'riparian'
   | 'shore'
   | 'rock';
@@ -458,6 +481,13 @@ export const BIOME_TELEPORT_OPTIONS: ReadonlyArray<BiomeTeleportOption> = [
   { id: 'dryGrassland', label: 'Dry Grassland', subtitle: 'Sparse tufts, earth & hardy blooms', swatchHex: '#848e4e' },
   { id: 'shrubland', label: 'Heath / Shrubland', subtitle: 'Heather, juniper & blueberry scrub', swatchHex: '#6a6c48' },
   { id: 'mountainMeadow', label: 'Mountain Meadow', subtitle: 'Subalpine turf below the treeline', swatchHex: '#628e5c' },
+  { id: 'mediterranean', label: 'Mediterranean Scrub', subtitle: 'Holm oak, umbrella pine, cypress & maquis', swatchHex: MEDITERRANEAN_SWATCH_HEX },
+  { id: 'oliveGrove', label: 'Olive Grove', subtitle: 'Gnarled olive trees in rows on red-tan soil', swatchHex: OLIVE_GROVE_SWATCH_HEX },
+  { id: 'orangeGrove', label: 'Orange Grove', subtitle: 'Citrus trees with oranges on irrigated soil', swatchHex: ORANGE_GROVE_SWATCH_HEX },
+  { id: 'palmCoast', label: 'Palm Coast & Oasis', subtitle: 'Date & fan palms, reeds & warm sand', swatchHex: PALM_COAST_SWATCH_HEX },
+  { id: 'savanna', label: 'African Savanna', subtitle: 'Acacia, rare baobab, golden grass & mounds', swatchHex: SAVANNA_SWATCH_HEX },
+  { id: 'hotDesert', label: 'Hot Desert', subtitle: 'Dunes, gravel plains & oasis palms', swatchHex: HOT_DESERT_SWATCH_HEX },
+  { id: 'rainforest', label: 'Tropical Rainforest', subtitle: 'Tall layered canopy, lianas, palms & ferns', swatchHex: RAINFOREST_SWATCH_HEX },
   { id: 'broadleaf', label: 'Broadleaf Forest', subtitle: 'Warm oak & birch woods', swatchHex: '#60762e' },
   { id: 'mixed', label: 'Mixed Woods', subtitle: 'Conifer & broadleaf canopy', swatchHex: '#406a34' },
   { id: 'pineHeath', label: 'Dry Pine Heath', subtitle: 'High-trunk sunlit pines', swatchHex: '#4c6638' },
@@ -537,6 +567,20 @@ function matchesTeleportBiome(
       return fType === FOREST_TYPE_BOREAL && fDens > 0.22;
     case 'alpine':
       return fType === FOREST_TYPE_ALPINE;
+    case 'mediterranean':
+      return fType === FOREST_TYPE_MEDITERRANEAN && (b === undefined || b !== BIOME_WATER);
+    case 'oliveGrove':
+      return fType === FOREST_TYPE_OLIVE_GROVE && (b === undefined || b !== BIOME_WATER);
+    case 'orangeGrove':
+      return fType === FOREST_TYPE_ORANGE_GROVE && (b === undefined || b !== BIOME_WATER);
+    case 'palmCoast':
+      return fType === FOREST_TYPE_PALM_COAST && (b === undefined || b !== BIOME_WATER);
+    case 'savanna':
+      return fType === FOREST_TYPE_SAVANNA && (b === undefined || b !== BIOME_WATER);
+    case 'hotDesert':
+      return fType === FOREST_TYPE_HOT_DESERT && (b === undefined || b !== BIOME_WATER);
+    case 'rainforest':
+      return fType === FOREST_TYPE_RAINFOREST && (b === undefined || b !== BIOME_WATER);
     case 'riparian':
       return fType === FOREST_TYPE_RIPARIAN || (wDist >= 4 && wDist <= 18 && b !== BIOME_WATER);
     case 'shore':

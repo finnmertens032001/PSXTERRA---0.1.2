@@ -16,13 +16,41 @@ import {
   FOREST_TYPE_ALPINE,
   FOREST_TYPE_BOREAL,
   FOREST_TYPE_BROADLEAF,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_MEDITERRANEAN,
   FOREST_TYPE_MOUNTAIN_CONIFER,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_PINE_HEATH,
+  FOREST_TYPE_RAINFOREST,
   FOREST_TYPE_RIPARIAN,
+  FOREST_TYPE_SAVANNA,
   FOREST_TYPE_WETLAND,
   FOREST_WEIGHT_COUNT,
   pickWeightedForestType,
 } from '../world/biomeEcology';
+import {
+  isMediterraneanBroadleaf,
+  isMediterraneanConifer,
+  isMediterraneanSpecies,
+  medSpeciesCanopyColorRgb,
+  medSpeciesTrunkRadius,
+  pickMediterraneanSpecies,
+} from '../world/mediterraneanData';
+import {
+  isOnPlantedGroveRow,
+  isWarmBiomeSpecies,
+  isWarmBroadleafSpecies,
+  isWarmPalmSpecies,
+  pickPalmSpecies,
+  pickRainforestSpecies,
+  pickSavannaSpecies,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  warmSpeciesCanopyColorRgb,
+  warmSpeciesTrunkRadius,
+} from '../world/warmBiomeData';
 import {
   ageWidthMultiplierForSpecies,
   classifyTreeAgeStage,
@@ -238,6 +266,8 @@ export function speciesCrownBaseFrac(_sp: ForestSpeciesCode): number {
 }
 
 export function speciesTrunkRadius(sp: ForestSpeciesCode, heightM: number): number {
+  if (isMediterraneanSpecies(sp)) return medSpeciesTrunkRadius(sp, heightM);
+  if (isWarmBiomeSpecies(sp)) return warmSpeciesTrunkRadius(sp, heightM);
   if (sp === SPECIES_DWARF_PINE) return 0.16;
   if (sp === SPECIES_MTN_SAPLING) return clamp(heightM * 0.02, 0.10, 0.20);
   if (sp === SPECIES_OLD_OAK) return clamp(heightM * 0.036, 0.52, 0.96);
@@ -255,6 +285,14 @@ export function speciesTrunkRadius(sp: ForestSpeciesCode, heightM: number): numb
  * Matches the painted procedural foliage textures in src/textures/foliage.ts.
  */
 export function speciesCanopyColorRgb(sp: ForestSpeciesCode): readonly [number, number, number] {
+  if (isMediterraneanSpecies(sp)) {
+    const rgb = medSpeciesCanopyColorRgb(sp);
+    return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
+  }
+  if (isWarmBiomeSpecies(sp)) {
+    const rgb = warmSpeciesCanopyColorRgb(sp);
+    return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
+  }
   switch (sp) {
     case SPECIES_CONIFER:
       return [0.20, 0.36, 0.22];
@@ -302,7 +340,14 @@ export function speciesCanopyColorRgb(sp: ForestSpeciesCode): readonly [number, 
 }
 
 export function isConiferLikeSpecies(sp: ForestSpeciesCode): boolean {
-  return sp === SPECIES_CONIFER || sp === SPECIES_PINE || sp === SPECIES_DWARF_PINE || sp === SPECIES_LARCH || isMtnConiferSpecies(sp);
+  return (
+    sp === SPECIES_CONIFER ||
+    sp === SPECIES_PINE ||
+    sp === SPECIES_DWARF_PINE ||
+    sp === SPECIES_LARCH ||
+    isMtnConiferSpecies(sp) ||
+    isMediterraneanConifer(sp)
+  );
 }
 
 export function isBroadleafLikeSpecies(sp: ForestSpeciesCode): boolean {
@@ -314,7 +359,10 @@ export function isBroadleafLikeSpecies(sp: ForestSpeciesCode): boolean {
     sp === SPECIES_AUTUMN_BROADLEAF ||
     sp === SPECIES_WILLOW ||
     sp === SPECIES_ALDER ||
-    sp === SPECIES_ASPEN
+    sp === SPECIES_ASPEN ||
+    isMediterraneanBroadleaf(sp) ||
+    isWarmBroadleafSpecies(sp) ||
+    isWarmPalmSpecies(sp)
   );
 }
 
@@ -584,6 +632,30 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         const pickedType = pickWeightedForestType(sampleWeights, varT);
         if (pickedType === FOREST_TYPE_ALPINE) {
           instSpecies = SPECIES_DWARF_PINE;
+        } else if (pickedType === FOREST_TYPE_MEDITERRANEAN) {
+          // Occasional citrus/orange tree scattered naturally inside warm Mediterranean woodlands
+          instSpecies = varD > 0.93 ? SPECIES_ORANGE_TREE : pickMediterraneanSpecies(groveNoise, varC);
+        } else if (pickedType === FOREST_TYPE_OLIVE_GROVE) {
+          // Enforce neat planted orchard rows for olive groves
+          const rowAngle = (seed % 360) * (Math.PI / 180) * 0.5;
+          if (!isOnPlantedGroveRow(wx, wz, 8.5, 8.5, rowAngle, step * 0.58)) continue;
+          instSpecies = SPECIES_OLIVE_TREE;
+        } else if (pickedType === FOREST_TYPE_ORANGE_GROVE) {
+          // Enforce neat planted orchard rows for orange groves
+          const rowAngle = ((seed + 37) % 360) * (Math.PI / 180) * 0.5;
+          if (!isOnPlantedGroveRow(wx, wz, 7.2, 7.2, rowAngle, step * 0.58)) continue;
+          instSpecies = SPECIES_ORANGE_TREE;
+        } else if (pickedType === FOREST_TYPE_PALM_COAST) {
+          instSpecies = pickPalmSpecies(varC);
+        } else if (pickedType === FOREST_TYPE_SAVANNA) {
+          // Widely spaced savanna trees (acacia dominant, rare baobab)
+          if (varD > 0.30) continue;
+          instSpecies = pickSavannaSpecies(varC);
+        } else if (pickedType === FOREST_TYPE_HOT_DESERT) {
+          // Hot desert: strictly zero trees away from water (oases handled by PALM_COAST)
+          continue;
+        } else if (pickedType === FOREST_TYPE_RAINFOREST) {
+          instSpecies = pickRainforestSpecies(groveNoise, varC);
         } else if (pickedType === FOREST_TYPE_MOUNTAIN_CONIFER) {
           // Pure conifers (strictly zero broadleaf/birch/aspen/willow/alder leak) + rare subalpine Larch
           inMtnConiferStand = true;
@@ -680,6 +752,13 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
             instSpecies = SPECIES_MTN_DEAD_CONIFER;
           }
         }
+      } else if (isMediterraneanSpecies(instSpecies)) {
+        // Keep evergreen Mediterranean species authentic (only very rare dry dead snag)
+        if (!insideGladeRing && sampleDensity > 0.36 && varD < 0.014) {
+          instSpecies = SPECIES_DEAD_TREE;
+        }
+      } else if (isWarmBiomeSpecies(instSpecies)) {
+        // Keep warm-belt species authentic (no temperate autumn/pine/dead swaps)
       } else {
         // Clustered blowdown/deadwood pockets + rare ancient oak sentinels + independent autumn broadleaf ratio
         const deadPocket = fbm2D(wx * 0.036, wz * 0.036, 2, seed + 8123);

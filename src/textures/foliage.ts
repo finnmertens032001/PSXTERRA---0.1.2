@@ -12,14 +12,18 @@ import { makeCanvas, makeMipmappedTextureFromCanvas, makeMipmappedTextureFromRgb
 import { speciesCrownBaseFrac } from '../terrain/bakedTrees';
 import {
   SPECIES_ALDER,
+  SPECIES_ALEPPO_PINE,
   SPECIES_ASPEN,
   SPECIES_AUTUMN_BROADLEAF,
   SPECIES_BEECH,
   SPECIES_BIRCH,
   SPECIES_BROADLEAF,
   SPECIES_CONIFER,
+  SPECIES_CORK_OAK,
+  SPECIES_CYPRESS,
   SPECIES_DEAD_TREE,
   SPECIES_DWARF_PINE,
+  SPECIES_HOLM_OAK,
   SPECIES_LARCH,
   SPECIES_MAPLE,
   SPECIES_MTN_DEAD_CONIFER,
@@ -30,13 +34,24 @@ import {
   SPECIES_MTN_SPRUCE_NARROW,
   SPECIES_OLD_OAK,
   SPECIES_PINE,
+  SPECIES_UMBRELLA_PINE,
   SPECIES_WILLOW,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_JUNGLE_PALM,
   type ForestSpeciesCode,
 } from '../world/forestField';
+import { createMediterraneanFoliageRaw } from './mediterraneanFoliage';
+import { createWarmBiomeFoliageRaw } from './warmBiomeFoliage';
 
 export const BILLBOARD_ATLAS_COLS = 3;
-export const BILLBOARD_SNOW_ROW_OFFSET = 20;
-export const BILLBOARD_ATLAS_ROWS = 40;
+export const BILLBOARD_SNOW_ROW_OFFSET = 33;
+export const BILLBOARD_ATLAS_ROWS = 66;
 export const BILLBOARD_CELL_W = 64;
 export const BILLBOARD_CELL_H = 96;
 
@@ -67,7 +82,20 @@ export interface FoliageTextureSet {
   larch: THREE.Texture;
   alder: THREE.Texture;
   oldOak: THREE.Texture;
-  // Snowy / frosted near variants (1:1 matched to billboardAtlas rows 20..39)
+  holmOak: THREE.Texture;
+  corkOak: THREE.Texture;
+  aleppoPine: THREE.Texture;
+  umbrellaPine: THREE.Texture;
+  cypress: THREE.Texture;
+  oliveTree: THREE.Texture;
+  orangeTree: THREE.Texture;
+  datePalm: THREE.Texture;
+  fanPalm: THREE.Texture;
+  acacia: THREE.Texture;
+  baobab: THREE.Texture;
+  canopyTree: THREE.Texture;
+  junglePalm: THREE.Texture;
+  // Snowy / frosted near variants (1:1 matched to billboardAtlas rows 33..65)
   coniferSnow: THREE.Texture;
   broadleafBare: THREE.Texture;
   birchBare: THREE.Texture;
@@ -88,7 +116,28 @@ export interface FoliageTextureSet {
   larchSnow: THREE.Texture;
   alderBare: THREE.Texture;
   oldOakBare: THREE.Texture;
+  holmOakSnow: THREE.Texture;
+  corkOakSnow: THREE.Texture;
+  aleppoPineSnow: THREE.Texture;
+  umbrellaPineSnow: THREE.Texture;
+  cypressSnow: THREE.Texture;
+  oliveTreeSnow: THREE.Texture;
+  orangeTreeSnow: THREE.Texture;
+  datePalmSnow: THREE.Texture;
+  fanPalmSnow: THREE.Texture;
+  acaciaSnow: THREE.Texture;
+  baobabSnow: THREE.Texture;
+  canopyTreeSnow: THREE.Texture;
+  junglePalmSnow: THREE.Texture;
   bush: THREE.CanvasTexture;
+  maquisBush: THREE.CanvasTexture;
+  rosemary: THREE.CanvasTexture;
+  goldenGrass: THREE.CanvasTexture;
+  thornBush: THREE.CanvasTexture;
+  termiteMound: THREE.CanvasTexture;
+  desertShrub: THREE.CanvasTexture;
+  tropicalFern: THREE.CanvasTexture;
+  liana: THREE.CanvasTexture;
   fern: THREE.CanvasTexture;
   grassTuft: THREE.CanvasTexture;
   tallGrass: THREE.CanvasTexture;
@@ -223,7 +272,7 @@ export function removeDetachedAlphaIslands(
   return removed;
 }
 
-interface OrganicBarkOptions {
+export interface OrganicBarkOptions {
   /** Base wood tone RGB before ridge/furrow/fiber shading */
   baseRgb: RGB;
   /** Subtle warm/cool offset added on raised ridges */
@@ -248,7 +297,7 @@ interface OrganicBarkOptions {
  * matching the procedural noise+furrow style of createBarkTexture() with distinct
  * species bark tones and zero blocky rectangles.
  */
-function paintOrganicBarkTrunk(
+export function paintOrganicBarkTrunk(
   ctx: CanvasRenderingContext2D,
   cxBase: number,
   yTop: number,
@@ -359,7 +408,7 @@ const DEAD_WOOD_PALETTE: ReadonlyArray<RGB> = [
   [64, 56, 48],
 ];
 
-const PINE_BARK_PALETTE: ReadonlyArray<RGB> = [
+export const PINE_BARK_PALETTE: ReadonlyArray<RGB> = [
   [34, 22, 14],
   [54, 34, 22],
   [74, 46, 28],
@@ -415,11 +464,11 @@ const LARCH_BARK_PALETTE: ReadonlyArray<RGB> = [
 ];
 
 /** Snapshots the high-res bark canvas right after drawing the trunk and before painting foliage. */
-function snapshotBarkLayer(hi: HTMLCanvasElement): Uint8ClampedArray {
+export function snapshotBarkLayer(hi: HTMLCanvasElement): Uint8ClampedArray {
   return hi.getContext('2d')!.getImageData(0, 0, hi.width, hi.height).data.slice();
 }
 
-function downscaleAlphaCut(
+export function downscaleAlphaCut(
   hi: HTMLCanvasElement,
   outW: number,
   outH: number,
@@ -1800,6 +1849,19 @@ const BILLBOARD_SPECIES_ORDER: readonly ForestSpeciesCode[] = [
   SPECIES_LARCH,
   SPECIES_ALDER,
   SPECIES_OLD_OAK,
+  SPECIES_HOLM_OAK,
+  SPECIES_CORK_OAK,
+  SPECIES_ALEPPO_PINE,
+  SPECIES_UMBRELLA_PINE,
+  SPECIES_CYPRESS,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_JUNGLE_PALM,
 ];
 
 /**
@@ -4398,6 +4460,16 @@ export function createFoliageTextures(): FoliageTextureSet {
   const larchSnowRaw = buildLarchTexture(true);
   const alderBareRaw = buildSpeciesBareTexture({ outW: 112, outH: 200, topHalf: 9, botHalf: 24, crownStartFrac: 0.30, palette: WILLOW_BARK_PALETTE, baseRgb: [58, 50, 38], seed: 9173 });
   const oldOakBareRaw = buildSpeciesBareTexture({ outW: 160, outH: 160, topHalf: 20, botHalf: 42, crownStartFrac: 0.40, palette: WOOD_PALETTE, baseRgb: [68, 48, 30], seed: 9199, wideSpreading: true });
+  const medRaw = createMediterraneanFoliageRaw();
+  const maquisBush = medRaw.maquisBush;
+  const rosemary = medRaw.rosemary;
+  const warmRaw = createWarmBiomeFoliageRaw();
+  const goldenGrass = warmRaw.goldenGrass;
+  const thornBush = warmRaw.thornBush;
+  const termiteMound = warmRaw.termiteMound;
+  const desertShrub = warmRaw.desertShrub;
+  const tropicalFern = warmRaw.tropicalFern;
+  const liana = warmRaw.liana;
 
   const bush = buildBushTexture();
   const fern = buildFernTexture();
@@ -4465,6 +4537,19 @@ export function createFoliageTextures(): FoliageTextureSet {
       [SPECIES_LARCH]: larchRaw,
       [SPECIES_ALDER]: alderRaw,
       [SPECIES_OLD_OAK]: oldOakRaw,
+      [SPECIES_HOLM_OAK]: medRaw.holmOakRaw,
+      [SPECIES_CORK_OAK]: medRaw.corkOakRaw,
+      [SPECIES_ALEPPO_PINE]: medRaw.aleppoPineRaw,
+      [SPECIES_UMBRELLA_PINE]: medRaw.umbrellaPineRaw,
+      [SPECIES_CYPRESS]: medRaw.cypressRaw,
+      [SPECIES_OLIVE_TREE]: warmRaw.oliveTreeRaw,
+      [SPECIES_ORANGE_TREE]: warmRaw.orangeTreeRaw,
+      [SPECIES_DATE_PALM]: warmRaw.datePalmRaw,
+      [SPECIES_FAN_PALM]: warmRaw.fanPalmRaw,
+      [SPECIES_ACACIA]: warmRaw.acaciaRaw,
+      [SPECIES_BAOBAB]: warmRaw.baobabRaw,
+      [SPECIES_CANOPY_TREE]: warmRaw.canopyTreeRaw,
+      [SPECIES_JUNGLE_PALM]: warmRaw.junglePalmRaw,
     },
     {
       [SPECIES_CONIFER]: coniferSnowRaw,
@@ -4487,6 +4572,19 @@ export function createFoliageTextures(): FoliageTextureSet {
       [SPECIES_LARCH]: larchSnowRaw,
       [SPECIES_ALDER]: alderBareRaw,
       [SPECIES_OLD_OAK]: oldOakBareRaw,
+      [SPECIES_HOLM_OAK]: medRaw.holmOakSnowRaw,
+      [SPECIES_CORK_OAK]: medRaw.corkOakSnowRaw,
+      [SPECIES_ALEPPO_PINE]: medRaw.aleppoPineSnowRaw,
+      [SPECIES_UMBRELLA_PINE]: medRaw.umbrellaPineSnowRaw,
+      [SPECIES_CYPRESS]: medRaw.cypressSnowRaw,
+      [SPECIES_OLIVE_TREE]: warmRaw.oliveTreeSnowRaw,
+      [SPECIES_ORANGE_TREE]: warmRaw.orangeTreeSnowRaw,
+      [SPECIES_DATE_PALM]: warmRaw.datePalmSnowRaw,
+      [SPECIES_FAN_PALM]: warmRaw.fanPalmSnowRaw,
+      [SPECIES_ACACIA]: warmRaw.acaciaSnowRaw,
+      [SPECIES_BAOBAB]: warmRaw.baobabSnowRaw,
+      [SPECIES_CANOPY_TREE]: warmRaw.canopyTreeSnowRaw,
+      [SPECIES_JUNGLE_PALM]: warmRaw.junglePalmSnowRaw,
     },
   );
   const impostorAtlas = buildImpostorAtlasTexture();
@@ -4524,6 +4622,19 @@ export function createFoliageTextures(): FoliageTextureSet {
   const larch = toMipTree(larchRaw, 0.16);
   const alder = toMipTree(alderRaw, 0.14);
   const oldOak = toMipTree(oldOakRaw, 0.16);
+  const holmOak = toMipTree(medRaw.holmOakRaw, 0.16);
+  const corkOak = toMipTree(medRaw.corkOakRaw, 0.16);
+  const aleppoPine = toMipTree(medRaw.aleppoPineRaw, 0.16);
+  const umbrellaPine = toMipTree(medRaw.umbrellaPineRaw, 0.16);
+  const cypress = toMipTree(medRaw.cypressRaw, 0.16);
+  const oliveTree = toMipTree(warmRaw.oliveTreeRaw, 0.16);
+  const orangeTree = toMipTree(warmRaw.orangeTreeRaw, 0.14);
+  const datePalm = toMipTree(warmRaw.datePalmRaw, 0.16);
+  const fanPalm = toMipTree(warmRaw.fanPalmRaw, 0.16);
+  const acacia = toMipTree(warmRaw.acaciaRaw, 0.16);
+  const baobab = toMipTree(warmRaw.baobabRaw, 0.16);
+  const canopyTree = toMipTree(warmRaw.canopyTreeRaw, 0.14);
+  const junglePalm = toMipTree(warmRaw.junglePalmRaw, 0.16);
 
   const coniferSnow = toMipTree(coniferSnowRaw, 0.22);
   const broadleafBare = toMipTree(broadleafBareRaw, 0.22);
@@ -4545,6 +4656,19 @@ export function createFoliageTextures(): FoliageTextureSet {
   const larchSnow = toMipTree(larchSnowRaw, 0.22);
   const alderBare = toMipTree(alderBareRaw, 0.22);
   const oldOakBare = toMipTree(oldOakBareRaw, 0.22);
+  const holmOakSnow = toMipTree(medRaw.holmOakSnowRaw, 0.22);
+  const corkOakSnow = toMipTree(medRaw.corkOakSnowRaw, 0.22);
+  const aleppoPineSnow = toMipTree(medRaw.aleppoPineSnowRaw, 0.22);
+  const umbrellaPineSnow = toMipTree(medRaw.umbrellaPineSnowRaw, 0.22);
+  const cypressSnow = toMipTree(medRaw.cypressSnowRaw, 0.22);
+  const oliveTreeSnow = toMipTree(warmRaw.oliveTreeSnowRaw, 0.22);
+  const orangeTreeSnow = toMipTree(warmRaw.orangeTreeSnowRaw, 0.22);
+  const datePalmSnow = toMipTree(warmRaw.datePalmSnowRaw, 0.22);
+  const fanPalmSnow = toMipTree(warmRaw.fanPalmSnowRaw, 0.22);
+  const acaciaSnow = toMipTree(warmRaw.acaciaSnowRaw, 0.22);
+  const baobabSnow = toMipTree(warmRaw.baobabSnowRaw, 0.22);
+  const canopyTreeSnow = toMipTree(warmRaw.canopyTreeSnowRaw, 0.22);
+  const junglePalmSnow = toMipTree(warmRaw.junglePalmSnowRaw, 0.22);
 
   const coniferClump = toMipTree(coniferClumpRaw, 0.26);
   const broadleafClump = toMipTree(broadleafClumpRaw, 0.26);
@@ -4571,6 +4695,19 @@ export function createFoliageTextures(): FoliageTextureSet {
     larch,
     alder,
     oldOak,
+    holmOak,
+    corkOak,
+    aleppoPine,
+    umbrellaPine,
+    cypress,
+    oliveTree,
+    orangeTree,
+    datePalm,
+    fanPalm,
+    acacia,
+    baobab,
+    canopyTree,
+    junglePalm,
     coniferSnow,
     broadleafBare,
     birchBare,
@@ -4591,7 +4728,28 @@ export function createFoliageTextures(): FoliageTextureSet {
     larchSnow,
     alderBare,
     oldOakBare,
+    holmOakSnow,
+    corkOakSnow,
+    aleppoPineSnow,
+    umbrellaPineSnow,
+    cypressSnow,
+    oliveTreeSnow,
+    orangeTreeSnow,
+    datePalmSnow,
+    fanPalmSnow,
+    acaciaSnow,
+    baobabSnow,
+    canopyTreeSnow,
+    junglePalmSnow,
     bush,
+    maquisBush,
+    rosemary,
+    goldenGrass,
+    thornBush,
+    termiteMound,
+    desertShrub,
+    tropicalFern,
+    liana,
     fern,
     fernShade,
     grassTuft,
@@ -4656,6 +4814,19 @@ export function createFoliageTextures(): FoliageTextureSet {
       larch.dispose();
       alder.dispose();
       oldOak.dispose();
+      holmOak.dispose();
+      corkOak.dispose();
+      aleppoPine.dispose();
+      umbrellaPine.dispose();
+      cypress.dispose();
+      oliveTree.dispose();
+      orangeTree.dispose();
+      datePalm.dispose();
+      fanPalm.dispose();
+      acacia.dispose();
+      baobab.dispose();
+      canopyTree.dispose();
+      junglePalm.dispose();
       coniferSnow.dispose();
       broadleafBare.dispose();
       birchBare.dispose();
@@ -4676,7 +4847,28 @@ export function createFoliageTextures(): FoliageTextureSet {
       larchSnow.dispose();
       alderBare.dispose();
       oldOakBare.dispose();
+      holmOakSnow.dispose();
+      corkOakSnow.dispose();
+      aleppoPineSnow.dispose();
+      umbrellaPineSnow.dispose();
+      cypressSnow.dispose();
+      oliveTreeSnow.dispose();
+      orangeTreeSnow.dispose();
+      datePalmSnow.dispose();
+      fanPalmSnow.dispose();
+      acaciaSnow.dispose();
+      baobabSnow.dispose();
+      canopyTreeSnow.dispose();
+      junglePalmSnow.dispose();
       bush.dispose();
+      maquisBush.dispose();
+      rosemary.dispose();
+      goldenGrass.dispose();
+      thornBush.dispose();
+      termiteMound.dispose();
+      desertShrub.dispose();
+      tropicalFern.dispose();
+      liana.dispose();
       fern.dispose();
       fernShade.dispose();
       grassTuft.dispose();

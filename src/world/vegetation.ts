@@ -182,6 +182,14 @@ interface CachedCell {
   mushroomsFlat: Float32Array;
   mushroomsHoney: Float32Array;
   junipers: Float32Array;
+  maquisBushes: Float32Array;
+  rosemaries: Float32Array;
+  goldenGrasses: Float32Array;
+  thornBushes: Float32Array;
+  termiteMounds: Float32Array;
+  desertShrubs: Float32Array;
+  tropicalFerns: Float32Array;
+  lianas: Float32Array;
   heathers: Float32Array;
   blueberries: Float32Array;
   alpineMosses: Float32Array;
@@ -1376,6 +1384,14 @@ export class VegetationSystem {
   private readonly mushroomFlatMat: THREE.MeshLambertMaterial;
   private readonly mushroomHoneyMat: THREE.MeshLambertMaterial;
   private readonly juniperMat: THREE.MeshLambertMaterial;
+  private readonly maquisBushMat: THREE.MeshLambertMaterial;
+  private readonly rosemaryMat: THREE.MeshLambertMaterial;
+  private readonly goldenGrassMat: THREE.MeshLambertMaterial;
+  private readonly thornBushMat: THREE.MeshLambertMaterial;
+  private readonly termiteMoundMat: THREE.MeshLambertMaterial;
+  private readonly desertShrubMat: THREE.MeshLambertMaterial;
+  private readonly tropicalFernMat: THREE.MeshLambertMaterial;
+  private readonly lianaMat: THREE.MeshLambertMaterial;
   private readonly heatherMat: THREE.MeshLambertMaterial;
   private readonly blueberryMat: THREE.MeshLambertMaterial;
   private readonly alpineMossMat: THREE.MeshLambertMaterial;
@@ -1450,6 +1466,14 @@ export class VegetationSystem {
   private nearMushroomsFlat!: PooledBucket;
   private nearMushroomsHoney!: PooledBucket;
   private nearJunipers!: PooledBucket;
+  private nearMaquisBushes!: PooledBucket;
+  private nearRosemaries!: PooledBucket;
+  private nearGoldenGrasses!: PooledBucket;
+  private nearThornBushes!: PooledBucket;
+  private nearTermiteMounds!: PooledBucket;
+  private nearDesertShrubs!: PooledBucket;
+  private nearTropicalFerns!: PooledBucket;
+  private nearLianas!: PooledBucket;
   private nearHeathers!: PooledBucket;
   private nearBlueberries!: PooledBucket;
   private nearAlpineMosses!: PooledBucket;
@@ -1542,6 +1566,14 @@ export class VegetationSystem {
     this.mushroomFlatMat = makeFoliageBandMaterial(foliage.mushroomFlat, this.uniforms, 0.0, 'micro');
     this.mushroomHoneyMat = makeFoliageBandMaterial(foliage.mushroomHoney, this.uniforms, 0.0, 'micro');
     this.juniperMat = makeFoliageBandMaterial(foliage.juniper, this.uniforms, 0.032, 'shrub');
+    this.maquisBushMat = makeFoliageBandMaterial(foliage.maquisBush, this.uniforms, 0.030, 'shrub');
+    this.rosemaryMat = makeFoliageBandMaterial(foliage.rosemary, this.uniforms, 0.068, 'shrub');
+    this.goldenGrassMat = makeFoliageBandMaterial(foliage.goldenGrass, this.uniforms, 0.085, 'shrub');
+    this.thornBushMat = makeFoliageBandMaterial(foliage.thornBush, this.uniforms, 0.028, 'shrub');
+    this.termiteMoundMat = makeFoliageBandMaterial(foliage.termiteMound, this.uniforms, 0.0, 'shrub');
+    this.desertShrubMat = makeFoliageBandMaterial(foliage.desertShrub, this.uniforms, 0.030, 'shrub');
+    this.tropicalFernMat = makeFoliageBandMaterial(foliage.tropicalFern, this.uniforms, 0.062, 'shrub');
+    this.lianaMat = makeFoliageBandMaterial(foliage.liana, this.uniforms, 0.038, 'shrub');
     this.heatherMat = makeFoliageBandMaterial(foliage.heather, this.uniforms, 0.085, 'shrub');
     this.blueberryMat = makeFoliageBandMaterial(foliage.blueberry, this.uniforms, 0.075, 'shrub');
     this.alpineMossMat = makeFoliageBandMaterial(foliage.alpineMoss, this.uniforms, 0.0, 'shrub');
@@ -1730,6 +1762,15 @@ export class VegetationSystem {
     this.nearMushroomsFlat = this.makeBucket(this.cardGeo, this.mushroomFlatMat, Math.ceil(nearCap * 0.22));
     this.nearMushroomsHoney = this.makeBucket(this.cardGeo, this.mushroomHoneyMat, Math.ceil(nearCap * 0.22));
     this.nearJunipers = this.makeBucket(this.cardGeo, this.juniperMat, Math.ceil(nearCap * 0.40), false, true, true, this.juniperDepthMat);
+    // Mediterranean & warm-belt scrub/prop buckets keep castShadow=false to avoid adding new dynamic shadows
+    this.nearMaquisBushes = this.makeBucket(this.cardGeo, this.maquisBushMat, Math.ceil(nearCap * 0.40));
+    this.nearRosemaries = this.makeBucket(this.cardGeo, this.rosemaryMat, Math.ceil(nearCap * 0.40));
+    this.nearGoldenGrasses = this.makeBucket(this.cardGeo, this.goldenGrassMat, Math.ceil(nearCap * 0.85));
+    this.nearThornBushes = this.makeBucket(this.cardGeo, this.thornBushMat, Math.ceil(nearCap * 0.35));
+    this.nearTermiteMounds = this.makeBucket(this.cardGeo, this.termiteMoundMat, Math.ceil(nearCap * 0.16));
+    this.nearDesertShrubs = this.makeBucket(this.cardGeo, this.desertShrubMat, Math.ceil(nearCap * 0.25));
+    this.nearTropicalFerns = this.makeBucket(this.cardGeo, this.tropicalFernMat, Math.ceil(nearCap * 0.72));
+    this.nearLianas = this.makeBucket(this.cardGeo, this.lianaMat, Math.ceil(nearCap * 0.42));
     this.nearHeathers = this.makeBucket(this.cardGeo, this.heatherMat, Math.ceil(nearCap * 0.45));
     this.nearBlueberries = this.makeBucket(this.cardGeo, this.blueberryMat, Math.ceil(nearCap * 0.45));
     this.nearAlpineMosses = this.makeBucket(this.cardGeo, this.alpineMossMat, Math.ceil(nearCap * 0.45));
@@ -2028,6 +2069,14 @@ export class VegetationSystem {
         mushroomsFlat: empty,
         mushroomsHoney: empty,
         junipers: empty,
+        maquisBushes: empty,
+        rosemaries: empty,
+        goldenGrasses: empty,
+        thornBushes: empty,
+        termiteMounds: empty,
+        desertShrubs: empty,
+        tropicalFerns: empty,
+        lianas: empty,
         heathers: empty,
         blueberries: empty,
         alpineMosses: empty,
@@ -2162,6 +2211,14 @@ export class VegetationSystem {
     const mushroomsHoney: number[] = [];
     const woodAnchors: Array<{ x: number; z: number; r: number; surfaceY: number; isLog: boolean; radius: number }> = [];
     const junipers: number[] = [];
+    const maquisBushes: number[] = [];
+    const rosemaries: number[] = [];
+    const goldenGrasses: number[] = [];
+    const thornBushes: number[] = [];
+    const termiteMounds: number[] = [];
+    const desertShrubs: number[] = [];
+    const tropicalFerns: number[] = [];
+    const lianas: number[] = [];
     const heathers: number[] = [];
     const blueberries: number[] = [];
     const alpineMosses: number[] = [];
@@ -2568,6 +2625,14 @@ export class VegetationSystem {
         else if (gk === 'mushroomFlat') target = mushroomsFlat;
         else if (gk === 'mushroomHoney') target = mushroomsHoney;
         else if (gk === 'juniper') target = junipers;
+        else if (gk === 'maquisBush') target = maquisBushes;
+        else if (gk === 'rosemary') target = rosemaries;
+        else if (gk === 'goldenGrass') target = goldenGrasses;
+        else if (gk === 'thornBush') target = thornBushes;
+        else if (gk === 'termiteMound') target = termiteMounds;
+        else if (gk === 'desertShrub') target = desertShrubs;
+        else if (gk === 'tropicalFern') target = tropicalFerns;
+        else if (gk === 'liana') target = lianas;
         else if (gk === 'heather') target = heathers;
         else if (gk === 'blueberry') target = blueberries;
         else if (gk === 'alpineMoss') target = alpineMosses;
@@ -2739,6 +2804,14 @@ export class VegetationSystem {
       mushroomsFlat: new Float32Array(mushroomsFlat),
       mushroomsHoney: new Float32Array(mushroomsHoney),
       junipers: new Float32Array(junipers),
+      maquisBushes: new Float32Array(maquisBushes),
+      rosemaries: new Float32Array(rosemaries),
+      goldenGrasses: new Float32Array(goldenGrasses),
+      thornBushes: new Float32Array(thornBushes),
+      termiteMounds: new Float32Array(termiteMounds),
+      desertShrubs: new Float32Array(desertShrubs),
+      tropicalFerns: new Float32Array(tropicalFerns),
+      lianas: new Float32Array(lianas),
       heathers: new Float32Array(heathers),
       blueberries: new Float32Array(blueberries),
       alpineMosses: new Float32Array(alpineMosses),
@@ -3018,6 +3091,14 @@ export class VegetationSystem {
       undergrowthUsed += this.appendBucket(this.nearMushroomsFlat, c.mushroomsFlat);
       undergrowthUsed += this.appendBucket(this.nearMushroomsHoney, c.mushroomsHoney);
       undergrowthUsed += this.appendBucket(this.nearJunipers, c.junipers);
+      undergrowthUsed += this.appendBucket(this.nearMaquisBushes, c.maquisBushes);
+      undergrowthUsed += this.appendBucket(this.nearRosemaries, c.rosemaries);
+      undergrowthUsed += this.appendBucket(this.nearGoldenGrasses, c.goldenGrasses);
+      undergrowthUsed += this.appendBucket(this.nearThornBushes, c.thornBushes);
+      undergrowthUsed += this.appendBucket(this.nearTermiteMounds, c.termiteMounds);
+      undergrowthUsed += this.appendBucket(this.nearDesertShrubs, c.desertShrubs);
+      undergrowthUsed += this.appendBucket(this.nearTropicalFerns, c.tropicalFerns);
+      undergrowthUsed += this.appendBucket(this.nearLianas, c.lianas);
       undergrowthUsed += this.appendBucket(this.nearHeathers, c.heathers);
       undergrowthUsed += this.appendBucket(this.nearBlueberries, c.blueberries);
       undergrowthUsed += this.appendBucket(this.nearAlpineMosses, c.alpineMosses);
@@ -3437,6 +3518,14 @@ export class VegetationSystem {
     this.mushroomFlatMat.dispose();
     this.mushroomHoneyMat.dispose();
     this.juniperMat.dispose();
+    this.maquisBushMat.dispose();
+    this.rosemaryMat.dispose();
+    this.goldenGrassMat.dispose();
+    this.thornBushMat.dispose();
+    this.termiteMoundMat.dispose();
+    this.desertShrubMat.dispose();
+    this.tropicalFernMat.dispose();
+    this.lianaMat.dispose();
     this.heatherMat.dispose();
     this.blueberryMat.dispose();
     this.alpineMossMat.dispose();

@@ -25,20 +25,39 @@ import {
   type FoliageTextureSet,
 } from '../textures/foliage';
 import {
+  SPECIES_ALDER,
+  SPECIES_ALEPPO_PINE,
+  SPECIES_ASPEN,
   SPECIES_AUTUMN_BROADLEAF,
+  SPECIES_BEECH,
   SPECIES_BIRCH,
   SPECIES_BROADLEAF,
   SPECIES_CONIFER,
+  SPECIES_CORK_OAK,
+  SPECIES_CYPRESS,
   SPECIES_DEAD_TREE,
   SPECIES_DWARF_PINE,
+  SPECIES_HOLM_OAK,
+  SPECIES_LARCH,
+  SPECIES_MAPLE,
   SPECIES_MTN_DEAD_CONIFER,
   SPECIES_MTN_FIR,
   SPECIES_MTN_PINE,
   SPECIES_MTN_SAPLING,
   SPECIES_MTN_SPRUCE_FULL,
   SPECIES_MTN_SPRUCE_NARROW,
+  SPECIES_OLD_OAK,
   SPECIES_PINE,
+  SPECIES_UMBRELLA_PINE,
   SPECIES_WILLOW,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_JUNGLE_PALM,
   type ForestSpeciesCode,
 } from '../world/forestField';
 import {
@@ -109,6 +128,44 @@ function speciesToBillboardRow(sp: ForestSpeciesCode): number {
       return 12;
     case SPECIES_MTN_DEAD_CONIFER:
       return 13;
+    case SPECIES_BEECH:
+      return 14;
+    case SPECIES_ASPEN:
+      return 15;
+    case SPECIES_MAPLE:
+      return 16;
+    case SPECIES_LARCH:
+      return 17;
+    case SPECIES_ALDER:
+      return 18;
+    case SPECIES_OLD_OAK:
+      return 19;
+    case SPECIES_HOLM_OAK:
+      return 20;
+    case SPECIES_CORK_OAK:
+      return 21;
+    case SPECIES_ALEPPO_PINE:
+      return 22;
+    case SPECIES_UMBRELLA_PINE:
+      return 23;
+    case SPECIES_CYPRESS:
+      return 24;
+    case SPECIES_OLIVE_TREE:
+      return 25;
+    case SPECIES_ORANGE_TREE:
+      return 26;
+    case SPECIES_DATE_PALM:
+      return 27;
+    case SPECIES_FAN_PALM:
+      return 28;
+    case SPECIES_ACACIA:
+      return 29;
+    case SPECIES_BAOBAB:
+      return 30;
+    case SPECIES_CANOPY_TREE:
+      return 31;
+    case SPECIES_JUNGLE_PALM:
+      return 32;
     default:
       return 0;
   }
@@ -1172,9 +1229,22 @@ export class OuterLandscapeRenderer {
         // Match BakedTreeRenderer row indices (flipY=true): 0=conifer, 1=broadleaf, 2=mixed, 3=mtnConifer
         const rowIdx = isMtnConiferSpecies(sp)
           ? 3
-          : sp === SPECIES_BROADLEAF || sp === SPECIES_BIRCH
+          : sp === SPECIES_BROADLEAF ||
+              sp === SPECIES_BIRCH ||
+              sp === SPECIES_HOLM_OAK ||
+              sp === SPECIES_CORK_OAK ||
+              sp === SPECIES_OLIVE_TREE ||
+              sp === SPECIES_ORANGE_TREE ||
+              sp === SPECIES_ACACIA ||
+              sp === SPECIES_BAOBAB ||
+              sp === SPECIES_CANOPY_TREE
             ? 1
-            : sp === SPECIES_PINE
+            : sp === SPECIES_PINE ||
+                sp === SPECIES_ALEPPO_PINE ||
+                sp === SPECIES_UMBRELLA_PINE ||
+                sp === SPECIES_DATE_PALM ||
+                sp === SPECIES_FAN_PALM ||
+                sp === SPECIES_JUNGLE_PALM
               ? i % 2 === 0
                 ? 0
                 : 2

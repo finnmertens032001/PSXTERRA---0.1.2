@@ -284,13 +284,13 @@ describe('classic crossed-plane billboard tree system', () => {
     const group = scene.getObjectByName('baked-trees') as THREE.Group;
     expect(group).toBeTruthy();
 
-    // 20 Tier 1 crossed-plane species buckets + 1 Tier 2 billboard atlas + 1 Tier 3 impostor atlas = 22 InstancedMeshes
+    // 33 Tier 1 crossed-plane species buckets + 1 Tier 2 billboard atlas + 1 Tier 3 impostor atlas = 35 InstancedMeshes
     const instanced = group.children.filter((c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh);
-    expect(instanced.length).toBe(22);
+    expect(instanced.length).toBe(35);
 
     const crossedCount = instanced.filter((m) => m.geometry.getAttribute('position').count === 12).length;
     const billboardCount = instanced.filter((m) => m.geometry.getAttribute('position').count === 6).length;
-    expect(crossedCount).toBe(20);
+    expect(crossedCount).toBe(33);
     expect(billboardCount).toBe(2);
 
     renderer.dispose();

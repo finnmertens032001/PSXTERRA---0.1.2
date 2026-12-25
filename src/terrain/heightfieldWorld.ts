@@ -113,6 +113,7 @@ export class HeightfieldWorld {
   private tintTex: THREE.DataTexture | null = null;
   private ecoTex: THREE.DataTexture | null = null;
   private surfaceTex: THREE.DataTexture | null = null;
+  private warmGroundTex: THREE.DataTexture | null = null;
   private litterTex: THREE.DataTexture | null = null;
   private curvTex: THREE.DataTexture | null = null;
   private waterDepthTex: THREE.DataTexture | null = null;
@@ -387,6 +388,53 @@ export class HeightfieldWorld {
       this.surfaceTex = null;
     }
 
+    // Build warm-belt ground shading map (R=hotDesert+palm, G=savanna, B=rainforest, A=med+groves)
+    // directly from existing ecology.typeWeights so cached maps work with zero MAP_DATA_VERSION bump.
+    const tw = ecoSrc?.typeWeights;
+    const ecoCells = ecoSrc ? ecoSrc.size * ecoSrc.size : 0;
+    const twChannels = tw && ecoCells > 0 ? Math.floor(tw.length / ecoCells) : 0;
+    if (ecoSrc && tw && twChannels >= 9 && ecoSrc.size >= 2) {
+      const wSize = ecoSrc.size;
+      const wBuf = new Uint8Array(wSize * wSize * 4);
+      let anyWarm = false;
+      for (let i = 0; i < wSize * wSize; i++) {
+        const off = i * twChannels;
+        const medW = tw[off + 8] ?? 0;
+        const oliveW = twChannels > 9 ? (tw[off + 9] ?? 0) : 0;
+        const orangeW = twChannels > 10 ? (tw[off + 10] ?? 0) : 0;
+        const palmW = twChannels > 11 ? (tw[off + 11] ?? 0) : 0;
+        const savW = twChannels > 12 ? (tw[off + 12] ?? 0) : 0;
+        const desW = twChannels > 13 ? (tw[off + 13] ?? 0) : 0;
+        const trfW = twChannels > 14 ? (tw[off + 14] ?? 0) : 0;
+
+        const r = clamp(Math.round(desW + palmW * 0.55), 0, 255);
+        const g = clamp(Math.round(savW), 0, 255);
+        const b = clamp(Math.round(trfW), 0, 255);
+        const a = clamp(Math.round(medW + oliveW + orangeW * 0.45), 0, 255);
+        if (r > 0 || g > 0 || b > 0 || a > 0) anyWarm = true;
+        const dst = i * 4;
+        wBuf[dst] = r;
+        wBuf[dst + 1] = g;
+        wBuf[dst + 2] = b;
+        wBuf[dst + 3] = a;
+      }
+      if (anyWarm) {
+        this.warmGroundTex = new THREE.DataTexture(wBuf, wSize, wSize, THREE.RGBAFormat);
+        this.warmGroundTex.magFilter = THREE.LinearFilter;
+        this.warmGroundTex.minFilter = THREE.LinearFilter;
+        this.warmGroundTex.generateMipmaps = false;
+        this.warmGroundTex.unpackAlignment = 1;
+        this.warmGroundTex.flipY = false;
+        this.warmGroundTex.wrapS = THREE.ClampToEdgeWrapping;
+        this.warmGroundTex.wrapT = THREE.ClampToEdgeWrapping;
+        this.warmGroundTex.needsUpdate = true;
+      } else {
+        this.warmGroundTex = null;
+      }
+    } else {
+      this.warmGroundTex = null;
+    }
+
     const litter = buildTreeLitterMap(data.bakedTrees, data.sizeM, data.halfM, 256);
     if (litter.hasAny) {
       this.litterTex = new THREE.DataTexture(
@@ -504,6 +552,7 @@ export class HeightfieldWorld {
       ecoSize,
       this.surfaceTex ?? undefined,
       this.waterDepthTex,
+      this.warmGroundTex ?? undefined,
     );
 
     // 3. Register exact final 4 m heightfield as single source of truth for player/world collision
@@ -1719,6 +1768,8 @@ export class HeightfieldWorld {
     this.ecoTex = null;
     this.surfaceTex?.dispose();
     this.surfaceTex = null;
+    this.warmGroundTex?.dispose();
+    this.warmGroundTex = null;
     this.litterTex?.dispose();
     this.litterTex = null;
     this.curvTex?.dispose();

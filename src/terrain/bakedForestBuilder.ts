@@ -17,14 +17,29 @@ import {
   FOREST_TYPE_ALPINE,
   FOREST_TYPE_BOREAL,
   FOREST_TYPE_BROADLEAF,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_MEDITERRANEAN,
   FOREST_TYPE_MOUNTAIN_CONIFER,
   FOREST_TYPE_NONE,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_PINE_HEATH,
+  FOREST_TYPE_RAINFOREST,
   FOREST_TYPE_RIPARIAN,
+  FOREST_TYPE_SAVANNA,
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_TYPE_WETLAND,
   FOREST_WEIGHT_COUNT,
 } from '../world/biomeEcology';
+import { pickMediterraneanSpecies } from '../world/mediterraneanData';
+import {
+  pickPalmSpecies,
+  pickRainforestSpecies,
+  pickSavannaSpecies,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+} from '../world/warmBiomeData';
 import {
   FOREST_FIELD_SIZE,
   SPECIES_ALDER,
@@ -92,6 +107,13 @@ export interface BiomeForestInput {
 
 function speciesForForestType(fType: number, detail: number): number {
   if (fType === FOREST_TYPE_ALPINE) return SPECIES_DWARF_PINE;
+  if (fType === FOREST_TYPE_MEDITERRANEAN) return pickMediterraneanSpecies(detail, (detail * 3.17) % 1);
+  if (fType === FOREST_TYPE_OLIVE_GROVE) return SPECIES_OLIVE_TREE;
+  if (fType === FOREST_TYPE_ORANGE_GROVE) return SPECIES_ORANGE_TREE;
+  if (fType === FOREST_TYPE_PALM_COAST) return pickPalmSpecies(detail);
+  if (fType === FOREST_TYPE_SAVANNA) return pickSavannaSpecies(detail);
+  if (fType === FOREST_TYPE_HOT_DESERT) return pickPalmSpecies(detail);
+  if (fType === FOREST_TYPE_RAINFOREST) return pickRainforestSpecies(detail, (detail * 2.71) % 1);
   if (fType === FOREST_TYPE_MOUNTAIN_CONIFER) {
     if (detail < 0.28) return SPECIES_MTN_SPRUCE_NARROW;
     if (detail < 0.54) return SPECIES_MTN_SPRUCE_FULL;
@@ -362,6 +384,11 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         heightFactor[idx] = Math.round(clamp(0.32 + kz.dwarfPinePatch * 0.35, 0.28, 0.65) * 255);
         shrubDensity[idx] = Math.round(clamp(0.58 + kz.subalpine * 0.32, 0.48, 0.92) * 255);
         sum += d;
+      } else if (fType === FOREST_TYPE_HOT_DESERT) {
+        // Hot desert dunes & gravel plains: strictly zero trees away from oasis water
+        density[idx] = 0;
+        forestType[idx] = FOREST_TYPE_HOT_DESERT;
+        shrubDensity[idx] = Math.round(0.08 * 255);
       } else if (b === BIOME_FOREST || ecoEdge >= 0.01) {
         const edgeCoreT = clamp((ecoEdge - 0.08) / 0.38, 0, 1);
         const edgeCoreBlend = edgeCoreT * edgeCoreT * (3 - 2 * edgeCoreT);
@@ -404,9 +431,71 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         shrubDensity[idx] = Math.round(clamp(Math.max(ecoShrub, kz.subalpine * 0.78, (1 - waterEdgeMult) * 0.58) * slopeEase + (detail - 0.5) * 0.14, 0.12, 0.95) * 255);
         sum += d;
       } else if (b === BIOME_GRASS || b === BIOME_SOIL) {
-        // Open meadow ground: keep grass/shrubs lively even where trees are absent
-        shrubDensity[idx] = Math.round(clamp(Math.max(0.20, ecoShrub, kz.subalpine * 0.72) * slopeEase, 0.16, 0.85) * 255);
-        heightFactor[idx] = Math.round(clamp(ecoHeight, 0.18, 0.75) * 255);
+        if (fType === FOREST_TYPE_OLIVE_GROVE && kz.allowTallTrees && slopeDeg <= 14 && waterEdgeMult > 0.25) {
+          density[idx] = Math.round(clamp(0.72 * waterEdgeMult, 0.2, 0.85) * 255);
+          forestType[idx] = FOREST_TYPE_OLIVE_GROVE;
+          species[idx] = SPECIES_OLIVE_TREE;
+          heightScale[idx] = Math.round(clamp(0.45 + detail * 0.35, 0.3, 0.85) * 255);
+          heightFactor[idx] = Math.round(0.85 * 255);
+          shrubDensity[idx] = Math.round(0.32 * 255);
+          sum += 0.72;
+        } else if (fType === FOREST_TYPE_ORANGE_GROVE && kz.allowTallTrees && slopeDeg <= 14 && waterEdgeMult > 0.25) {
+          density[idx] = Math.round(clamp(0.78 * waterEdgeMult, 0.2, 0.88) * 255);
+          forestType[idx] = FOREST_TYPE_ORANGE_GROVE;
+          species[idx] = SPECIES_ORANGE_TREE;
+          heightScale[idx] = Math.round(clamp(0.48 + detail * 0.30, 0.35, 0.82) * 255);
+          heightFactor[idx] = Math.round(0.88 * 255);
+          shrubDensity[idx] = Math.round(0.38 * 255);
+          sum += 0.78;
+        } else if (fType === FOREST_TYPE_PALM_COAST && kz.allowTallTrees && waterEdgeMult > 0.15) {
+          const pd = clamp((0.28 + standNoise * 0.34) * slopeEase, 0.14, 0.56);
+          density[idx] = Math.round(pd * 255);
+          forestType[idx] = FOREST_TYPE_PALM_COAST;
+          species[idx] = pickPalmSpecies(detail);
+          heightScale[idx] = Math.round(clamp(0.46 + detail * 0.44, 0.32, 0.92) * 255);
+          heightFactor[idx] = Math.round(0.88 * 255);
+          shrubDensity[idx] = Math.round(0.36 * 255);
+          sum += pd;
+        } else if (fType === FOREST_TYPE_SAVANNA && kz.allowTallTrees && waterEdgeMult > 0.20) {
+          // Widely spaced savanna acacia & rare baobab
+          const sd = clamp((0.08 + standNoise * 0.16) * slopeEase * waterEdgeMult, 0.05, 0.22);
+          density[idx] = Math.round(sd * 255);
+          forestType[idx] = FOREST_TYPE_SAVANNA;
+          species[idx] = pickSavannaSpecies(detail);
+          heightScale[idx] = Math.round(clamp(0.48 + detail * 0.40, 0.32, 0.92) * 255);
+          heightFactor[idx] = Math.round(0.86 * 255);
+          shrubDensity[idx] = Math.round(0.76 * 255);
+          sum += sd;
+        } else if (fType === FOREST_TYPE_HOT_DESERT) {
+          // Hot desert: zero trees away from water (palms placed strictly at oases)
+          density[idx] = 0;
+          forestType[idx] = FOREST_TYPE_HOT_DESERT;
+          shrubDensity[idx] = Math.round(0.10 * 255);
+        } else if (fType === FOREST_TYPE_RAINFOREST && kz.allowTallTrees && waterEdgeMult > 0.20) {
+          // Dense layered rainforest canopy even over open satellite tiles
+          const rd = clamp((0.76 + standNoise * 0.20) * slopeEase * waterEdgeMult, 0.42, 0.96);
+          density[idx] = Math.round(rd * 255);
+          forestType[idx] = FOREST_TYPE_RAINFOREST;
+          species[idx] = pickRainforestSpecies(standNoise, detail);
+          heightScale[idx] = Math.round(clamp(0.55 + detail * 0.42, 0.38, 0.98) * 255);
+          heightFactor[idx] = Math.round(0.96 * 255);
+          shrubDensity[idx] = Math.round(0.92 * 255);
+          sum += rd;
+        } else if (fType === FOREST_TYPE_MEDITERRANEAN && standNoise > 0.50 && kz.allowTallTrees && waterEdgeMult > 0.25) {
+          // Scattered sunlit Mediterranean holm/cork oak, pine & sentinel cypress woodland
+          const md = clamp((standNoise - 0.50) * 0.62 * slopeEase * waterEdgeMult, 0.04, 0.28);
+          density[idx] = Math.round(md * 255);
+          forestType[idx] = FOREST_TYPE_MEDITERRANEAN;
+          species[idx] = pickMediterraneanSpecies(standNoise, detail);
+          heightScale[idx] = Math.round(clamp(0.42 + detail * 0.44, 0.30, 0.90) * 255);
+          heightFactor[idx] = Math.round(clamp(0.60 + standNoise * 0.30, 0.48, 0.95) * 255);
+          shrubDensity[idx] = Math.round(clamp(Math.max(0.42, ecoShrub) * slopeEase, 0.30, 0.92) * 255);
+          sum += md;
+        } else {
+          // Open meadow ground: keep grass/shrubs lively even where trees are absent
+          shrubDensity[idx] = Math.round(clamp(Math.max(0.20, ecoShrub, kz.subalpine * 0.72) * slopeEase, 0.16, 0.85) * 255);
+          heightFactor[idx] = Math.round(clamp(ecoHeight, 0.18, 0.75) * 255);
+        }
       }
     }
   }

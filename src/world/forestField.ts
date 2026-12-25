@@ -23,6 +23,46 @@ import {
   type GroundBiomeZone,
   type SeasonId,
 } from './biomeEcology';
+import {
+  isMediterraneanSpecies,
+  medSpeciesBaseWidthRatio,
+  medSpeciesHeightBounds,
+  SPECIES_ALEPPO_PINE,
+  SPECIES_CORK_OAK,
+  SPECIES_CYPRESS,
+  SPECIES_HOLM_OAK,
+  SPECIES_UMBRELLA_PINE,
+} from './mediterraneanData';
+export {
+  SPECIES_ALEPPO_PINE,
+  SPECIES_CORK_OAK,
+  SPECIES_CYPRESS,
+  SPECIES_HOLM_OAK,
+  SPECIES_UMBRELLA_PINE,
+};
+import {
+  isWarmBiomeSpecies,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_JUNGLE_PALM,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  warmSpeciesBaseWidthRatio,
+  warmSpeciesHeightBounds,
+} from './warmBiomeData';
+export {
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_JUNGLE_PALM,
+};
 
 export const FOREST_FIELD_SIZE = 128;
 
@@ -69,7 +109,20 @@ export type ForestSpeciesCode =
   | typeof SPECIES_MAPLE
   | typeof SPECIES_LARCH
   | typeof SPECIES_ALDER
-  | typeof SPECIES_OLD_OAK;
+  | typeof SPECIES_OLD_OAK
+  | typeof SPECIES_HOLM_OAK
+  | typeof SPECIES_CORK_OAK
+  | typeof SPECIES_ALEPPO_PINE
+  | typeof SPECIES_UMBRELLA_PINE
+  | typeof SPECIES_CYPRESS
+  | typeof SPECIES_OLIVE_TREE
+  | typeof SPECIES_ORANGE_TREE
+  | typeof SPECIES_DATE_PALM
+  | typeof SPECIES_FAN_PALM
+  | typeof SPECIES_ACACIA
+  | typeof SPECIES_BAOBAB
+  | typeof SPECIES_CANOPY_TREE
+  | typeof SPECIES_JUNGLE_PALM;
 
 export type TreeAgeStage = 'young' | 'mature' | 'old' | 'dead';
 
@@ -94,10 +147,31 @@ export const ALL_ACTIVE_TREE_SPECIES: readonly ForestSpeciesCode[] = [
   SPECIES_LARCH,
   SPECIES_ALDER,
   SPECIES_OLD_OAK,
+  SPECIES_HOLM_OAK,
+  SPECIES_CORK_OAK,
+  SPECIES_ALEPPO_PINE,
+  SPECIES_UMBRELLA_PINE,
+  SPECIES_CYPRESS,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_JUNGLE_PALM,
 ];
 
 export type GroundFloraKind =
   | 'bush'
+  | 'maquisBush'
+  | 'rosemary'
+  | 'goldenGrass'
+  | 'thornBush'
+  | 'termiteMound'
+  | 'desertShrub'
+  | 'tropicalFern'
+  | 'liana'
   | 'fern'
   | 'fernShade'
   | 'grass'
@@ -418,6 +492,14 @@ export interface ForestInstance {
 
 export function decodeTreeHeightM(code: number, species: ForestSpeciesCode): number {
   const t = clamp(code / 255, 0, 1);
+  if (isMediterraneanSpecies(species)) {
+    const b = medSpeciesHeightBounds(species);
+    return lerp(b.min, b.max, t);
+  }
+  if (isWarmBiomeSpecies(species)) {
+    const b = warmSpeciesHeightBounds(species);
+    return lerp(b.min, b.max, t);
+  }
   if (species === SPECIES_DWARF_PINE) {
     return lerp(2.8, 7.5, t);
   }
@@ -477,6 +559,8 @@ export function decodeTreeHeightM(code: number, species: ForestSpeciesCode): num
 
 /** Canonical height-to-width ratio per tree species (distinct silhouettes). */
 export function getSpeciesBaseWidthRatio(sp: ForestSpeciesCode): number {
+  if (isMediterraneanSpecies(sp)) return medSpeciesBaseWidthRatio(sp);
+  if (isWarmBiomeSpecies(sp)) return warmSpeciesBaseWidthRatio(sp);
   switch (sp) {
     case SPECIES_CONIFER:
       return 0.48;
@@ -1592,6 +1676,107 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
               } else {
                 pushGround('grass', 0.32 + varS * 0.24, 0.72 + varS * 0.48);
               }
+            }
+            continue;
+          }
+
+          // 2f2. Mediterranean maquis / garrigue scrub & woodland floor (maquis bushes, rosemary, dry grass, pale stones)
+          if (zone === 'mediterraneanScrub' || zone === 'mediterranean') {
+            const scrubPatch = fbm2D(wx * 0.042, wz * 0.042, 2, patchSeed + 2411);
+            const medProb = clamp(
+              (zone === 'mediterranean' ? 0.56 : 0.48) + scrubPatch * 0.24,
+              0.0,
+              0.84,
+            ) * dScaleClamped;
+            if (groundRoll < medProb) {
+              if (varT > 0.72 || (scrubPatch > 0.54 && varT > 0.48)) {
+                pushGround('maquisBush', 0.62 + varS * 0.68, 0.96 + varS * 0.86);
+              } else if (varT > 0.50) {
+                pushGround('rosemary', 0.36 + varS * 0.32, 0.68 + varS * 0.52);
+              } else if (varT > 0.38) {
+                pushGround('stone', 0.30 + varS * 0.30, 0.58 + varS * 0.56);
+              } else if (varT > 0.14) {
+                pushGround('dryTuft', 0.34 + varS * 0.32, 0.74 + varS * 0.56);
+              } else {
+                pushGround(zone === 'mediterranean' ? 'leafLitter' : 'grass', zone === 'mediterranean' ? 0.14 + varS * 0.08 : 0.28 + varS * 0.20, zone === 'mediterranean' ? 1.2 + varS * 0.8 : 0.66 + varS * 0.44);
+              }
+            }
+            continue;
+          }
+
+          // 2f3. Olive groves (mostly bare red-tan soil, sparse dry tufts/rosemary/stones)
+          if (zone === 'oliveGrove') {
+            const groveProb = clamp(0.24 * dScaleClamped, 0.0, 0.42);
+            if (groundRoll < groveProb) {
+              if (varT > 0.72) pushGround('rosemary', 0.30 + varS * 0.24, 0.60 + varS * 0.42);
+              else if (varT > 0.48) pushGround('stone', 0.26 + varS * 0.22, 0.56 + varS * 0.46);
+              else if (varT > 0.16) pushGround('dryTuft', 0.28 + varS * 0.24, 0.64 + varS * 0.44);
+              else pushGround('grass', 0.24 + varS * 0.18, 0.58 + varS * 0.36);
+            }
+            continue;
+          }
+
+          // 2f4. Orange groves (irrigated dark soil with low grass & rare blooms)
+          if (zone === 'orangeGrove') {
+            const groveProb = clamp(0.36 * dScaleClamped, 0.0, 0.56);
+            if (groundRoll < groveProb) {
+              if (varT > 0.88 && season !== 'winter') pushGround('wildflower', 0.32 + varS * 0.20, 0.72 + varS * 0.42);
+              else if (varT > 0.82) pushGround('stone', 0.24 + varS * 0.20, 0.52 + varS * 0.40);
+              else if (varT > 0.38) pushGround('grass', 0.28 + varS * 0.20, 0.78 + varS * 0.48);
+              else pushGround('broadGrass', 0.30 + varS * 0.20, 0.78 + varS * 0.48);
+            }
+            continue;
+          }
+
+          // 2f5. Palm coast & oasis (warm sand, reeds/sedges near water, sparse dry tufts)
+          if (zone === 'palmCoast') {
+            const nearWater = wDist !== undefined && wDist < 22;
+            const palmProb = clamp((nearWater ? 0.52 : 0.22) * dScaleClamped, 0.0, 0.68);
+            if (groundRoll < palmProb) {
+              if (nearWater && varT > 0.56) pushGround('reed', 0.96 + varS * 0.68, 0.82 + varS * 0.54);
+              else if (nearWater && varT > 0.32) pushGround('sedge', 0.56 + varS * 0.36, 0.84 + varS * 0.52);
+              else if (varT > 0.66) pushGround('stone', 0.26 + varS * 0.22, 0.58 + varS * 0.48);
+              else if (varT > 0.22) pushGround('dryTuft', 0.32 + varS * 0.28, 0.72 + varS * 0.48);
+              else pushGround('grass', 0.30 + varS * 0.22, 0.72 + varS * 0.44);
+            }
+            continue;
+          }
+
+          // 2f6. African savanna (tall golden grass, thorn bushes, rare red-clay termite mounds)
+          if (zone === 'savanna') {
+            const grassPatch = fbm2D(wx * 0.028, wz * 0.028, 2, patchSeed + 3109);
+            const savProb = clamp((0.66 + grassPatch * 0.22) * dScaleClamped, 0.0, 0.90);
+            if (groundRoll < savProb) {
+              if (varT > 0.986 && slopeDeg < 14) pushGround('termiteMound', 1.65 + varS * 1.45, 1.35 + varS * 0.95);
+              else if (varT > 0.88) pushGround('thornBush', 0.72 + varS * 0.68, 1.05 + varS * 0.82);
+              else if (varT > 0.82) pushGround('stone', 0.28 + varS * 0.26, 0.62 + varS * 0.52);
+              else if (varT > 0.14) pushGround('goldenGrass', 0.68 + varS * 0.56, 1.18 + varS * 0.76);
+              else pushGround('dryTuft', 0.42 + varS * 0.30, 0.86 + varS * 0.54);
+            }
+            continue;
+          }
+
+          // 2f7. Hot desert (very sparse dry shrubs, stones & dry tufts across dunes/gravel plains)
+          if (zone === 'hotDesert') {
+            const desProb = clamp(0.08 * dScaleClamped, 0.0, 0.14);
+            if (groundRoll < desProb) {
+              if (varT > 0.58) pushGround('desertShrub', 0.38 + varS * 0.36, 0.68 + varS * 0.52);
+              else if (varT > 0.26) pushGround('stone', 0.24 + varS * 0.24, 0.56 + varS * 0.48);
+              else pushGround('dryTuft', 0.26 + varS * 0.22, 0.62 + varS * 0.42);
+            }
+            continue;
+          }
+
+          // 2f8. Tropical rainforest (lush dark wet floor: tropical ferns, lianas, moss, litter)
+          if (zone === 'rainforest') {
+            const trfProb = clamp(0.84 * dScaleClamped, 0.0, 0.94);
+            if (groundRoll < trfProb) {
+              if (sample.density > 0.45 && varT > 0.86) pushGround('liana', 2.8 + varS * 2.4, 1.15 + varS * 0.65);
+              else if (varT > 0.46) pushGround('tropicalFern', 0.82 + varS * 0.86, 1.24 + varS * 0.96);
+              else if (varT > 0.32) pushGround('fernShade', 0.78 + varS * 0.74, 1.16 + varS * 0.88);
+              else if (varT > 0.20) pushGround('woodlandMoss', 0.18 + varS * 0.12, 1.15 + varS * 0.85);
+              else if (varT > 0.10) pushGround('leafLitter', 0.14 + varS * 0.08, 1.32 + varS * 0.88);
+              else pushGround('bush', 1.05 + varS * 0.95, 1.52 + varS * 1.10);
             }
             continue;
           }

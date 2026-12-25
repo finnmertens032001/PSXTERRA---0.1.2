@@ -10,6 +10,42 @@ import {
   computeLocalTreeLineM,
   sampleKrummholzPatchNoise,
 } from './alpineZones';
+import { estimateClimateWeights } from './climate';
+import {
+  FOREST_TYPE_MEDITERRANEAN,
+  MEDITERRANEAN_GROUND_TINT,
+  MEDITERRANEAN_MAP_COLOR,
+} from './mediterraneanData';
+import {
+  estimateOrchardFromGroundColor,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
+  FOREST_TYPE_RAINFOREST,
+  FOREST_TYPE_SAVANNA,
+  HOT_DESERT_GROUND_TINT,
+  HOT_DESERT_MAP_COLOR,
+  OLIVE_GROVE_GROUND_TINT,
+  OLIVE_GROVE_MAP_COLOR,
+  ORANGE_GROVE_GROUND_TINT,
+  ORANGE_GROVE_MAP_COLOR,
+  PALM_COAST_GROUND_TINT,
+  PALM_COAST_MAP_COLOR,
+  RAINFOREST_GROUND_TINT,
+  RAINFOREST_MAP_COLOR,
+  SAVANNA_GROUND_TINT,
+  SAVANNA_MAP_COLOR,
+} from './warmBiomeData';
+export {
+  FOREST_TYPE_MEDITERRANEAN,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
+  FOREST_TYPE_SAVANNA,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_RAINFOREST,
+};
 import {
   BANK_GRAVEL,
   BANK_MUD,
@@ -50,7 +86,14 @@ export type ForestTypeCode =
   | typeof FOREST_TYPE_RIPARIAN
   | typeof FOREST_TYPE_SUNNY_GLADE
   | typeof FOREST_TYPE_MOUNTAIN_CONIFER
-  | typeof FOREST_TYPE_WETLAND;
+  | typeof FOREST_TYPE_WETLAND
+  | typeof FOREST_TYPE_MEDITERRANEAN
+  | typeof FOREST_TYPE_OLIVE_GROVE
+  | typeof FOREST_TYPE_ORANGE_GROVE
+  | typeof FOREST_TYPE_PALM_COAST
+  | typeof FOREST_TYPE_SAVANNA
+  | typeof FOREST_TYPE_HOT_DESERT
+  | typeof FOREST_TYPE_RAINFOREST;
 
 export interface ForestTypeMeta {
   code: ForestTypeCode;
@@ -134,6 +177,55 @@ export const FOREST_TYPE_META: Record<ForestTypeCode, ForestTypeMeta> = {
     edgeRgb: [96, 122, 80],
     coreRgb: [42, 72, 50],
   },
+  [FOREST_TYPE_MEDITERRANEAN]: {
+    code: FOREST_TYPE_MEDITERRANEAN,
+    label: 'Mediterranean Scrub',
+    rgb: MEDITERRANEAN_MAP_COLOR,
+    edgeRgb: [164, 162, 114],
+    coreRgb: [86, 102, 58],
+  },
+  [FOREST_TYPE_OLIVE_GROVE]: {
+    code: FOREST_TYPE_OLIVE_GROVE,
+    label: 'Olive Grove',
+    rgb: OLIVE_GROVE_MAP_COLOR,
+    edgeRgb: [166, 152, 108],
+    coreRgb: [112, 114, 70],
+  },
+  [FOREST_TYPE_ORANGE_GROVE]: {
+    code: FOREST_TYPE_ORANGE_GROVE,
+    label: 'Orange Grove',
+    rgb: ORANGE_GROVE_MAP_COLOR,
+    edgeRgb: [134, 156, 78],
+    coreRgb: [78, 108, 42],
+  },
+  [FOREST_TYPE_PALM_COAST]: {
+    code: FOREST_TYPE_PALM_COAST,
+    label: 'Palm Coast & Oasis',
+    rgb: PALM_COAST_MAP_COLOR,
+    edgeRgb: [198, 184, 126],
+    coreRgb: [122, 134, 72],
+  },
+  [FOREST_TYPE_SAVANNA]: {
+    code: FOREST_TYPE_SAVANNA,
+    label: 'African Savanna',
+    rgb: SAVANNA_MAP_COLOR,
+    edgeRgb: [196, 168, 92],
+    coreRgb: [148, 116, 52],
+  },
+  [FOREST_TYPE_HOT_DESERT]: {
+    code: FOREST_TYPE_HOT_DESERT,
+    label: 'Hot Desert',
+    rgb: HOT_DESERT_MAP_COLOR,
+    edgeRgb: [222, 198, 144],
+    coreRgb: [184, 156, 104],
+  },
+  [FOREST_TYPE_RAINFOREST]: {
+    code: FOREST_TYPE_RAINFOREST,
+    label: 'Tropical Rainforest',
+    rgb: RAINFOREST_MAP_COLOR,
+    edgeRgb: [56, 112, 58],
+    coreRgb: [18, 56, 26],
+  },
 };
 
 export interface BiomeLegendItem {
@@ -158,11 +250,18 @@ export const BIOME_VIEW_LEGEND: readonly BiomeLegendItem[] = [
   { label: 'Mountain Conifer', rgb: FOREST_TYPE_META[FOREST_TYPE_MOUNTAIN_CONIFER].rgb },
   { label: 'Boreal Taiga', rgb: FOREST_TYPE_META[FOREST_TYPE_BOREAL].rgb },
   { label: 'Alpine Pine', rgb: FOREST_TYPE_META[FOREST_TYPE_ALPINE].rgb },
+  { label: 'Mediterranean Scrub', rgb: FOREST_TYPE_META[FOREST_TYPE_MEDITERRANEAN].rgb },
+  { label: 'Olive Grove', rgb: FOREST_TYPE_META[FOREST_TYPE_OLIVE_GROVE].rgb },
+  { label: 'Orange Grove', rgb: FOREST_TYPE_META[FOREST_TYPE_ORANGE_GROVE].rgb },
+  { label: 'Palm Coast & Oasis', rgb: FOREST_TYPE_META[FOREST_TYPE_PALM_COAST].rgb },
+  { label: 'African Savanna', rgb: FOREST_TYPE_META[FOREST_TYPE_SAVANNA].rgb },
+  { label: 'Hot Desert', rgb: FOREST_TYPE_META[FOREST_TYPE_HOT_DESERT].rgb },
+  { label: 'Tropical Rainforest', rgb: FOREST_TYPE_META[FOREST_TYPE_RAINFOREST].rgb },
   { label: 'Rock / Scree', rgb: [128, 134, 140] },
   { label: 'Sand / Dry Ground', rgb: [188, 176, 134] },
 ];
 
-/** Ordered list of forest types encoded inside the 8-channel typeWeights array (indices 0..6 preserved). */
+/** Ordered list of forest types encoded inside the 15-channel typeWeights array (indices 0..8 preserved). */
 export const FOREST_WEIGHT_TYPES: readonly ForestTypeCode[] = [
   FOREST_TYPE_BOREAL,
   FOREST_TYPE_PINE_HEATH,
@@ -172,8 +271,15 @@ export const FOREST_WEIGHT_TYPES: readonly ForestTypeCode[] = [
   FOREST_TYPE_RIPARIAN,
   FOREST_TYPE_MOUNTAIN_CONIFER,
   FOREST_TYPE_WETLAND,
+  FOREST_TYPE_MEDITERRANEAN,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
+  FOREST_TYPE_SAVANNA,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_RAINFOREST,
 ];
-export const FOREST_WEIGHT_COUNT = 8;
+export const FOREST_WEIGHT_COUNT = 15;
 
 /**
  * Normalized ground-floor tint RGB (centered near 1.0) per forest type so ground colours
@@ -190,6 +296,13 @@ export const FOREST_TYPE_GROUND_TINTS: Readonly<Record<ForestTypeCode, readonly 
   [FOREST_TYPE_SUNNY_GLADE]: [1.08, 1.18, 0.78],
   [FOREST_TYPE_MOUNTAIN_CONIFER]: [0.70, 0.88, 0.74], // deep mossy spruce-pine floor
   [FOREST_TYPE_WETLAND]: [0.68, 0.84, 0.64],          // dark peaty damp olive bog floor
+  [FOREST_TYPE_MEDITERRANEAN]: MEDITERRANEAN_GROUND_TINT, // pale rocky limestone soil
+  [FOREST_TYPE_OLIVE_GROVE]: OLIVE_GROVE_GROUND_TINT,     // bare red-tan soil
+  [FOREST_TYPE_ORANGE_GROVE]: ORANGE_GROVE_GROUND_TINT,   // rich irrigated soil
+  [FOREST_TYPE_PALM_COAST]: PALM_COAST_GROUND_TINT,       // warm sand
+  [FOREST_TYPE_SAVANNA]: SAVANNA_GROUND_TINT,             // red earth & golden grass
+  [FOREST_TYPE_HOT_DESERT]: HOT_DESERT_GROUND_TINT,       // dunes & gravel plain
+  [FOREST_TYPE_RAINFOREST]: RAINFOREST_GROUND_TINT,       // dark wet jungle floor
 };
 
 /** Deterministic integer seed derived from map coordinates. */
@@ -685,6 +798,15 @@ export interface ClassifyForestInput {
   slopeDeg?: number;
   /** Local valley concavity (-0.5 ridge .. +1.0 concave basin). */
   valley?: number;
+  /** Optional 0..1 Mediterranean climate weight from offline Köppen lookup (0 preserves exact temperate output). */
+  mediterranean01?: number;
+  /** Optional 0..1 warm-belt biome overrides (all default 0 for strict temperate parity). */
+  oliveGrove01?: number;
+  orangeGrove01?: number;
+  palmCoast01?: number;
+  savanna01?: number;
+  hotDesert01?: number;
+  rainforest01?: number;
 }
 
 export function classifyForestType(input: ClassifyForestInput): ForestTypeCode {
@@ -692,16 +814,37 @@ export function classifyForestType(input: ClassifyForestInput): ForestTypeCode {
   const wDist = input.waterDistM ?? 999;
   const slopeDeg = input.slopeDeg ?? 6;
   const valley = input.valley ?? 0;
+  const med01 = input.mediterranean01 ?? 0;
+  const olive01 = input.oliveGrove01 ?? 0;
+  const orange01 = input.orangeGrove01 ?? 0;
+  const palm01 = input.palmCoast01 ?? 0;
+  const sav01 = input.savanna01 ?? 0;
+  const des01 = input.hotDesert01 ?? 0;
+  const trf01 = input.rainforest01 ?? 0;
+  const warmMax = Math.max(med01, olive01, orange01, palm01, sav01, des01, trf01);
 
   if (altRatio >= 0.88) return FOREST_TYPE_ALPINE;
   // Large continuous mountain forest areas become pure Mountain Conifer Forest up to the treeline
   const mtnMask = mountainTerrain01 ?? (altRatio >= 0.44 && tempNorm >= 0.30 ? 1.0 : 0.0);
-  if (mtnMask >= 0.5 && altRatio >= 0.32 && altRatio < 0.92) {
+  if (mtnMask >= 0.5 && altRatio >= 0.32 && altRatio < 0.92 && warmMax < 0.55) {
     return FOREST_TYPE_MOUNTAIN_CONIFER;
+  }
+  // Specific warm-belt overrides (only active when corresponding weight > 0)
+  if (altRatio < 0.76) {
+    if (olive01 >= 0.5 && slopeDeg <= 14 && wDist >= 8) return FOREST_TYPE_OLIVE_GROVE;
+    if (orange01 >= 0.5 && slopeDeg <= 14 && wDist >= 8) return FOREST_TYPE_ORANGE_GROVE;
+    if (palm01 >= 0.5) return FOREST_TYPE_PALM_COAST;
+    if (trf01 >= 0.45) return FOREST_TYPE_RAINFOREST;
+    if (des01 >= 0.48) return FOREST_TYPE_HOT_DESERT;
+    if (sav01 >= 0.45) return FOREST_TYPE_SAVANNA;
   }
   // Close to rivers/lakes (outside water margin) favors riparian willow/alder fringe
   if (wDist <= 22 && altRatio < 0.72 && (bankType === BANK_MUD || bankType === BANK_REEDS || moistureNorm > 0.56)) {
     return FOREST_TYPE_RIPARIAN;
+  }
+  // Mediterranean scrub/woodland overrides warm lowland/hill zones while altitude still reverts high peaks to alpine/conifer
+  if (med01 >= 0.45 && altRatio < 0.76) {
+    return FOREST_TYPE_MEDITERRANEAN;
   }
   // Low-slope waterlogged basins & damp flats form wetland/marsh woods & bogs
   if (
@@ -724,9 +867,10 @@ export function classifyForestType(input: ClassifyForestInput): ForestTypeCode {
 }
 
 /**
- * Computes continuous normalized weights across the 8 forest types:
- * [BOREAL, PINE_HEATH, MIXED, BROADLEAF, ALPINE, RIPARIAN, MOUNTAIN_CONIFER, WETLAND]
- * Overlaps smoothly across ~100-200 m transition zones instead of flipping abruptly.
+ * Computes continuous normalized weights across the 15 forest types:
+ * [BOREAL, PINE_HEATH, MIXED, BROADLEAF, ALPINE, RIPARIAN, MOUNTAIN_CONIFER, WETLAND,
+ *  MEDITERRANEAN, OLIVE_GROVE, ORANGE_GROVE, PALM_COAST, SAVANNA, HOT_DESERT, RAINFOREST]
+ * Strictly leaves w[8..14] = 0 when warm weights are 0/undefined for exact temperate parity.
  */
 export function computeForestTypeWeights(
   input: ClassifyForestInput,
@@ -737,6 +881,13 @@ export function computeForestTypeWeights(
   const wDist = input.waterDistM ?? 999;
   const slopeDeg = input.slopeDeg ?? 6;
   const valley = input.valley ?? 0;
+  const med01 = clamp(input.mediterranean01 ?? 0, 0, 1);
+  const olive01 = clamp(input.oliveGrove01 ?? 0, 0, 1);
+  const orange01 = clamp(input.orangeGrove01 ?? 0, 0, 1);
+  const palm01 = clamp(input.palmCoast01 ?? 0, 0, 1);
+  const sav01 = clamp(input.savanna01 ?? 0, 0, 1);
+  const des01 = clamp(input.hotDesert01 ?? 0, 0, 1);
+  const trf01 = clamp(input.rainforest01 ?? 0, 0, 1);
 
   // Smooth overlapping climate/altitude envelopes (~100-200 m wide in world space)
   const wAlpine = smoothstep(0.82, 0.95, altRatio);
@@ -764,7 +915,6 @@ export function computeForestTypeWeights(
   const wetElevMask = (1.0 - wAlpine) * (1.0 - smoothstep(0.46, 0.70, altRatio));
   const wetMoistMask = smoothstep(0.58, 0.80, moistureNorm);
   const basinBoost = 0.62 + 0.58 * smoothstep(-0.04, 0.42, valley);
-  // Keep narrow immediate shorelines riparian while basins behind banks transition into wetlands
   const awayFromBank = valley >= 0.25 ? 1.0 : smoothstep(8, 28, wDist);
   const wWetland = flatWetMask * wetElevMask * wetMoistMask * basinBoost * awayFromBank;
 
@@ -773,8 +923,6 @@ export function computeForestTypeWeights(
   const midMoist = smoothstep(0.26, 0.46, moistureNorm);
   const wMixed = Math.max(0.08, midTemp * midMoist * (1.0 - Math.max(wAlpine, wBorealAlt * 0.75)) * 0.95);
 
-  // Mountain Conifer Forest: takes over large mountain terrain stands up to the treeline,
-  // with zero broadleaf/birch mixed inside the core and a soft 100-200 m foot blend.
   const mtnRaw =
     mountainTerrain01 !== undefined
       ? clamp(mountainTerrain01, 0, 1)
@@ -782,14 +930,37 @@ export function computeForestTypeWeights(
   const mtnDominance = smoothstep(0.10, 0.86, mtnRaw);
   const lowlandKeep = 1.0 - mtnDominance;
 
-  w[0] = Math.max(0, wBoreal * lowlandKeep);
-  w[1] = Math.max(0, wPineHeath * lowlandKeep);
-  w[2] = Math.max(0, wMixed * lowlandKeep);
-  w[3] = Math.max(0, wBroadleaf * lowlandKeep);
+  // Warm-belt envelopes smoothly fade out at high altitudes so cold peaks stay alpine/temperate
+  const warmAltKeep = 1.0 - smoothstep(0.56, 0.84, altRatio);
+  const slopeGroveKeep = (1.0 - smoothstep(10, 15, slopeDeg)) * smoothstep(6, 14, wDist);
+  const wOlive = olive01 * warmAltKeep * slopeGroveKeep * 2.2;
+  const wOrange = orange01 * warmAltKeep * slopeGroveKeep * 2.2;
+  const wPalm = palm01 * warmAltKeep * 2.4;
+  const wSav = sav01 * warmAltKeep * (1.0 - wRiparian * 0.55) * 1.8;
+  const wDes = des01 * warmAltKeep * (1.0 - wPalm * 0.65) * 2.0;
+  const wTrf = trf01 * warmAltKeep * 2.1;
+  const wMedRaw = med01 > 0
+    ? med01 * warmAltKeep * (1.0 - wRiparian * 0.75) * (1.0 - wWetland * 0.65) * (1.0 - clamp(olive01 + orange01 + palm01, 0, 1) * 0.85)
+    : 0;
+  const warmActivity = clamp(Math.max(wMedRaw, wOlive * 0.5, wOrange * 0.5, wPalm * 0.5, wSav * 0.65, wDes * 0.65, wTrf * 0.65), 0, 1);
+  const pureDesert = des01 >= 0.72 && palm01 < 0.25 && warmAltKeep > 0.35;
+  const nonWarmScale = pureDesert ? 0 : warmActivity > 0 ? 1.0 - smoothstep(0.0, 0.72, warmActivity) * 0.94 : 1.0;
+
+  w[0] = Math.max(0, wBoreal * lowlandKeep * nonWarmScale);
+  w[1] = Math.max(0, wPineHeath * lowlandKeep * nonWarmScale);
+  w[2] = Math.max(0, wMixed * lowlandKeep * nonWarmScale);
+  w[3] = Math.max(0, wBroadleaf * lowlandKeep * nonWarmScale);
   w[4] = Math.max(0, wAlpine);
-  w[5] = Math.max(0, wRiparian * (1.0 - smoothstep(0.35, 0.85, mtnRaw)));
-  w[6] = Math.max(0, mtnDominance * (1.0 - wAlpine));
-  w[7] = Math.max(0, wWetland * lowlandKeep);
+  w[5] = Math.max(0, wRiparian * (1.0 - smoothstep(0.35, 0.85, mtnRaw)) * (pureDesert ? 0 : wDes > 0.4 ? 0.25 : 1.0));
+  w[6] = Math.max(0, mtnDominance * (1.0 - wAlpine) * nonWarmScale);
+  w[7] = Math.max(0, wWetland * lowlandKeep * (pureDesert ? 0 : warmActivity > 0 ? 1.0 - warmActivity * 0.6 : 1.0));
+  w[8] = Math.max(0, wMedRaw * 1.4);
+  w[9] = Math.max(0, wOlive);
+  w[10] = Math.max(0, wOrange);
+  w[11] = Math.max(0, wPalm);
+  w[12] = Math.max(0, wSav);
+  w[13] = Math.max(0, wDes);
+  w[14] = Math.max(0, wTrf);
 
   let sum = 0;
   for (let i = 0; i < FOREST_WEIGHT_COUNT; i++) sum += w[i];
@@ -981,6 +1152,27 @@ export function getBiomeViewColor(
     if (forestType === FOREST_TYPE_WETLAND) {
       return [76, 110, 72];
     }
+    if (forestType === FOREST_TYPE_MEDITERRANEAN) {
+      return [154, 152, 102];
+    }
+    if (forestType === FOREST_TYPE_OLIVE_GROVE) {
+      return OLIVE_GROVE_MAP_COLOR;
+    }
+    if (forestType === FOREST_TYPE_ORANGE_GROVE) {
+      return ORANGE_GROVE_MAP_COLOR;
+    }
+    if (forestType === FOREST_TYPE_PALM_COAST) {
+      return PALM_COAST_MAP_COLOR;
+    }
+    if (forestType === FOREST_TYPE_SAVANNA) {
+      return SAVANNA_MAP_COLOR;
+    }
+    if (forestType === FOREST_TYPE_HOT_DESERT) {
+      return HOT_DESERT_MAP_COLOR;
+    }
+    if (forestType === FOREST_TYPE_RAINFOREST) {
+      return RAINFOREST_MAP_COLOR;
+    }
     return [102, 148, 72];
   }
   return [102, 146, 72];
@@ -1046,6 +1238,9 @@ export function computeMapEcology(opts: {
   outSize?: number;
   sunnyGlades?: ReadonlyArray<BakedSunnyGladeSite>;
   mountainConiferGlades?: ReadonlyArray<BakedSunnyGladeSite>;
+  /** Optional rasterized OSM `landuse=orchard` mask (0=none, 1=olive, 2=orange). */
+  orchardMask?: Uint8Array;
+  orchardMaskSize?: number;
 }): PreviewEcologyResult {
   const { heights, gridSize, sizeM, biomeMask, bankMask, bankWeight, activeWaterSurface, lat, treeLineM } = opts;
   const n = opts.outSize ?? Math.min(128, gridSize);
@@ -1466,6 +1661,44 @@ export function computeMapEcology(opts: {
         noise: blendNoise,
       });
 
+      const cw = estimateClimateWeights(lat, opts.lon ?? 0, altRatio);
+      const med01 = cw.mediterranean;
+      const sav01 = cw.savanna;
+      const des01 = cw.hotDesert;
+      const trf01 = cw.tropicalRainforest;
+      const warmAny = clamp(med01 + sav01 + des01 + trf01, 0, 1);
+
+      // Optional OSM `landuse=orchard` mask (1 = olive, 2 = orange), falling back smoothly to
+      // satellite/ground-color heuristic in warm Mediterranean regions on gentle dry non-rocky ground.
+      let olive01 = 0;
+      let orange01 = 0;
+      const canHaveGrove = slopeDeg <= 14 && wDist[i] >= 10 && b !== BIOME_ROCK && b !== BIOME_WATER && altRatio < 0.62;
+      if (canHaveGrove && opts.orchardMask && (opts.orchardMaskSize ?? 0) >= 2) {
+        const os = opts.orchardMaskSize as number;
+        const ox = Math.min(os - 1, Math.round((x / Math.max(1, n - 1)) * (os - 1)));
+        const oz = Math.min(os - 1, Math.round((z / Math.max(1, n - 1)) * (os - 1)));
+        const code = opts.orchardMask[oz * os + ox];
+        if (code === 1) olive01 = 1.0;
+        else if (code === 2) orange01 = 1.0;
+      } else if (canHaveGrove && med01 > 0.45 && (b === BIOME_GRASS || b === BIOME_SOIL)) {
+        const grovePatch = fbm2D(wx * 0.0028, wz * 0.0028, 2, seed + 16301);
+        const [estOlive, estOrange] = estimateOrchardFromGroundColor(
+          b === BIOME_SOIL ? 148 : 96,
+          b === BIOME_SOIL ? 124 : 118,
+          b === BIOME_SOIL ? 86 : 72,
+          slopeDeg,
+          false,
+          false,
+        );
+        if (grovePatch > 0.68 && estOlive > 0) olive01 = clamp(med01 * estOlive * 1.3, 0, 0.92);
+        else if (grovePatch < 0.12 && estOrange > 0 && climate.moistureNorm >= 0.44) orange01 = clamp(med01 * estOrange * 1.1, 0, 0.85);
+      }
+
+      // Palm coast & desert oasis belt (strictly near warm ocean coast or water inside desert)
+      const isWarmShore = warmAny > 0.35 && ((ecoOcean && wDist[i] < 48 && b === BIOME_SAND) || (bankArr[i] === BANK_SAND && wDist[i] < 42));
+      const isDesertOasis = des01 > 0.35 && wDist[i] < 54 && altRatio < 0.56;
+      const palm01 = isDesertOasis ? clamp(1 - wDist[i] / 54, 0.35, 1.0) : isWarmShore ? clamp(1 - wDist[i] / 48, 0.35, 0.95) : 0;
+
       computeForestTypeWeights(
         {
           tempNorm: climate.tempNorm,
@@ -1477,6 +1710,13 @@ export function computeMapEcology(opts: {
           mountainTerrain01: smoothMountainMask[i],
           slopeDeg,
           valley,
+          mediterranean01: med01,
+          oliveGrove01: olive01,
+          orangeGrove01: orange01,
+          palmCoast01: palm01,
+          savanna01: sav01,
+          hotDesert01: des01,
+          rainforest01: trf01,
         },
         tmpW,
       );
@@ -1499,17 +1739,23 @@ export function computeMapEcology(opts: {
         1,
       );
       const dryVal = clamp(
-        (1.0 - smoothstep(0.24, 0.46, climate.moistureNorm)) *
-          smoothstep(0.28, 0.56, climate.tempNorm) *
-          (1.0 - smoothstep(0.56, 0.84, altRatio)) *
+        Math.max(
+          (1.0 - smoothstep(0.24, 0.46, climate.moistureNorm)) *
+            smoothstep(0.28, 0.56, climate.tempNorm) *
+            (1.0 - smoothstep(0.56, 0.84, altRatio)),
+          med01 * (0.52 + 0.34 * (1.0 - subNoise)),
+        ) *
           (1.0 - wetVal),
         0,
         1,
       );
       const heathVal = clamp(
-        smoothstep(0.26, 0.52, 1.0 - climate.moistureNorm) *
-          smoothstep(0.22, 0.66, subNoise) *
-          (1.0 - smoothstep(0.76, 0.96, altRatio)) *
+        Math.max(
+          smoothstep(0.26, 0.52, 1.0 - climate.moistureNorm) *
+            smoothstep(0.22, 0.66, subNoise) *
+            (1.0 - smoothstep(0.76, 0.96, altRatio)),
+          med01 * (0.38 + 0.46 * subNoise),
+        ) *
           (1.0 - wetVal),
         0,
         1,
@@ -1526,7 +1772,7 @@ export function computeMapEcology(opts: {
       surfHeath[i] = heathVal;
       surfMtnMeadow[i] = mtnMeadowVal;
 
-      // Store normalized 8-channel weights (0..255) for exact tree-species mixing & preview parity
+      // Store normalized 9-channel weights (0..255) for exact tree-species mixing & preview parity
       const wOff = i * FOREST_WEIGHT_COUNT;
       for (let k = 0; k < FOREST_WEIGHT_COUNT; k++) {
         typeWeights[wOff + k] = Math.round(clamp(tmpW[k], 0, 1) * 255);
@@ -1615,17 +1861,40 @@ export function computeMapEcology(opts: {
         heightFactor[i] = Math.round(hf * 255);
         shrubFactor[i] = Math.round(sf * 255);
         // Riparian fringe hint right near calm moist banks, or open wetland/marsh in wet flat basins
-        if (wDist[i] <= 22 * scale && elevArr[i] < localTl * 0.72) {
+        if (palm01 > 0.40 && altRatio < 0.62) {
+          forestTypes[i] = FOREST_TYPE_PALM_COAST;
+        } else if (des01 > 0.42 && altRatio < 0.72) {
+          forestTypes[i] = FOREST_TYPE_HOT_DESERT;
+        } else if (olive01 > 0.45 && slopeDeg <= 14) {
+          forestTypes[i] = FOREST_TYPE_OLIVE_GROVE;
+        } else if (orange01 > 0.45 && slopeDeg <= 14) {
+          forestTypes[i] = FOREST_TYPE_ORANGE_GROVE;
+        } else if (trf01 > 0.42 && altRatio < 0.72) {
+          forestTypes[i] = FOREST_TYPE_RAINFOREST;
+        } else if (sav01 > 0.40 && altRatio < 0.72) {
+          forestTypes[i] = FOREST_TYPE_SAVANNA;
+        } else if (wDist[i] <= 22 * scale && elevArr[i] < localTl * 0.72) {
           forestTypes[i] = FOREST_TYPE_RIPARIAN;
         } else if (surfWet[i] > 0.56 && slopeDeg <= 11 && altRatio < 0.62) {
           forestTypes[i] = FOREST_TYPE_WETLAND;
+        } else if (med01 > 0.35 && wetVal < 0.35 && altRatio < 0.72) {
+          forestTypes[i] = FOREST_TYPE_MEDITERRANEAN;
         } else if (df > 0.01) {
           forestTypes[i] = getDominantForestType(tmpW);
         } else {
           forestTypes[i] = FOREST_TYPE_NONE;
         }
-        // Keep open meadows and forest edges fresh green grass (forest floor only under real tree cover)
-        ecoRgba[i * 4 + 3] = 0;
+        // Keep temperate open meadows fresh green grass; tint warm-belt open ground authentically
+        const warmGroundAlpha = Math.max(
+          med01 > 0.25 && wetVal < 0.35 ? med01 * 0.36 : 0,
+          sav01 > 0.25 ? sav01 * 0.68 : 0,
+          des01 > 0.25 ? des01 * 0.85 : 0,
+          trf01 > 0.25 ? trf01 * 0.72 : 0,
+          olive01 > 0.35 ? olive01 * 0.70 : 0,
+          orange01 > 0.35 ? orange01 * 0.62 : 0,
+          palm01 > 0.35 ? palm01 * 0.60 : 0,
+        );
+        ecoRgba[i * 4 + 3] = Math.round(clamp(warmGroundAlpha, 0, 0.88) * 255);
       } else {
         ecoRgba[i * 4 + 3] = 0;
       }
@@ -1817,12 +2086,28 @@ export type GroundBiomeZone =
   | 'meadow'
   | 'sunnyGlade'
   | 'mountainConiferGlade'
+  | 'mediterranean'
+  | 'mediterraneanScrub'
+  | 'oliveGrove'
+  | 'orangeGrove'
+  | 'palmCoast'
+  | 'savanna'
+  | 'hotDesert'
+  | 'rainforest'
   | 'rock'
   | 'sand'
   | 'snow';
 
 export type GroundFloraKey =
   | 'bush'
+  | 'maquisBush'
+  | 'rosemary'
+  | 'goldenGrass'
+  | 'thornBush'
+  | 'termiteMound'
+  | 'desertShrub'
+  | 'tropicalFern'
+  | 'liana'
   | 'fern'
   | 'fernShade'
   | 'grass'
@@ -1885,6 +2170,14 @@ export const WARM_LOWLAND_ZONES: ReadonlySet<GroundBiomeZone> = new Set<GroundBi
   'wetMeadow',
   'dryGrassland',
   'sunnyGlade',
+  'mediterranean',
+  'mediterraneanScrub',
+  'oliveGrove',
+  'orangeGrove',
+  'palmCoast',
+  'savanna',
+  'hotDesert',
+  'rainforest',
   'riparian',
   'sand',
 ]);
@@ -2119,6 +2412,14 @@ export const BIOME_FLORA_TABLE: Readonly<Record<GroundBiomeZone, readonly Ground
   meadow: ['grass', 'tallGrass', 'dryTuft', 'wildflower', 'wildflowerCool', 'bush', 'stone', 'sapling'],
   sunnyGlade: ['wildflower', 'wildflowerCool', 'grass', 'tallGrass', 'bush', 'stone'],
   mountainConiferGlade: ['grass', 'tallGrass', 'wildflower', 'bush', 'juniper', 'blueberry', 'sapling'],
+  mediterranean: ['maquisBush', 'rosemary', 'dryTuft', 'grass', 'bush', 'stone', 'deadBranch', 'leafLitter', 'coniferLitter', 'barkDebris'],
+  mediterraneanScrub: ['maquisBush', 'rosemary', 'dryTuft', 'grass', 'stone'],
+  oliveGrove: ['dryTuft', 'rosemary', 'stone', 'grass'],
+  orangeGrove: ['grass', 'broadGrass', 'wildflower', 'stone'],
+  palmCoast: ['reed', 'sedge', 'dryTuft', 'grass', 'stone'],
+  savanna: ['goldenGrass', 'thornBush', 'termiteMound', 'dryTuft', 'stone'],
+  hotDesert: ['desertShrub', 'dryTuft', 'stone'],
+  rainforest: ['tropicalFern', 'liana', 'fern', 'fernShade', 'bush', 'woodlandMoss', 'leafLitter', 'barkDebris', 'deadBranch', 'fallenLog', 'stump'],
   rock: ['stone', 'dryTuft', 'grass', 'lichenBoulder'],
   sand: ['stone', 'dryTuft'],
   snow: ['fallenLog', 'stump', 'deadBranch', 'snowStone', 'snowJuniper', 'snowBush', 'frozenSeedHead', 'frostedGrass'],
@@ -2140,6 +2441,14 @@ const BIOME_FLORA_SETS: Readonly<Record<GroundBiomeZone, ReadonlySet<GroundFlora
   meadow: new Set(BIOME_FLORA_TABLE.meadow),
   sunnyGlade: new Set(BIOME_FLORA_TABLE.sunnyGlade),
   mountainConiferGlade: new Set(BIOME_FLORA_TABLE.mountainConiferGlade),
+  mediterranean: new Set(BIOME_FLORA_TABLE.mediterranean),
+  mediterraneanScrub: new Set(BIOME_FLORA_TABLE.mediterraneanScrub),
+  oliveGrove: new Set(BIOME_FLORA_TABLE.oliveGrove),
+  orangeGrove: new Set(BIOME_FLORA_TABLE.orangeGrove),
+  palmCoast: new Set(BIOME_FLORA_TABLE.palmCoast),
+  savanna: new Set(BIOME_FLORA_TABLE.savanna),
+  hotDesert: new Set(BIOME_FLORA_TABLE.hotDesert),
+  rainforest: new Set(BIOME_FLORA_TABLE.rainforest),
   rock: new Set(BIOME_FLORA_TABLE.rock),
   sand: new Set(BIOME_FLORA_TABLE.sand),
   snow: new Set(BIOME_FLORA_TABLE.snow),
@@ -2188,13 +2497,20 @@ export function resolveGroundBiomeZone(input: GroundZoneResolveInput): GroundBio
   if (!isSand && !isDryBank && input.altRatio >= 0.84 && !isForestCore && input.slopeDeg < 34) {
     return input.altRatio >= 1.0 ? 'alpine' : 'subalpine';
   }
-  if (isSand) return 'sand';
+  if (input.forestType === FOREST_TYPE_PALM_COAST && input.altRatio < 0.72) return 'palmCoast';
+  if (isSand && input.forestType !== FOREST_TYPE_HOT_DESERT) return 'sand';
+  if (input.forestType === FOREST_TYPE_HOT_DESERT && input.altRatio < 0.78) return 'hotDesert';
   if (isRock || isDryBank) return 'rock';
+  if (input.forestType === FOREST_TYPE_OLIVE_GROVE && input.altRatio < 0.72) return 'oliveGrove';
+  if (input.forestType === FOREST_TYPE_ORANGE_GROVE && input.altRatio < 0.72) return 'orangeGrove';
+  if (input.forestType === FOREST_TYPE_SAVANNA && input.altRatio < 0.78) return 'savanna';
+  if (input.forestType === FOREST_TYPE_RAINFOREST && input.altRatio < 0.78) return 'rainforest';
 
   if (isForestCore) {
     const absLat = input.absLat ?? 46;
     const temp = input.tempNorm ?? clamp(1 - (absLat / 72) * 0.72 - input.altRatio * 0.48, 0, 1);
     if (input.forestType === FOREST_TYPE_WETLAND) return 'wetland';
+    if (input.forestType === FOREST_TYPE_MEDITERRANEAN && input.altRatio < 0.78) return 'mediterranean';
     if (
       input.forestType === FOREST_TYPE_BOREAL ||
       input.forestType === FOREST_TYPE_MOUNTAIN_CONIFER ||
@@ -2232,6 +2548,9 @@ export function resolveGroundBiomeZone(input: GroundZoneResolveInput): GroundBio
   }
   if (input.altRatio >= 0.52 && input.altRatio < 0.84 && input.slopeDeg < 26) {
     return 'mountainMeadow';
+  }
+  if (input.forestType === FOREST_TYPE_MEDITERRANEAN && input.altRatio < 0.78) {
+    return 'mediterraneanScrub';
   }
   if (input.forestType === FOREST_TYPE_PINE_HEATH) {
     return 'shrubland';

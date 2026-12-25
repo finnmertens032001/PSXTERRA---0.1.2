@@ -72,7 +72,7 @@ function makeSingleTreeData(species: number, heightM = 18): BakedTreeData {
 
 describe('biome expansion: classification & smooth weights', () => {
   it('appends FOREST_TYPE_WETLAND at index 7 while preserving indices 0..6', () => {
-    expect(FOREST_WEIGHT_COUNT).toBe(8);
+    expect(FOREST_WEIGHT_COUNT).toBe(15);
     expect(FOREST_WEIGHT_TYPES[6]).toBe(FOREST_TYPE_MOUNTAIN_CONIFER);
     expect(FOREST_WEIGHT_TYPES[7]).toBe(FOREST_TYPE_WETLAND);
   });

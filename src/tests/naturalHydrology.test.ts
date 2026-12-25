@@ -10,7 +10,7 @@ import {
 import { extractNaturalLakes } from '../terrain/naturalLakes';
 import { WATER_SDF_INF } from '../terrain/waterSdf';
 import { validateWater } from '../terrain/waterValidator';
-import { computeMapEcology } from '../world/biomeEcology';
+import { computeMapEcology, FOREST_WEIGHT_COUNT } from '../world/biomeEcology';
 
 function makeValleyWithBasins(
   gridSize: number,
@@ -445,10 +445,10 @@ describe('Automatic natural hydrology & water generation', () => {
 
     // Center column near the narrow SDF stream must gain stronger riparian/wetland influence than dry baseline
     const centerIdx = 32 * 64 + 32;
-    const dryRiparian = dryEco.typeWeights[centerIdx * 8 + 5];
-    const wetRiparian = wetEco.typeWeights[centerIdx * 8 + 5];
-    const dryWetland = (dryEco.surfaceRgba?.[centerIdx * 4] ?? 0) + dryEco.typeWeights[centerIdx * 8 + 7];
-    const wetWetland = (wetEco.surfaceRgba?.[centerIdx * 4] ?? 0) + wetEco.typeWeights[centerIdx * 8 + 7];
+    const dryRiparian = dryEco.typeWeights[centerIdx * FOREST_WEIGHT_COUNT + 5];
+    const wetRiparian = wetEco.typeWeights[centerIdx * FOREST_WEIGHT_COUNT + 5];
+    const dryWetland = (dryEco.surfaceRgba?.[centerIdx * 4] ?? 0) + dryEco.typeWeights[centerIdx * FOREST_WEIGHT_COUNT + 7];
+    const wetWetland = (wetEco.surfaceRgba?.[centerIdx * 4] ?? 0) + wetEco.typeWeights[centerIdx * FOREST_WEIGHT_COUNT + 7];
     expect(wetRiparian + wetWetland).toBeGreaterThan(dryRiparian + dryWetland);
   });
 });

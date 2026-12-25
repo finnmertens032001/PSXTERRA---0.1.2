@@ -203,7 +203,7 @@ describe('Mountain Conifer Forest biome', () => {
   it('bumps MAP_DATA_VERSION to 13 and keeps snow atlas offsets symmetric', () => {
     expect(MAP_DATA_VERSION).toBe(13);
     expect(BILLBOARD_ATLAS_ROWS).toBe(BILLBOARD_SNOW_ROW_OFFSET * 2);
-    expect(BILLBOARD_ATLAS_ROWS).toBe(40);
+    expect(BILLBOARD_ATLAS_ROWS).toBe(66);
     expect(IMPOSTOR_ATLAS_ROWS).toBe(IMPOSTOR_SNOW_ROW_OFFSET * 2);
     expect(IMPOSTOR_ATLAS_ROWS).toBe(8);
   });

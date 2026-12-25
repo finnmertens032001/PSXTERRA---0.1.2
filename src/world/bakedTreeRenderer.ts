@@ -50,14 +50,18 @@ import {
 import type { BlobCaster } from './blobShadows';
 import {
   SPECIES_ALDER,
+  SPECIES_ALEPPO_PINE,
   SPECIES_ASPEN,
   SPECIES_AUTUMN_BROADLEAF,
   SPECIES_BEECH,
   SPECIES_BIRCH,
   SPECIES_BROADLEAF,
   SPECIES_CONIFER,
+  SPECIES_CORK_OAK,
+  SPECIES_CYPRESS,
   SPECIES_DEAD_TREE,
   SPECIES_DWARF_PINE,
+  SPECIES_HOLM_OAK,
   SPECIES_LARCH,
   SPECIES_MAPLE,
   SPECIES_MTN_DEAD_CONIFER,
@@ -68,7 +72,16 @@ import {
   SPECIES_MTN_SPRUCE_NARROW,
   SPECIES_OLD_OAK,
   SPECIES_PINE,
+  SPECIES_UMBRELLA_PINE,
   SPECIES_WILLOW,
+  SPECIES_OLIVE_TREE,
+  SPECIES_ORANGE_TREE,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
+  SPECIES_CANOPY_TREE,
+  SPECIES_JUNGLE_PALM,
   type ForestSpeciesCode,
 } from './forestField';
 import { MAX_ACTIVE_GLADES, type SunnyGladeSite } from './sunnyGlade';
@@ -134,6 +147,32 @@ function speciesToBillboardRow(sp: ForestSpeciesCode): number {
       return 18;
     case SPECIES_OLD_OAK:
       return 19;
+    case SPECIES_HOLM_OAK:
+      return 20;
+    case SPECIES_CORK_OAK:
+      return 21;
+    case SPECIES_ALEPPO_PINE:
+      return 22;
+    case SPECIES_UMBRELLA_PINE:
+      return 23;
+    case SPECIES_CYPRESS:
+      return 24;
+    case SPECIES_OLIVE_TREE:
+      return 25;
+    case SPECIES_ORANGE_TREE:
+      return 26;
+    case SPECIES_DATE_PALM:
+      return 27;
+    case SPECIES_FAN_PALM:
+      return 28;
+    case SPECIES_ACACIA:
+      return 29;
+    case SPECIES_BAOBAB:
+      return 30;
+    case SPECIES_CANOPY_TREE:
+      return 31;
+    case SPECIES_JUNGLE_PALM:
+      return 32;
     default:
       return 0;
   }
@@ -243,7 +282,46 @@ interface BuiltBakedCell {
   oldOaks: Float32Array;
   oldOakInfo: Float32Array;
   oldOakSnow: Float32Array;
-  // Tier 2: single-atlas billboards (all 20 species x 3 variants in 1 draw call)
+  holmOaks: Float32Array;
+  holmOakInfo: Float32Array;
+  holmOakSnow: Float32Array;
+  corkOaks: Float32Array;
+  corkOakInfo: Float32Array;
+  corkOakSnow: Float32Array;
+  aleppoPines: Float32Array;
+  aleppoPineInfo: Float32Array;
+  aleppoPineSnow: Float32Array;
+  umbrellaPines: Float32Array;
+  umbrellaPineInfo: Float32Array;
+  umbrellaPineSnow: Float32Array;
+  cypresses: Float32Array;
+  cypressInfo: Float32Array;
+  cypressSnow: Float32Array;
+  oliveTrees: Float32Array;
+  oliveTreeInfo: Float32Array;
+  oliveTreeSnow: Float32Array;
+  orangeTrees: Float32Array;
+  orangeTreeInfo: Float32Array;
+  orangeTreeSnow: Float32Array;
+  datePalms: Float32Array;
+  datePalmInfo: Float32Array;
+  datePalmSnow: Float32Array;
+  fanPalms: Float32Array;
+  fanPalmInfo: Float32Array;
+  fanPalmSnow: Float32Array;
+  acacias: Float32Array;
+  acaciaInfo: Float32Array;
+  acaciaSnow: Float32Array;
+  baobabs: Float32Array;
+  baobabInfo: Float32Array;
+  baobabSnow: Float32Array;
+  canopyTrees: Float32Array;
+  canopyTreeInfo: Float32Array;
+  canopyTreeSnow: Float32Array;
+  junglePalms: Float32Array;
+  junglePalmInfo: Float32Array;
+  junglePalmSnow: Float32Array;
+  // Tier 2: single-atlas billboards (all 33 species x 3 variants in 1 draw call)
   billboardMats: Float32Array;
   billboardInfo: Float32Array;
   billboardSnow: Float32Array;
@@ -1006,8 +1084,21 @@ export class BakedTreeRenderer {
   private t1Larches: MatrixBucket;
   private t1Alders: MatrixBucket;
   private t1OldOaks: MatrixBucket;
+  private t1HolmOaks: MatrixBucket;
+  private t1CorkOaks: MatrixBucket;
+  private t1AleppoPines: MatrixBucket;
+  private t1UmbrellaPines: MatrixBucket;
+  private t1Cypresses: MatrixBucket;
+  private t1OliveTrees: MatrixBucket;
+  private t1OrangeTrees: MatrixBucket;
+  private t1DatePalms: MatrixBucket;
+  private t1FanPalms: MatrixBucket;
+  private t1Acacias: MatrixBucket;
+  private t1Baobabs: MatrixBucket;
+  private t1CanopyTrees: MatrixBucket;
+  private t1JunglePalms: MatrixBucket;
 
-  // Tier 2 single atlas bucket (all 20 species x 3 variants in 1 draw call)
+  // Tier 2 single atlas bucket (all 33 species x 3 variants in 1 draw call)
   private t2Billboards: MatrixBucket;
 
   // Tier 3 single atlas bucket (all 16 m uneven-ridgeline block impostors in 1 draw call)
@@ -1055,6 +1146,19 @@ export class BakedTreeRenderer {
     const larchMat = makeBakedTierMaterial(foliage.larch, this.uniforms, 'full', 0.034, foliage.larchSnow, true);
     const alderMat = makeBakedTierMaterial(foliage.alder, this.uniforms, 'full', 0.038, foliage.alderBare, true);
     const oldOakMat = makeBakedTierMaterial(foliage.oldOak, this.uniforms, 'full', 0.015, foliage.oldOakBare, true);
+    const holmOakMat = makeBakedTierMaterial(foliage.holmOak, this.uniforms, 'full', 0.022, foliage.holmOakSnow, false);
+    const corkOakMat = makeBakedTierMaterial(foliage.corkOak, this.uniforms, 'full', 0.020, foliage.corkOakSnow, false);
+    const aleppoPineMat = makeBakedTierMaterial(foliage.aleppoPine, this.uniforms, 'full', 0.028, foliage.aleppoPineSnow, false);
+    const umbrellaPineMat = makeBakedTierMaterial(foliage.umbrellaPine, this.uniforms, 'full', 0.020, foliage.umbrellaPineSnow, false);
+    const cypressMat = makeBakedTierMaterial(foliage.cypress, this.uniforms, 'full', 0.024, foliage.cypressSnow, false);
+    const oliveTreeMat = makeBakedTierMaterial(foliage.oliveTree, this.uniforms, 'full', 0.022, foliage.oliveTreeSnow, false);
+    const orangeTreeMat = makeBakedTierMaterial(foliage.orangeTree, this.uniforms, 'full', 0.026, foliage.orangeTreeSnow, false);
+    const datePalmMat = makeBakedTierMaterial(foliage.datePalm, this.uniforms, 'full', 0.036, foliage.datePalmSnow, false);
+    const fanPalmMat = makeBakedTierMaterial(foliage.fanPalm, this.uniforms, 'full', 0.034, foliage.fanPalmSnow, false);
+    const acaciaMat = makeBakedTierMaterial(foliage.acacia, this.uniforms, 'full', 0.024, foliage.acaciaSnow, false);
+    const baobabMat = makeBakedTierMaterial(foliage.baobab, this.uniforms, 'full', 0.014, foliage.baobabSnow, false);
+    const canopyTreeMat = makeBakedTierMaterial(foliage.canopyTree, this.uniforms, 'full', 0.028, foliage.canopyTreeSnow, false);
+    const junglePalmMat = makeBakedTierMaterial(foliage.junglePalm, this.uniforms, 'full', 0.036, foliage.junglePalmSnow, false);
 
     const bbAtlasMat = makeBakedTierMaterial(foliage.billboardAtlas, this.uniforms, 'billboard', 0.0);
     const impAtlasMat = makeBakedTierMaterial(foliage.impostorAtlas, this.uniforms, 'impostor', 0.0);
@@ -1079,17 +1183,34 @@ export class BakedTreeRenderer {
     const larchDepth = makeBakedCrownDepthMaterial(foliage.larch, this.uniforms, 0.034);
     const alderDepth = makeBakedCrownDepthMaterial(foliage.alder, this.uniforms, 0.038);
     const oldOakDepth = makeBakedCrownDepthMaterial(foliage.oldOak, this.uniforms, 0.015);
+    const holmOakDepth = makeBakedCrownDepthMaterial(foliage.holmOak, this.uniforms, 0.022);
+    const corkOakDepth = makeBakedCrownDepthMaterial(foliage.corkOak, this.uniforms, 0.020);
+    const aleppoPineDepth = makeBakedCrownDepthMaterial(foliage.aleppoPine, this.uniforms, 0.028);
+    const umbrellaPineDepth = makeBakedCrownDepthMaterial(foliage.umbrellaPine, this.uniforms, 0.020);
+    const cypressDepth = makeBakedCrownDepthMaterial(foliage.cypress, this.uniforms, 0.024);
+    const oliveTreeDepth = makeBakedCrownDepthMaterial(foliage.oliveTree, this.uniforms, 0.022);
+    const orangeTreeDepth = makeBakedCrownDepthMaterial(foliage.orangeTree, this.uniforms, 0.026);
+    const datePalmDepth = makeBakedCrownDepthMaterial(foliage.datePalm, this.uniforms, 0.036);
+    const fanPalmDepth = makeBakedCrownDepthMaterial(foliage.fanPalm, this.uniforms, 0.034);
+    const acaciaDepth = makeBakedCrownDepthMaterial(foliage.acacia, this.uniforms, 0.024);
+    const baobabDepth = makeBakedCrownDepthMaterial(foliage.baobab, this.uniforms, 0.014);
+    const canopyTreeDepth = makeBakedCrownDepthMaterial(foliage.canopyTree, this.uniforms, 0.028);
+    const junglePalmDepth = makeBakedCrownDepthMaterial(foliage.junglePalm, this.uniforms, 0.036);
 
     this.mats.push(
       coniferMat, broadMat, birchMat, dwarfMat, pineMat, willowMat, autumnMat, deadMat,
       mtnSpruceNarrowMat, mtnSpruceFullMat, mtnFirMat, mtnPineMat, mtnSaplingMat, mtnDeadConiferMat,
       beechMat, aspenMat, mapleMat, larchMat, alderMat, oldOakMat,
+      holmOakMat, corkOakMat, aleppoPineMat, umbrellaPineMat, cypressMat,
+      oliveTreeMat, orangeTreeMat, datePalmMat, fanPalmMat, acaciaMat, baobabMat, canopyTreeMat, junglePalmMat,
       bbAtlasMat, impAtlasMat,
     );
     this.depthMats.push(
       coniferDepth, broadDepth, birchDepth, dwarfDepth, pineDepth, willowDepth, autumnDepth, deadDepth,
       mtnSpruceNarrowDepth, mtnSpruceFullDepth, mtnFirDepth, mtnPineDepth, mtnSaplingDepth, mtnDeadConiferDepth,
       beechDepth, aspenDepth, mapleDepth, larchDepth, alderDepth, oldOakDepth,
+      holmOakDepth, corkOakDepth, aleppoPineDepth, umbrellaPineDepth, cypressDepth,
+      oliveTreeDepth, orangeTreeDepth, datePalmDepth, fanPalmDepth, acaciaDepth, baobabDepth, canopyTreeDepth, junglePalmDepth,
     );
 
     this.t1Conifers = this.createBucket(this.cardGeo, coniferMat, 4096, true, false, true, true, true, coniferDepth);
@@ -1112,6 +1233,19 @@ export class BakedTreeRenderer {
     this.t1Larches = this.createBucket(this.cardGeo, larchMat, 1536, true, false, true, true, true, larchDepth);
     this.t1Alders = this.createBucket(this.cardGeo, alderMat, 512, true, false, true, true, true, alderDepth);
     this.t1OldOaks = this.createBucket(this.cardGeo, oldOakMat, 256, true, false, true, true, true, oldOakDepth);
+    this.t1HolmOaks = this.createBucket(this.cardGeo, holmOakMat, 1024, true, false, true, true, true, holmOakDepth);
+    this.t1CorkOaks = this.createBucket(this.cardGeo, corkOakMat, 1024, true, false, true, true, true, corkOakDepth);
+    this.t1AleppoPines = this.createBucket(this.cardGeo, aleppoPineMat, 1024, true, false, true, true, true, aleppoPineDepth);
+    this.t1UmbrellaPines = this.createBucket(this.cardGeo, umbrellaPineMat, 1024, true, false, true, true, true, umbrellaPineDepth);
+    this.t1Cypresses = this.createBucket(this.cardGeo, cypressMat, 1024, true, false, true, true, true, cypressDepth);
+    this.t1OliveTrees = this.createBucket(this.cardGeo, oliveTreeMat, 1024, true, false, true, true, true, oliveTreeDepth);
+    this.t1OrangeTrees = this.createBucket(this.cardGeo, orangeTreeMat, 1024, true, false, true, true, true, orangeTreeDepth);
+    this.t1DatePalms = this.createBucket(this.cardGeo, datePalmMat, 1024, true, false, true, true, true, datePalmDepth);
+    this.t1FanPalms = this.createBucket(this.cardGeo, fanPalmMat, 1024, true, false, true, true, true, fanPalmDepth);
+    this.t1Acacias = this.createBucket(this.cardGeo, acaciaMat, 512, true, false, true, true, true, acaciaDepth);
+    this.t1Baobabs = this.createBucket(this.cardGeo, baobabMat, 256, true, false, true, true, true, baobabDepth);
+    this.t1CanopyTrees = this.createBucket(this.cardGeo, canopyTreeMat, 1536, true, false, true, true, true, canopyTreeDepth);
+    this.t1JunglePalms = this.createBucket(this.cardGeo, junglePalmMat, 1024, true, false, true, true, true, junglePalmDepth);
 
     this.t2Billboards = this.createBucket(this.billboardGeo, bbAtlasMat, 24576, true, false, true, false, false);
     this.t3Impostors = this.createBucket(this.billboardGeo, impAtlasMat, 24576, true, true, true, false, false);
@@ -1530,6 +1664,45 @@ export class BakedTreeRenderer {
     const oldOaks: number[] = [];
     const oldOakInfo: number[] = [];
     const oldOakSnow: number[] = [];
+    const holmOaks: number[] = [];
+    const holmOakInfo: number[] = [];
+    const holmOakSnow: number[] = [];
+    const corkOaks: number[] = [];
+    const corkOakInfo: number[] = [];
+    const corkOakSnow: number[] = [];
+    const aleppoPines: number[] = [];
+    const aleppoPineInfo: number[] = [];
+    const aleppoPineSnow: number[] = [];
+    const umbrellaPines: number[] = [];
+    const umbrellaPineInfo: number[] = [];
+    const umbrellaPineSnow: number[] = [];
+    const cypresses: number[] = [];
+    const cypressInfo: number[] = [];
+    const cypressSnow: number[] = [];
+    const oliveTrees: number[] = [];
+    const oliveTreeInfo: number[] = [];
+    const oliveTreeSnow: number[] = [];
+    const orangeTrees: number[] = [];
+    const orangeTreeInfo: number[] = [];
+    const orangeTreeSnow: number[] = [];
+    const datePalms: number[] = [];
+    const datePalmInfo: number[] = [];
+    const datePalmSnow: number[] = [];
+    const fanPalms: number[] = [];
+    const fanPalmInfo: number[] = [];
+    const fanPalmSnow: number[] = [];
+    const acacias: number[] = [];
+    const acaciaInfo: number[] = [];
+    const acaciaSnow: number[] = [];
+    const baobabs: number[] = [];
+    const baobabInfo: number[] = [];
+    const baobabSnow: number[] = [];
+    const canopyTrees: number[] = [];
+    const canopyTreeInfo: number[] = [];
+    const canopyTreeSnow: number[] = [];
+    const junglePalms: number[] = [];
+    const junglePalmInfo: number[] = [];
+    const junglePalmSnow: number[] = [];
 
     const bbMats: number[] = [];
     const bbInfo: number[] = [];
@@ -1676,6 +1849,71 @@ export class BakedTreeRenderer {
           targetMats = oldOaks;
           targetInfo = oldOakInfo;
           targetSnow = oldOakSnow;
+          break;
+        case SPECIES_HOLM_OAK:
+          targetMats = holmOaks;
+          targetInfo = holmOakInfo;
+          targetSnow = holmOakSnow;
+          break;
+        case SPECIES_CORK_OAK:
+          targetMats = corkOaks;
+          targetInfo = corkOakInfo;
+          targetSnow = corkOakSnow;
+          break;
+        case SPECIES_ALEPPO_PINE:
+          targetMats = aleppoPines;
+          targetInfo = aleppoPineInfo;
+          targetSnow = aleppoPineSnow;
+          break;
+        case SPECIES_UMBRELLA_PINE:
+          targetMats = umbrellaPines;
+          targetInfo = umbrellaPineInfo;
+          targetSnow = umbrellaPineSnow;
+          break;
+        case SPECIES_CYPRESS:
+          targetMats = cypresses;
+          targetInfo = cypressInfo;
+          targetSnow = cypressSnow;
+          break;
+        case SPECIES_OLIVE_TREE:
+          targetMats = oliveTrees;
+          targetInfo = oliveTreeInfo;
+          targetSnow = oliveTreeSnow;
+          break;
+        case SPECIES_ORANGE_TREE:
+          targetMats = orangeTrees;
+          targetInfo = orangeTreeInfo;
+          targetSnow = orangeTreeSnow;
+          break;
+        case SPECIES_DATE_PALM:
+          targetMats = datePalms;
+          targetInfo = datePalmInfo;
+          targetSnow = datePalmSnow;
+          break;
+        case SPECIES_FAN_PALM:
+          targetMats = fanPalms;
+          targetInfo = fanPalmInfo;
+          targetSnow = fanPalmSnow;
+          break;
+        case SPECIES_ACACIA:
+          targetMats = acacias;
+          targetInfo = acaciaInfo;
+          targetSnow = acaciaSnow;
+          break;
+        case SPECIES_BAOBAB:
+          targetMats = baobabs;
+          targetInfo = baobabInfo;
+          targetSnow = baobabSnow;
+          break;
+        case SPECIES_CANOPY_TREE:
+          targetMats = canopyTrees;
+          targetInfo = canopyTreeInfo;
+          targetSnow = canopyTreeSnow;
+          break;
+        case SPECIES_JUNGLE_PALM:
+          targetMats = junglePalms;
+          targetInfo = junglePalmInfo;
+          targetSnow = junglePalmSnow;
           break;
         default:
           targetMats = dwarves;
@@ -1838,6 +2076,45 @@ export class BakedTreeRenderer {
       oldOaks: new Float32Array(oldOaks),
       oldOakInfo: new Float32Array(oldOakInfo),
       oldOakSnow: new Float32Array(oldOakSnow),
+      holmOaks: new Float32Array(holmOaks),
+      holmOakInfo: new Float32Array(holmOakInfo),
+      holmOakSnow: new Float32Array(holmOakSnow),
+      corkOaks: new Float32Array(corkOaks),
+      corkOakInfo: new Float32Array(corkOakInfo),
+      corkOakSnow: new Float32Array(corkOakSnow),
+      aleppoPines: new Float32Array(aleppoPines),
+      aleppoPineInfo: new Float32Array(aleppoPineInfo),
+      aleppoPineSnow: new Float32Array(aleppoPineSnow),
+      umbrellaPines: new Float32Array(umbrellaPines),
+      umbrellaPineInfo: new Float32Array(umbrellaPineInfo),
+      umbrellaPineSnow: new Float32Array(umbrellaPineSnow),
+      cypresses: new Float32Array(cypresses),
+      cypressInfo: new Float32Array(cypressInfo),
+      cypressSnow: new Float32Array(cypressSnow),
+      oliveTrees: new Float32Array(oliveTrees),
+      oliveTreeInfo: new Float32Array(oliveTreeInfo),
+      oliveTreeSnow: new Float32Array(oliveTreeSnow),
+      orangeTrees: new Float32Array(orangeTrees),
+      orangeTreeInfo: new Float32Array(orangeTreeInfo),
+      orangeTreeSnow: new Float32Array(orangeTreeSnow),
+      datePalms: new Float32Array(datePalms),
+      datePalmInfo: new Float32Array(datePalmInfo),
+      datePalmSnow: new Float32Array(datePalmSnow),
+      fanPalms: new Float32Array(fanPalms),
+      fanPalmInfo: new Float32Array(fanPalmInfo),
+      fanPalmSnow: new Float32Array(fanPalmSnow),
+      acacias: new Float32Array(acacias),
+      acaciaInfo: new Float32Array(acaciaInfo),
+      acaciaSnow: new Float32Array(acaciaSnow),
+      baobabs: new Float32Array(baobabs),
+      baobabInfo: new Float32Array(baobabInfo),
+      baobabSnow: new Float32Array(baobabSnow),
+      canopyTrees: new Float32Array(canopyTrees),
+      canopyTreeInfo: new Float32Array(canopyTreeInfo),
+      canopyTreeSnow: new Float32Array(canopyTreeSnow),
+      junglePalms: new Float32Array(junglePalms),
+      junglePalmInfo: new Float32Array(junglePalmInfo),
+      junglePalmSnow: new Float32Array(junglePalmSnow),
       billboardMats: new Float32Array(bbMats),
       billboardInfo: new Float32Array(bbInfo),
       billboardSnow: new Float32Array(bbSnow),
@@ -2026,6 +2303,19 @@ export class BakedTreeRenderer {
     this.resetBucket(this.t1Larches);
     this.resetBucket(this.t1Alders);
     this.resetBucket(this.t1OldOaks);
+    this.resetBucket(this.t1HolmOaks);
+    this.resetBucket(this.t1CorkOaks);
+    this.resetBucket(this.t1AleppoPines);
+    this.resetBucket(this.t1UmbrellaPines);
+    this.resetBucket(this.t1Cypresses);
+    this.resetBucket(this.t1OliveTrees);
+    this.resetBucket(this.t1OrangeTrees);
+    this.resetBucket(this.t1DatePalms);
+    this.resetBucket(this.t1FanPalms);
+    this.resetBucket(this.t1Acacias);
+    this.resetBucket(this.t1Baobabs);
+    this.resetBucket(this.t1CanopyTrees);
+    this.resetBucket(this.t1JunglePalms);
     this.resetBucket(this.t2Billboards);
     this.resetBucket(this.t3Impostors);
 
@@ -2057,6 +2347,19 @@ export class BakedTreeRenderer {
         this.appendBucketData(this.t1Larches, c.larches, c.larchInfo, undefined, undefined, c.larchSnow);
         this.appendBucketData(this.t1Alders, c.alders, c.alderInfo, undefined, undefined, c.alderSnow);
         this.appendBucketData(this.t1OldOaks, c.oldOaks, c.oldOakInfo, undefined, undefined, c.oldOakSnow);
+        this.appendBucketData(this.t1HolmOaks, c.holmOaks, c.holmOakInfo, undefined, undefined, c.holmOakSnow);
+        this.appendBucketData(this.t1CorkOaks, c.corkOaks, c.corkOakInfo, undefined, undefined, c.corkOakSnow);
+        this.appendBucketData(this.t1AleppoPines, c.aleppoPines, c.aleppoPineInfo, undefined, undefined, c.aleppoPineSnow);
+        this.appendBucketData(this.t1UmbrellaPines, c.umbrellaPines, c.umbrellaPineInfo, undefined, undefined, c.umbrellaPineSnow);
+        this.appendBucketData(this.t1Cypresses, c.cypresses, c.cypressInfo, undefined, undefined, c.cypressSnow);
+        this.appendBucketData(this.t1OliveTrees, c.oliveTrees, c.oliveTreeInfo, undefined, undefined, c.oliveTreeSnow);
+        this.appendBucketData(this.t1OrangeTrees, c.orangeTrees, c.orangeTreeInfo, undefined, undefined, c.orangeTreeSnow);
+        this.appendBucketData(this.t1DatePalms, c.datePalms, c.datePalmInfo, undefined, undefined, c.datePalmSnow);
+        this.appendBucketData(this.t1FanPalms, c.fanPalms, c.fanPalmInfo, undefined, undefined, c.fanPalmSnow);
+        this.appendBucketData(this.t1Acacias, c.acacias, c.acaciaInfo, undefined, undefined, c.acaciaSnow);
+        this.appendBucketData(this.t1Baobabs, c.baobabs, c.baobabInfo, undefined, undefined, c.baobabSnow);
+        this.appendBucketData(this.t1CanopyTrees, c.canopyTrees, c.canopyTreeInfo, undefined, undefined, c.canopyTreeSnow);
+        this.appendBucketData(this.t1JunglePalms, c.junglePalms, c.junglePalmInfo, undefined, undefined, c.junglePalmSnow);
         fullTrees += c.treeCount;
       }
       if (wantT2) {
@@ -2096,6 +2399,19 @@ export class BakedTreeRenderer {
     this.finalizeBucket(this.t1Larches);
     this.finalizeBucket(this.t1Alders);
     this.finalizeBucket(this.t1OldOaks);
+    this.finalizeBucket(this.t1HolmOaks);
+    this.finalizeBucket(this.t1CorkOaks);
+    this.finalizeBucket(this.t1AleppoPines);
+    this.finalizeBucket(this.t1UmbrellaPines);
+    this.finalizeBucket(this.t1Cypresses);
+    this.finalizeBucket(this.t1OliveTrees);
+    this.finalizeBucket(this.t1OrangeTrees);
+    this.finalizeBucket(this.t1DatePalms);
+    this.finalizeBucket(this.t1FanPalms);
+    this.finalizeBucket(this.t1Acacias);
+    this.finalizeBucket(this.t1Baobabs);
+    this.finalizeBucket(this.t1CanopyTrees);
+    this.finalizeBucket(this.t1JunglePalms);
     this.finalizeBucket(this.t2Billboards);
     this.finalizeBucket(this.t3Impostors);
 
@@ -2278,6 +2594,9 @@ export class BakedTreeRenderer {
       this.t1MtnPine, this.t1MtnSapling, this.t1MtnDeadConifer,
       this.t1Beeches, this.t1Aspens, this.t1Maples,
       this.t1Larches, this.t1Alders, this.t1OldOaks,
+      this.t1HolmOaks, this.t1CorkOaks, this.t1AleppoPines, this.t1UmbrellaPines, this.t1Cypresses,
+      this.t1OliveTrees, this.t1OrangeTrees, this.t1DatePalms, this.t1FanPalms,
+      this.t1Acacias, this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
       this.t2Billboards, this.t3Impostors,
     ];
     for (const b of buckets) {
@@ -2296,6 +2615,9 @@ export class BakedTreeRenderer {
       this.t1MtnPine, this.t1MtnSapling, this.t1MtnDeadConifer,
       this.t1Beeches, this.t1Aspens, this.t1Maples,
       this.t1Larches, this.t1Alders, this.t1OldOaks,
+      this.t1HolmOaks, this.t1CorkOaks, this.t1AleppoPines, this.t1UmbrellaPines, this.t1Cypresses,
+      this.t1OliveTrees, this.t1OrangeTrees, this.t1DatePalms, this.t1FanPalms,
+      this.t1Acacias, this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
       this.t2Billboards, this.t3Impostors,
     ];
     for (const b of buckets) {

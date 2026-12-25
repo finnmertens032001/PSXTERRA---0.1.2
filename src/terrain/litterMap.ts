@@ -30,6 +30,8 @@ import {
   SPECIES_PINE,
   SPECIES_WILLOW,
 } from '../world/forestField';
+import { isMediterraneanBroadleaf, isMediterraneanConifer } from '../world/mediterraneanData';
+import { isWarmBroadleafSpecies, isWarmPalmSpecies, SPECIES_CANOPY_TREE } from '../world/warmBiomeData';
 import type { BakedTreeData } from './mapTypes';
 
 export const LITTER_TEX_SIZE = 256;
@@ -92,7 +94,8 @@ export function buildTreeLitterMap(
         sp === SPECIES_MTN_SPRUCE_FULL ||
         sp === SPECIES_MTN_FIR ||
         sp === SPECIES_MTN_PINE ||
-        sp === SPECIES_MTN_SAPLING;
+        sp === SPECIES_MTN_SAPLING ||
+        isMediterraneanConifer(sp);
       const isBroad =
         sp === SPECIES_BROADLEAF ||
         sp === SPECIES_BEECH ||
@@ -102,7 +105,10 @@ export function buildTreeLitterMap(
         sp === SPECIES_ASPEN ||
         sp === SPECIES_ALDER ||
         sp === SPECIES_AUTUMN_BROADLEAF ||
-        sp === SPECIES_WILLOW;
+        sp === SPECIES_WILLOW ||
+        isMediterraneanBroadleaf(sp) ||
+        isWarmBroadleafSpecies(sp) ||
+        isWarmPalmSpecies(sp);
       if (!isConifer && !isBroad) continue;
 
       const crownRadiusM = clamp(heightM * (isConifer ? 0.30 : sp === SPECIES_OLD_OAK ? 0.50 : 0.42), 2.5, 18.0);
@@ -139,8 +145,8 @@ export function buildTreeLitterMap(
         sp === SPECIES_MTN_SPRUCE_FULL ||
         sp === SPECIES_MTN_FIR
           ? 0.42
-          : sp === SPECIES_OLD_OAK || sp === SPECIES_MTN_SPRUCE_NARROW
-            ? 0.34
+          : sp === SPECIES_OLD_OAK || sp === SPECIES_MTN_SPRUCE_NARROW || sp === SPECIES_CANOPY_TREE
+            ? 0.38
             : sp === SPECIES_MTN_SAPLING
               ? 0.14
               : 0.24;

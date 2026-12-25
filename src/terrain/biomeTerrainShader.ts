@@ -29,6 +29,7 @@ export function createBiomeTerrainMaterial(
   biomeSourceSize?: number,
   surfaceTex?: THREE.DataTexture,
   waterDepthTex?: THREE.DataTexture,
+  warmGroundTex?: THREE.DataTexture,
 ): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
@@ -40,7 +41,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v26-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}`;
+    `psx-biome-terrain-v27-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -50,6 +51,8 @@ export function createBiomeTerrainMaterial(
     shader.uniforms.uEcoMap = { value: ecoTex ?? tintTex };
     shader.uniforms.uHasSurfaceMap = { value: surfaceTex ? 1.0 : 0.0 };
     shader.uniforms.uSurfaceMap = { value: surfaceTex ?? tintTex };
+    shader.uniforms.uHasWarmMap = { value: warmGroundTex ? 1.0 : 0.0 };
+    shader.uniforms.uWarmMap = { value: warmGroundTex ?? tintTex };
     shader.uniforms.uHasLitterMap = { value: litterTex ? 1.0 : 0.0 };
     shader.uniforms.uLitterMap = { value: litterTex ?? tintTex };
     shader.uniforms.uHasCurvMap = { value: curvTex ? 1.0 : 0.0 };
@@ -121,6 +124,8 @@ export function createBiomeTerrainMaterial(
         uniform sampler2D uEcoMap;
         uniform float uHasSurfaceMap;
         uniform sampler2D uSurfaceMap;
+        uniform float uHasWarmMap;
+        uniform sampler2D uWarmMap;
         uniform float uHasLitterMap;
         uniform sampler2D uLitterMap;
         uniform float uHasCurvMap;
@@ -550,12 +555,29 @@ export function createBiomeTerrainMaterial(
           }
         }
 
+        // Warm-belt biome weights (R=hotDesert+palm, G=savanna, B=rainforest, A=med+groves).
+        // Strictly 0 on temperate maps so Transylvania / Alps pixels stay 100% unchanged.
+        float warmDesert = 0.0;
+        float warmSavanna = 0.0;
+        float warmRainforest = 0.0;
+        float warmMed = 0.0;
+        float warmTotal = 0.0;
+        if (uHasWarmMap > 0.5) {
+          vec4 warmSample = texture2D(uWarmMap, worldUv);
+          warmDesert = clamp(warmSample.r, 0.0, 1.0);
+          warmSavanna = clamp(warmSample.g, 0.0, 1.0);
+          warmRainforest = clamp(warmSample.b, 0.0, 1.0);
+          warmMed = clamp(warmSample.a, 0.0, 1.0);
+          warmTotal = clamp(warmDesert + warmSavanna + warmRainforest + warmMed, 0.0, 1.0);
+        }
+
         if (uHasEcoMap > 0.5) {
           // Sample forest-floor eco map on exact worldUv so moss/litter sits strictly under actual 3D trees
           vec4 eco = texture2D(uEcoMap, worldUv);
           vec3 ecoTint = clamp(eco.rgb * (1.0 / 0.83), vec3(0.72), vec3(1.22));
-          // Allow subtle warm leaf-litter undertones under broadleaf stands without orange wash
-          ecoTint.r = min(ecoTint.r, ecoTint.g * 1.18);
+          // Keep green-protection clamp strictly on temperate maps; lift in warm-belt zones for golden sand / red earth
+          float ecoRMax = mix(ecoTint.g * 1.18, 1.42, warmTotal);
+          ecoTint.r = min(ecoTint.r, ecoRMax);
           float ecoW = clamp(eco.a, 0.0, 1.0);
           vec3 floorTex = sampleForestGroundLayered(vBiomeWorldPos.xz, camDist, elevM);
           // Darken forest floor into damp peaty moss inside wetland woods
@@ -566,15 +588,76 @@ export function createBiomeTerrainMaterial(
           float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(65.0, 140.0, camDist));
           float ecoBreak = (sPatchB - 0.5) * 0.16;
           float ecoBlend = clamp(smoothstep(0.32, 0.90, ecoW + ecoBreak + dithEco), 0.0, 1.0);
+          // Suppress green forest moss carpet on hot desert dunes
+          ecoBlend *= (1.0 - smoothstep(0.18, 0.72, warmDesert));
           col = mix(col, floorTex * ecoTint, ecoBlend * 0.68);
         }
 
-        // Subtle regional colour template tint (clamped so autumn/warm imagery never turns green ground brown)
+        // Subtle regional colour template tint (lift red clamp in warm-belt regions so Sahara/savanna stay warm)
         vec3 regTint = texture2D(uTintMap, worldUv).rgb;
         float tLum = max(0.08, dot(regTint, vec3(0.299, 0.587, 0.114)));
         vec3 chromaTint = clamp(regTint / tLum, vec3(0.84), vec3(1.16));
-        chromaTint.r = min(chromaTint.r, chromaTint.g * 1.03);
-        col *= mix(vec3(1.0), chromaTint, 0.16);
+        chromaTint.r = min(chromaTint.r, mix(chromaTint.g * 1.03, 1.38, warmTotal));
+        col *= mix(vec3(1.0), chromaTint, mix(0.16, 0.28, warmTotal));
+
+        // Procedural PS1 warm-belt ground differentiation (active only when warmTotal > 0)
+        if (warmTotal > 0.01) {
+          float dithWarm = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.08 * (1.0 - smoothstep(60.0, 150.0, camDist));
+          vec3 sandBase = sampleExtraGround(vec2(0.0, 0.5), tileUv * 0.92);
+          float sandGrain = texture2D(uGrimeTex, wp * 0.16).r;
+          float warmSlope = 1.0 - clamp(hfNorm.y, 0.0, 1.0);
+
+          // 1. Hot desert (Erg Chebbi / Sahara): golden-ochre wind-rippled dunes, shaded terracotta slip-faces, gravel flats
+          if (warmDesert > 0.04) {
+            float dw = smoothstep(0.04, 0.72, warmDesert);
+            float rippleCoord = dot(wp, vec2(0.82, 0.57)) * 0.42 + sPatchA * 2.2;
+            float rippleFine = sin(rippleCoord * 3.1 + sin(dot(wp, vec2(-0.57, 0.82)) * 0.18) * 1.8) * 0.5 + 0.5;
+            float rippleFade = 1.0 - smoothstep(38.0, 140.0, camDist);
+            float duneFacing = clamp(dot(normalize(hfNorm), normalize(vec3(0.62, 0.42, -0.66))), 0.0, 1.0);
+            float gravelMask = smoothstep(0.68, 0.94, (1.0 - sPatchA) * 0.65 + (1.0 - warmSlope * 5.0) * 0.35);
+
+            vec3 duneCrest = vec3(0.79, 0.59, 0.36);   // warm sunlit Erg Chebbi ochre-gold sand
+            vec3 duneSlip = vec3(0.50, 0.32, 0.19);    // shaded terracotta-amber lee face
+            vec3 gravelPlain = vec3(0.45, 0.34, 0.24); // wind-scoured reg desert gravel
+            vec3 desertCol = mix(duneSlip, duneCrest, clamp(duneFacing * 0.78 + sPatchA * 0.22, 0.0, 1.0));
+            desertCol = mix(desertCol, gravelPlain, gravelMask * 0.44);
+            // Crisp PS1 wind-ripple bands + fine sand sparkle
+            desertCol *= mix(0.92, 1.07, rippleFine * rippleFade + 0.5 * (1.0 - rippleFade));
+            desertCol *= (0.90 + sandBase.g * 0.16 + (sandGrain - 0.5) * 0.06 + dithWarm);
+            col = mix(col, desertCol, dw);
+          }
+
+          // 2. African savanna: warm golden dry grass + bare red-terracotta earth patches
+          if (warmSavanna > 0.04) {
+            float sw = smoothstep(0.08, 0.78, warmSavanna);
+            vec3 goldenGrass = mix(vec3(0.58, 0.48, 0.22), vec3(0.72, 0.58, 0.27), sPatchA);
+            vec3 redEarth = mix(vec3(0.48, 0.27, 0.17), vec3(0.60, 0.35, 0.21), sPatchB);
+            float barePatch = smoothstep(0.54, 0.86, sPatchB * 0.58 + (1.0 - sPatchA) * 0.42 + dithWarm);
+            vec3 savCol = mix(goldenGrass, redEarth, barePatch * 0.62);
+            savCol *= (0.86 + sandBase.g * 0.24);
+            col = mix(col, savCol, sw * 0.84);
+          }
+
+          // 3. Tropical rainforest: deep wet dark-emerald mossy jungle floor + dark humus pockets
+          if (warmRainforest > 0.04) {
+            float rw = smoothstep(0.08, 0.76, warmRainforest);
+            vec3 mossFloor = mix(vec3(0.11, 0.21, 0.10), vec3(0.16, 0.28, 0.13), sPatchA);
+            vec3 darkHumus = vec3(0.12, 0.10, 0.07);
+            float humusMask = smoothstep(0.56, 0.88, sPatchB + dithWarm);
+            vec3 trfCol = mix(mossFloor, darkHumus, humusMask * 0.52);
+            col = mix(col, trfCol * (0.88 + sFine * 0.24), rw * 0.76);
+          }
+
+          // 4. Mediterranean scrub & olive groves: pale warm limestone soil, dry straw-olive grass, red-tan earth
+          if (warmMed > 0.04) {
+            float mw = smoothstep(0.12, 0.82, warmMed);
+            vec3 medGrass = mix(vec3(0.44, 0.46, 0.24), vec3(0.56, 0.50, 0.29), sPatchA);
+            vec3 terraSoil = mix(vec3(0.54, 0.41, 0.29), vec3(0.64, 0.55, 0.42), sPatchB);
+            float dryPatch = smoothstep(0.48, 0.84, sPatchB * 0.6 + warmSlope * 1.4 + dithWarm);
+            vec3 medCol = mix(medGrass, terraSoil, dryPatch * 0.58);
+            col = mix(col, medCol * (0.88 + sandBase.g * 0.20), mw * 0.62);
+          }
+        }
 
         // Dual-scale procedural grime detail break-up (fade fine grain out at distance to avoid speckle noise)
         float fineGrimeFade = 1.0 - smoothstep(140.0, 280.0, camDist);
@@ -1015,8 +1098,10 @@ export function createBiomeTerrainMaterial(
 
         // Far-distance meadow grass colour hints beyond the ~60-80 m instanced ring
         // (layered emerald valleys -> sage midground -> bright sunlit yellow-green rolling crests)
+        // Suppressed in hot desert & dry savanna so distant dunes stay warm gold/terracotta!
         float farHint = smoothstep(28.0, 92.0, camDist) * (1.0 - smoothstep(640.0, 1450.0, camDist));
-        if (farHint > 0.01 && litterStrength < 0.68 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.20) {
+        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * 0.85, 0.0, 1.0);
+        if (farHint > 0.01 && greenFarKeep > 0.02 && litterStrength < 0.68 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.20) {
           float patchMask = 1.0 - smoothstep(0.28, 0.68, litterStrength);
           float altMeadow = 1.0 - smoothstep(uTreeLineM * 0.78, uTreeLineM * 1.06, elevM);
           float snowFade = 1.0 - smoothstep(0.05, 0.20, snowMask);
@@ -1025,7 +1110,7 @@ export function createBiomeTerrainMaterial(
           float ygPatch = smoothstep(0.56, 0.88, nMacro * 0.68 + nSub * 0.32);
           float lushPatch = smoothstep(0.32, 0.74, (1.0 - nMacro) * 0.65 + nSub * 0.35);
           float ridgeBright = smoothstep(0.18, 0.72, clamp((elevM - uMinElev) / max(32.0, uMaxElev - uMinElev), 0.0, 1.0));
-          float mGain = farHint * patchMask * altMeadow * snowFade * (1.0 - cliffMask) * (1.0 - bankFactor);
+          float mGain = farHint * greenFarKeep * patchMask * altMeadow * snowFade * (1.0 - cliffMask) * (1.0 - bankFactor);
           col = mix(col, col * vec3(1.12, 1.18, 0.78), ygPatch * mGain * 0.30);
           col = mix(col, col * vec3(0.80, 1.10, 0.76), lushPatch * mGain * 0.28);
           col = mix(col, mix(col, vec3(0.46, 0.62, 0.26), 0.38), ridgeBright * mGain * smoothstep(140.0, 620.0, camDist) * 0.32);
@@ -1034,10 +1119,12 @@ export function createBiomeTerrainMaterial(
         // Blend distant ecology forest zones into rich canopy tone matching far clump impostors
         if (uHasEcoMap > 0.5) {
           float ecoFarCanopy = smoothstep(520.0, 1400.0, camDist);
-          if (ecoFarCanopy > 0.01 && cliffMask < 0.95 && bankFactor < 0.85) {
+          float desertFarSuppress = 1.0 - smoothstep(0.15, 0.68, warmDesert);
+          if (ecoFarCanopy > 0.01 && desertFarSuppress > 0.02 && cliffMask < 0.95 && bankFactor < 0.85) {
             float ecoWFar = texture2D(uEcoMap, worldUv).a;
-            vec3 forestFarTone = mix(vec3(0.032, 0.062, 0.028), vec3(0.095, 0.125, 0.145), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
-            float maskFar = ecoWFar * ecoFarCanopy * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);
+            vec3 baseCanopyTone = mix(vec3(0.032, 0.062, 0.028), vec3(0.14, 0.13, 0.06), warmSavanna * 0.72);
+            vec3 forestFarTone = mix(baseCanopyTone, vec3(0.095, 0.125, 0.145), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
+            float maskFar = ecoWFar * ecoFarCanopy * desertFarSuppress * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);
             col = mix(col, forestFarTone, maskFar * 0.38);
           }
         }

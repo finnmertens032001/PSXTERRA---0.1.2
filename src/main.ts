@@ -60,8 +60,9 @@ import {
   type BiomeTeleportId,
   type SunnyGladeSite,
 } from './world/sunnyGlade';
+import { dominantClimateKind, estimateClimateWeights } from './world/climate';
 import { UnderwaterFx } from './world/underwaterFx';
-import { computeLocalSnowBlend } from './world/weather';
+import { computeLocalSnowBlend, isWarmLowlandClimate } from './world/weather';
 import { WeatherFxSystem } from './world/weatherFx';
 import { WorldBorder } from './world/worldBorder';
 import { WorldManager } from './world/worldManager';
@@ -1505,6 +1506,14 @@ function renderWorldFrame(dtSim: number): void {
     torchGlow,
   );
 
+  const activeLon = heightfieldWorld.loadedMap?.params.lon ?? origin.lon;
+  const loadedMinElev = heightfieldWorld.loadedMap?.minElev ?? 0;
+  const loadedMaxElev = heightfieldWorld.loadedMap?.maxElev ?? 1000;
+  const playerAltRatio = clamp((_playerVec.y - loadedMinElev) / Math.max(100, loadedMaxElev - loadedMinElev), 0, 1);
+  const playerClimate = dominantClimateKind(estimateClimateWeights(activeLat, activeLon, playerAltRatio));
+  world.weather.setClimateKind(playerClimate, false);
+  const warmLowland = isWarmLowlandClimate(playerClimate, _playerVec.y, sharedUniforms.uSnowLineM.value);
+
   const targetSnowBlend = computeLocalSnowBlend({
     elevM: _playerVec.y,
     baseSnowLineM: sharedUniforms.uSnowLineM.value,
@@ -1514,6 +1523,7 @@ function renderWorldFrame(dtSim: number): void {
     wx: _playerVec.x,
     wz: _playerVec.z,
     seed: sharedUniforms.uSnowSeed.value,
+    warmLowland,
   });
   world.weather.updateLocalColdness(targetSnowBlend, dtSim);
 
@@ -1522,8 +1532,12 @@ function renderWorldFrame(dtSim: number): void {
   const pal = wf.palette;
   const nf = wf.celestial.nightFactor;
   const localSnow = wState.localSnowFactor;
-  const rainPrecip = wState.rainIntensity * (1 - smoothstep(0.18, 0.86, localSnow));
-  const snowPrecip = wState.precipAmount * smoothstep(0.10, 0.78, localSnow);
+  // Strictly forbid rain inside snowy zones and snow in warm lowlands (auto mode).
+  const rainPrecip = localSnow >= 0.72 ? 0 : wState.rainIntensity * (1 - smoothstep(0.18, 0.72, localSnow));
+  const snowPrecip =
+    warmLowland && wState.mode === 'auto'
+      ? 0
+      : wState.precipAmount * smoothstep(0.10, 0.78, localSnow);
   const stormAmt = wState.stormIntensity;
   const fogBoost = wState.fogBoost;
   const flash = wState.lightningFlash;
