@@ -11,8 +11,10 @@ import { CONFIG } from '../config';
 import { parseCoordinates } from '../core/geo';
 import { downloadSquareArea } from '../data/areaLoader';
 import { searchPlaceNominatim, type PlaceSearchResult } from '../data/nominatim';
+import { fetchOrchardsForArea, rasterizeOrchardsToMask } from '../data/orchardFetcher';
 import { saveMapToDb } from '../storage/mapStore';
 import {
+  COLOR_TEMPLATE_SIZE,
   DEFAULT_MAP_SLIDERS,
   MAX_MAP_SIZE_KM,
   MIN_MAP_SIZE_KM,
@@ -29,6 +31,7 @@ import {
 } from '../terrain/mapTypes';
 import type { MapWorkerRequest, MapWorkerResponse } from '../terrain/mapWorker';
 import { computeBiomeSeed, estimateTreeLineM } from '../world/biomeEcology';
+import { lookupClimateWeights } from '../world/climate';
 import { resolveMapSnowConfig, type SnowMode } from '../world/snowZones';
 import { MapEditor2D, type MapEditorTool, type MapViewMode } from './mapEditor2d';
 import { Preview3D } from './preview3d';
@@ -1288,15 +1291,32 @@ export class MapGeneratorScreen {
 
     this.setProgress(true, 0.02, 'Downloading height maps (inner + 35×35km basin)...');
     try {
-      const area = await downloadSquareArea(
-        parsed.lat,
-        parsed.lon,
-        this.mapSizeKm,
-        this.zoom,
-        (frac, stage) => this.setProgress(true, frac * 0.45, stage),
-        ctrl.signal,
-      );
+      const needOrchards = lookupClimateWeights(parsed.lat, parsed.lon).temperate < 0.99;
+      const orchardsPromise = needOrchards
+        ? fetchOrchardsForArea(parsed.lat, parsed.lon, this.mapSizeKm * 1000, ctrl.signal, 4500).catch(() => [])
+        : Promise.resolve([]);
+      const [area, orchards] = await Promise.all([
+        downloadSquareArea(
+          parsed.lat,
+          parsed.lon,
+          this.mapSizeKm,
+          this.zoom,
+          (frac, stage) => this.setProgress(true, frac * 0.45, stage),
+          ctrl.signal,
+        ),
+        orchardsPromise,
+      ]);
       if (ctrl.signal.aborted) return;
+      const orchardMask =
+        orchards.length > 0
+          ? rasterizeOrchardsToMask(
+              orchards,
+              parsed.lat,
+              parsed.lon,
+              this.mapSizeKm * 1000,
+              COLOR_TEMPLATE_SIZE,
+            )
+          : undefined;
 
       const w = this.ensureWorker();
       const id = ++this.workerReqId;
@@ -1355,6 +1375,7 @@ export class MapGeneratorScreen {
             demTiles: area.demTiles,
             coarseDemTiles: area.coarseDemTiles,
             imageryTiles: area.imageryTiles,
+            ...(orchardMask ? { orchardMask, orchardMaskSize: COLOR_TEMPLATE_SIZE } : {}),
           };
           w.postMessage(req);
         },

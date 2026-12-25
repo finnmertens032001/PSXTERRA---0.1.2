@@ -23,6 +23,7 @@ import {
   findSafeSpawn,
   type SafeSpawnPoint,
 } from '../world/biomeEcology';
+import { lookupClimateWeights } from '../world/climate';
 import {
   sampleForestFieldUV,
   type ForestField,
@@ -402,6 +403,7 @@ export class HeightfieldWorld {
       let anyWarm = false;
       let anyPalm = false;
       const hasWaterSdf = Boolean(data.waterSdf && data.waterSdfSize >= 8);
+      const isHotDesertMap = lookupClimateWeights(data.params.lat, data.params.lon).hotDesert > 0.35;
       for (let i = 0; i < wSize * wSize; i++) {
         const off = i * twChannels;
         const medW = tw[off + 8] ?? 0;
@@ -421,7 +423,7 @@ export class HeightfieldWorld {
         let oasisFlag = 0;
         if (p > 0) {
           anyPalm = true;
-          if (r > 38) oasisFlag = 255;
+          if (r > 12 || isHotDesertMap) oasisFlag = 255;
           if (hasWaterSdf) {
             const gx = i % wSize;
             const gz = (i - gx) / wSize;
@@ -430,15 +432,12 @@ export class HeightfieldWorld {
             const sd = sampleWaterSdfWorld(data.waterSdf!, data.waterSdfSize, data.sizeM, wx, wz);
             if (Number.isFinite(sd) && sd < 150) {
               oasisProx = clamp(Math.round((1 - Math.max(0, sd) / 150) * 255), 0, 255);
-              if (r > 12) oasisFlag = 255;
-            } else if (p > 76) {
-              // Satellite-mapped desert oasis without a river SDF defaults to innerGrove ring
-              oasisProx = 160;
-              if (r > 12) oasisFlag = 255;
+            } else if (p > 24) {
+              // Satellite/OSM-mapped desert oasis without nearby river SDF tapers smoothly from innerGrove -> salt-crust outerMargin
+              oasisProx = clamp(Math.round(((p - 24) / 231) * 195), 48, 195);
             }
-          } else if (p > 76) {
-            oasisProx = 160;
-            if (r > 12) oasisFlag = 255;
+          } else if (p > 24) {
+            oasisProx = clamp(Math.round(((p - 24) / 231) * 195), 48, 195);
           }
         }
         if (r > 0 || g > 0 || b > 0 || a > 0) anyWarm = true;

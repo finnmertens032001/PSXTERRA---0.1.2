@@ -107,6 +107,9 @@ export interface BiomeForestInput {
   ecology?: MapEcologySnapshot;
   /** Optional baked Mountain Conifer glades used when recomputing ecology fallback. */
   mountainConiferGlades?: ReadonlyArray<SunnyGladeSite>;
+  /** Optional rasterized OSM orchard/oasis mask (0=none, 1=olive, 2=orange, 3=oasis, 4=other). */
+  orchardMask?: Uint8Array;
+  orchardMaskSize?: number;
 }
 
 function speciesForForestType(fType: number, detail: number): number {
@@ -203,6 +206,8 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
       lon: data.lon,
       treeLineM: data.treeLineM,
       mountainConiferGlades: data.mountainConiferGlades,
+      orchardMask: data.orchardMask,
+      orchardMaskSize: data.orchardMaskSize,
       outSize: n,
     });
 

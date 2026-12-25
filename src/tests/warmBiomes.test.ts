@@ -43,6 +43,8 @@ import {
   warmSpeciesHeightBounds,
   WARM_BIOME_SPECIES_LIST,
 } from '../world/warmBiomeData';
+import { latLonToTileFloat, tileKey } from '../core/geo';
+import type { RgbaImage } from '../data/types';
 import {
   buildOrchardOverpassQuery,
   classifyOrchardTags,
@@ -51,7 +53,10 @@ import {
 } from '../data/orchardFetcher';
 import { bakeTreesForMap, type BakeTreesInput } from '../terrain/bakedTrees';
 import { buildForestFieldFromBiomeMaskPure } from '../terrain/bakedForestBuilder';
-import { BIOME_FOREST, BIOME_SAND } from '../terrain/mapTypes';
+import { buildBiomeAndColorTemplate } from '../terrain/biomeMask';
+import { createCenteredOrigin } from '../terrain/heightfield';
+import { BIOME_FOREST, BIOME_GRASS, BIOME_ROCK, BIOME_SAND, BIOME_SOIL } from '../terrain/mapTypes';
+import { computeMapEcology as runComputeMapEcology } from '../world/biomeEcology';
 import { dominantClimateKind, estimateClimateWeights } from '../world/climate';
 import {
   computeLocalSnowBlend,
@@ -572,5 +577,227 @@ describe('warm-belt biomes: orchards, rows, oasis desert, savanna, rainforest', 
     expect(night.coldNightMix).toBeGreaterThan(0.6);
     expect(night.nightClarityMult).toBeGreaterThan(1.1);
     expect(night.dayHardLightMix).toBe(0);
+  });
+
+  it('recognizes OSM oasis & date-palm tags and rasterizes oasis/other polygons into mask codes 3 & 4', () => {
+    expect(classifyOrchardTags({ natural: 'oasis' })).toBe('oasis');
+    expect(classifyOrchardTags({ place: 'oasis', name: 'Skoura' })).toBe('oasis');
+    expect(classifyOrchardTags({ landuse: 'orchard', trees: 'date_palm' })).toBe('oasis');
+    expect(classifyOrchardTags({ landuse: 'farmland', trees: 'Phoenix dactylifera' })).toBe('oasis');
+
+    const query = buildOrchardOverpassQuery(31.0, -6.6, 31.1, -6.5);
+    expect(query).toContain('natural"="oasis');
+    expect(query).toContain('palm|date|phoenix');
+
+    const parsed = parseOrchardOverpassResponse({
+      elements: [
+        {
+          id: 101,
+          type: 'way',
+          tags: { natural: 'oasis', name: 'Skoura Palmery' },
+          geometry: [
+            { lat: 31.045, lon: -6.565 },
+            { lat: 31.045, lon: -6.555 },
+            { lat: 31.055, lon: -6.555 },
+            { lat: 31.055, lon: -6.565 },
+          ],
+        },
+        {
+          id: 102,
+          type: 'way',
+          tags: { landuse: 'orchard' },
+          geometry: [
+            { lat: 31.06, lon: -6.57 },
+            { lat: 31.06, lon: -6.566 },
+            { lat: 31.064, lon: -6.566 },
+            { lat: 31.064, lon: -6.57 },
+          ],
+        },
+      ],
+    });
+    expect(parsed.length).toBe(2);
+    expect(parsed[0].kind).toBe('oasis');
+    expect(parsed[1].kind).toBe('other');
+
+    const mask = rasterizeOrchardsToMask(parsed, 31.05, -6.56, 4000, 32);
+    expect(mask[16 * 32 + 16]).toBe(3);
+    expect(mask.includes(4)).toBe(true);
+    expect(mask[0]).toBe(0);
+  });
+
+  it('end-to-end Skoura (31.05, -6.56 at 1180 m): keeps desert sand/gravel treeless while turning imagery & OSM oasis islands into date palm groves', () => {
+    const lat = 31.05;
+    const lon = -6.56;
+    const z = 13;
+    const sizeM = 2048;
+    const halfM = sizeM * 0.5;
+    const grid = 65;
+    const origin = createCenteredOrigin(lat, lon, z);
+    const c = latLonToTileFloat(lat, lon, z);
+    const minX = Math.floor(c.x - halfM / origin.tileSizeM) - 1;
+    const maxX = Math.floor(c.x + halfM / origin.tileSizeM) + 1;
+    const minY = Math.floor(c.y - halfM / origin.tileSizeM) - 1;
+    const maxY = Math.floor(c.y + halfM / origin.tileSizeM) + 1;
+
+    // 1. Build realistic Esri-style Skoura tiles: surrounding 1180 m rocky sand plateau + bright desert road
+    //    and a ~560 m central oasis belt with dark palm crowns + irrigated green plots
+    const tiles = new Map<string, RgbaImage>();
+    for (let ty = minY; ty <= maxY; ty++) {
+      for (let tx = minX; tx <= maxX; tx++) {
+        const data = new Uint8ClampedArray(256 * 256 * 4);
+        for (let py = 0; py < 256; py++) {
+          const wz = (ty + (py + 0.5) / 256 - c.y) * origin.tileSizeM;
+          for (let px = 0; px < 256; px++) {
+            const wx = (tx + (px + 0.5) / 256 - c.x) * origin.tileSizeM;
+            const distM = Math.hypot(wx, wz);
+            const grain = Math.sin(wx * 0.35) * Math.cos(wz * 0.35) * 10;
+            let r: number;
+            let g: number;
+            let b: number;
+            if (distM < 190) {
+              // Oasis core: dark dusty date-palm canopy with grain
+              r = Math.round(58 + grain * 0.8);
+              g = Math.round(72 + grain);
+              b = Math.round(42 + grain * 0.5);
+            } else if (distM < 280) {
+              // Oasis outer belt: lighter irrigated alfalfa & scattered palms
+              r = Math.round(98 + grain * 0.6);
+              g = Math.round(112 + grain * 0.7);
+              b = Math.round(70 + grain * 0.4);
+            } else if (Math.abs(wx - 480) < 16) {
+              // Pale dusty desert salt/road strip (tests UNKNOWN neighbor fill in hot desert)
+              r = 230;
+              g = 228;
+              b = 224;
+            } else {
+              // Arid Moroccan sand/gravel desert plateau
+              r = Math.round(186 + grain * 0.6);
+              g = Math.round(162 + grain * 0.5);
+              b = Math.round(130 + grain * 0.4);
+            }
+            const o = (py * 256 + px) * 4;
+            data[o] = r;
+            data[o + 1] = g;
+            data[o + 2] = b;
+            data[o + 3] = 255;
+          }
+        }
+        tiles.set(tileKey(z, tx, ty), { width: 256, height: 256, data });
+      }
+    }
+
+    const heights = new Float32Array(grid * grid);
+    for (let gz = 0; gz < grid; gz++) {
+      for (let gx = 0; gx < grid; gx++) {
+        heights[gz * grid + gx] = 1180 + (gx / (grid - 1)) * 28;
+      }
+    }
+    const tpl = buildBiomeAndColorTemplate(tiles, heights, grid, sizeM, 1180, 1208, origin);
+
+    // Desert corner (0, 0) must be sand/soil/rock, NEVER false-positive forest
+    const cornerBiome = tpl.biomeMask[0];
+    expect(
+      cornerBiome === BIOME_SAND || cornerBiome === BIOME_SOIL || cornerBiome === BIOME_ROCK,
+    ).toBe(true);
+
+    // Center oasis cell must be forest/grass
+    const mid = Math.floor(grid * 0.5);
+    const midBiome = tpl.biomeMask[mid * grid + mid];
+    expect(midBiome === BIOME_FOREST || midBiome === BIOME_GRASS).toBe(true);
+
+    // Compute ecology & bake trees with NO water nearby (dry riverbed / waterSdf = 500 m)
+    const waterSdf = new Float32Array(grid * grid).fill(500);
+    const activeWater = new Float32Array(grid * grid).fill(NaN);
+    const bankMask = new Uint8Array(grid * grid).fill(0);
+    const bankWeight = new Uint8Array(grid * grid).fill(0);
+
+    const eco = runComputeMapEcology({
+      heights,
+      gridSize: grid,
+      sizeM,
+      biomeMask: tpl.biomeMask,
+      bankMask,
+      bankWeight,
+      activeWaterSurface: activeWater,
+      waterSdf,
+      waterSdfSize: grid,
+      lat,
+      lon,
+      treeLineM: 3200,
+    });
+    const ecoMid = Math.floor(eco.size * 0.5);
+    expect(eco.forestTypes[ecoMid * eco.size + ecoMid]).toBe(FOREST_TYPE_PALM_COAST);
+    expect(eco.typeWeights[13]).toBe(255); // hotDesert channel drives dune sand shader
+    expect(eco.forestTypes[0]).toBe(0); // desert sand has zero forest type
+
+    const ff = buildForestFieldFromBiomeMaskPure({
+      lat,
+      lon,
+      sizeM,
+      halfM,
+      gridSize: grid,
+      spacingM: sizeM / (grid - 1),
+      heights,
+      activeWaterSurface: activeWater,
+      waterSdfSize: grid,
+      waterSdf,
+      biomeMask: tpl.biomeMask,
+      bankMask,
+      bankWeight,
+      treeLineM: 3200,
+    });
+    expect(ff.density[0]).toBe(0);
+
+    const baked = bakeTreesForMap({
+      seed: 3105,
+      sizeM,
+      halfM,
+      gridSize: grid,
+      heights,
+      activeWaterSurface: activeWater,
+      waterSdfSize: grid,
+      waterSdf,
+      bankWeight,
+      forestField: ff,
+      treeLineM: 3200,
+    });
+    expect(baked.totalTrees).toBeGreaterThan(40);
+    for (const cell of baked.cells) {
+      for (let i = 0; i < cell.count; i++) {
+        expect(isWarmPalmSpecies(cell.species[i])).toBe(true);
+      }
+    }
+
+    // 2. Verify OSM oasis mask (code = 3) creates an oasis palm grove even over pure sand imagery
+    const pureSandBiome = new Uint8Array(grid * grid).fill(BIOME_SAND);
+    const os = 32;
+    const osmOasisMask = new Uint8Array(os * os);
+    for (let oz = 12; oz <= 20; oz++) {
+      for (let ox = 12; ox <= 20; ox++) {
+        osmOasisMask[oz * os + ox] = 3;
+      }
+    }
+    const ffOsm = buildForestFieldFromBiomeMaskPure({
+      lat,
+      lon,
+      sizeM,
+      halfM,
+      gridSize: grid,
+      spacingM: sizeM / (grid - 1),
+      heights,
+      activeWaterSurface: activeWater,
+      waterSdfSize: grid,
+      waterSdf,
+      biomeMask: pureSandBiome,
+      bankMask,
+      bankWeight,
+      treeLineM: 3200,
+      orchardMask: osmOasisMask,
+      orchardMaskSize: os,
+    });
+    const osmCenterIdx = Math.floor(ffOsm.size * 0.5) * ffOsm.size + Math.floor(ffOsm.size * 0.5);
+    expect(ffOsm.forestType?.[osmCenterIdx]).toBe(FOREST_TYPE_PALM_COAST);
+    expect(ffOsm.density[osmCenterIdx]).toBeGreaterThan(100);
+    expect(ffOsm.density[0]).toBe(0);
   });
 });

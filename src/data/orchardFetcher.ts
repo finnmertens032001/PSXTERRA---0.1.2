@@ -15,7 +15,7 @@ function metersPerDegreeLon(latDeg: number): number {
   return METERS_PER_DEG_LAT * Math.cos((latDeg * Math.PI) / 180);
 }
 
-export type OrchardCropKind = 'olive' | 'orange' | 'other';
+export type OrchardCropKind = 'olive' | 'orange' | 'oasis' | 'other';
 
 export interface OrchardPolygon {
   id: number;
@@ -27,15 +27,27 @@ const DEFAULT_OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 const DEFAULT_TIMEOUT_MS = 6500;
 
 /**
- * Classifies OSM `landuse=orchard` tags (`trees`, `crop`, `produce`) into olive, orange, or other.
+ * Classifies OSM `landuse=orchard` / `natural=oasis` tags (`trees`, `crop`, `produce`) into olive, orange, oasis, or other.
  */
 export function classifyOrchardTags(tags: Record<string, string | undefined> | undefined): OrchardCropKind {
   if (!tags) return 'other';
-  const raw = [tags.trees, tags.crop, tags.produce, tags.species, tags['plant:genus']]
+  if (tags.natural === 'oasis' || tags.place === 'oasis') return 'oasis';
+  const raw = [tags.trees, tags.crop, tags.produce, tags.species, tags['plant:genus'], tags.name]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .join(' ')
     .toLowerCase();
   if (!raw) return 'other';
+  if (
+    raw.includes('date') ||
+    raw.includes('palm') ||
+    raw.includes('phoenix') ||
+    raw.includes('dactylifera') ||
+    raw.includes('palmier') ||
+    raw.includes('dattier') ||
+    raw.includes('oasis')
+  ) {
+    return 'oasis';
+  }
   if (
     raw.includes('olive') ||
     raw.includes('olea') ||
@@ -60,7 +72,7 @@ export function classifyOrchardTags(tags: Record<string, string | undefined> | u
 }
 
 /**
- * Builds the Overpass QL query string for `landuse=orchard` within the given geographic bbox.
+ * Builds the Overpass QL query string for `landuse=orchard` and `natural=oasis` within the given geographic bbox.
  */
 export function buildOrchardOverpassQuery(
   latMin: number,
@@ -74,6 +86,10 @@ export function buildOrchardOverpassQuery(
     `(` +
     `way["landuse"="orchard"](${bbox});` +
     `relation["landuse"="orchard"](${bbox});` +
+    `way["natural"="oasis"](${bbox});` +
+    `relation["natural"="oasis"](${bbox});` +
+    `way["landuse"="farmland"]["trees"~"palm|date|phoenix",i](${bbox});` +
+    `way["natural"="wood"]["trees"~"palm|date|phoenix",i](${bbox});` +
     `);` +
     `out tags geom;`
   );
@@ -153,8 +169,8 @@ export async function fetchOrchardsForArea(
 }
 
 /**
- * Rasterizes orchard polygons onto a square grid centered at (centerLat, centerLon) spanning `sizeM`:
- *  0 = none, 1 = olive grove, 2 = orange grove.
+ * Rasterizes orchard/oasis polygons onto a square grid centered at (centerLat, centerLon) spanning `sizeM`:
+ *  0 = none, 1 = olive grove, 2 = orange grove, 3 = palm oasis, 4 = generic orchard (oasis when in hot desert).
  */
 export function rasterizeOrchardsToMask(
   orchards: ReadonlyArray<OrchardPolygon>,
@@ -171,8 +187,8 @@ export function rasterizeOrchardsToMask(
   const mPerLon = Math.max(1000, metersPerDegreeLon(centerLat));
 
   for (const orch of orchards) {
-    if (orch.kind === 'other' || orch.polygon.length < 3) continue;
-    const code = orch.kind === 'olive' ? 1 : 2;
+    if (orch.polygon.length < 3) continue;
+    const code = orch.kind === 'olive' ? 1 : orch.kind === 'orange' ? 2 : orch.kind === 'oasis' ? 3 : 4;
     const pts = orch.polygon.map((p) => {
       const wx = (p.lon - centerLon) * mPerLon;
       const wz = -(p.lat - centerLat) * mPerLat;

@@ -10,7 +10,7 @@ import {
   computeLocalTreeLineM,
   sampleKrummholzPatchNoise,
 } from './alpineZones';
-import { estimateClimateWeights } from './climate';
+import { estimateClimateWeights, lookupClimateWeights } from './climate';
 import {
   computeOasisWeightFromWaterDist,
   OASIS_OUTER_MARGIN_MAX_M,
@@ -1393,8 +1393,35 @@ export function computeMapEcology(opts: {
     if (wDist[i] <= riverProtectDist) protectedMask[i] = 1;
   }
 
-  // 1. Merge tiny biome speckles (<~150 m across) while preserving riverbanks & macro satellite shapes
-  const cleanedBiome = removeSmallBiomePatches(rawBiome, n, cellM, minPatchAreaM2, protectedMask);
+  // Optional OSM oasis & desert orchard stamp (code 3 = explicit oasis/date-palm, code 4 = desert orchard)
+  const mapDesert01 = lookupClimateWeights(lat, opts.lon ?? 0).hotDesert;
+  const osmOasisArr = new Uint8Array(total);
+  if (opts.orchardMask && (opts.orchardMaskSize ?? 0) >= 2) {
+    const os = opts.orchardMaskSize as number;
+    for (let z = 0; z < n; z++) {
+      const oz = Math.min(os - 1, Math.round((z / Math.max(1, n - 1)) * (os - 1)));
+      for (let x = 0; x < n; x++) {
+        const i = z * n + x;
+        if (isWaterArr[i] || bankWArr[i] > 155) continue;
+        const ox = Math.min(os - 1, Math.round((x / Math.max(1, n - 1)) * (os - 1)));
+        const code = opts.orchardMask[oz * os + ox];
+        if (code === 3 || (code === 4 && mapDesert01 > 0.35)) {
+          osmOasisArr[i] = 1;
+          if (rawBiome[i] !== BIOME_ROCK) {
+            rawBiome[i] = BIOME_FOREST;
+          }
+          protectedMask[i] = 1;
+        }
+      }
+    }
+  }
+
+  // 1. Merge tiny biome speckles (<~150 m across, or <~45 m inside hot deserts so narrow wadi oases survive)
+  const effectiveMinPatchAreaM2 =
+    mapDesert01 > 0.35
+      ? Math.min(minPatchAreaM2, Math.max(cellM * cellM * 3.1, 2200))
+      : minPatchAreaM2;
+  const cleanedBiome = removeSmallBiomePatches(rawBiome, n, cellM, effectiveMinPatchAreaM2, protectedMask);
   // 2. Domain-warp borders for organic bays & fingers without straight grid steps
   const warpedBiomeMask = warpBiomeMaskBorders(cleanedBiome, n, sizeM, scale, seed, protectedMask);
 
@@ -1590,13 +1617,15 @@ export function computeMapEcology(opts: {
   const typeWeights = new Uint8Array(total * FOREST_WEIGHT_COUNT);
   // Distinguish genuine isolated oasis pockets inside desert from a uniform false-positive forest sheet
   let oasisLandCount = 0;
-  let oasisForestCount = 0;
+  let oasisVegCount = 0;
   for (let i = 0; i < total; i++) {
     if (isWaterArr[i]) continue;
     oasisLandCount++;
-    if (warpedBiomeMask[i] === BIOME_FOREST || isForest[i] === 1) oasisForestCount++;
+    if (warpedBiomeMask[i] === BIOME_FOREST || warpedBiomeMask[i] === BIOME_GRASS || isForest[i] === 1) {
+      oasisVegCount++;
+    }
   }
-  const hasDesertOasisContrast = oasisLandCount > 0 && oasisForestCount > 0 && oasisForestCount / oasisLandCount < 0.85;
+  const hasDesertOasisContrast = oasisLandCount > 0 && oasisVegCount > 0 && oasisVegCount / oasisLandCount < 0.96;
 
   const tmpW = new Float32Array(FOREST_WEIGHT_COUNT);
   const tmpTint: [number, number, number] = [1, 1, 1];
@@ -1726,20 +1755,24 @@ export function computeMapEcology(opts: {
       // Palm coast & desert oasis belt:
       //  1. Warm sandy ocean coasts & beaches
       //  2. Water margins inside hot deserts
-      //  3. Satellite-detected vegetation/forest patches inside hot deserts (e.g. Skoura / Draa Valley oases)
+      //  3. Satellite-detected vegetation/forest patches or OSM oasis polygons inside hot deserts (e.g. Skoura / Draa Valley)
       const isWarmShore =
         warmAny > 0.35 &&
         ((ecoOcean && wDist[i] < 64 && b === BIOME_SAND) || (bankArr[i] === BANK_SAND && wDist[i] < 54));
       const isDesertOasisWater =
         des01 > 0.35 && wDist[i] < OASIS_OUTER_MARGIN_MAX_M && altRatio < 0.78 && slopeDeg < 28;
+      const isOsmDesertOasis =
+        des01 > 0.35 && osmOasisArr[i] === 1 && altRatio < 0.78 && slopeDeg < 28;
       const isDesertOasisPatch =
         des01 > 0.35 &&
         hasDesertOasisContrast &&
-        (b === BIOME_FOREST || isForest[i] === 1) &&
+        (b === BIOME_FOREST || b === BIOME_GRASS || isForest[i] === 1) &&
         altRatio < 0.78 &&
         slopeDeg < 28;
-      const oasisRimWeight = isDesertOasisPatch
-        ? clamp(0.84 + smoothstep(-28, 32, sd) * 0.16, 0.74, 1.0)
+      const oasisRimWeight = isOsmDesertOasis || isDesertOasisPatch
+        ? b === BIOME_FOREST || isForest[i] === 1 || isOsmDesertOasis
+          ? clamp(0.84 + smoothstep(-28, 32, sd) * 0.16, 0.74, 1.0)
+          : 0.74
         : 0;
       const palm01 = Math.max(
         oasisRimWeight,

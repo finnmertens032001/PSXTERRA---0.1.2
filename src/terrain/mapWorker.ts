@@ -66,6 +66,8 @@ export type MapWorkerRequest =
       demTiles: Array<{ key: string; tile: DemTile }>;
       coarseDemTiles: Array<{ key: string; tile: DemTile }>;
       imageryTiles: Array<{ key: string; image: RgbaImage }>;
+      orchardMask?: Uint8Array;
+      orchardMaskSize?: number;
     }
   | {
       id: number;
@@ -115,6 +117,8 @@ interface CachedArea {
   previewOriginalHeights: Float32Array;
   previewBiomeMask: Uint8Array;
   flowAnalysis: FlowAnalysis;
+  orchardMask?: Uint8Array;
+  orchardMaskSize?: number;
   lastRivers: MapRiverPath[];
   lastLakes: ComputedLakeMesh[];
 }
@@ -276,6 +280,8 @@ function buildPreview(
     outSize: 128,
     sunnyGlades,
     mountainConiferGlades,
+    orchardMask: area.orchardMask,
+    orchardMaskSize: area.orchardMaskSize,
   });
 
   return {
@@ -381,6 +387,8 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         previewOriginalHeights,
         previewBiomeMask,
         flowAnalysis,
+        orchardMask: req.orchardMask,
+        orchardMaskSize: req.orchardMaskSize,
         lastRivers: [],
         lastLakes: [],
       };
@@ -630,6 +638,8 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         outSize: 256,
         sunnyGlades,
         mountainConiferGlades,
+        orchardMask: area.orchardMask,
+        orchardMaskSize: area.orchardMaskSize,
       });
       preview.ecology = cloneEcology(sharedEcology);
       preview.sunnyGlades = sunnyGlades;

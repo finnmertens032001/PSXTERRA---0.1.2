@@ -15,6 +15,7 @@ import type { WorldOrigin } from '../core/geo';
 import { clamp, lerp, smoothstep } from '../core/math';
 import type { RgbaImage } from '../data/types';
 import { estimateTreeLineM } from '../world/biomeEcology';
+import { applyAltitudeClimateOverride, lookupClimateWeights } from '../world/climate';
 import { sampleImageryMosaic } from './heightfield';
 import {
   BIOME_FOREST,
@@ -82,6 +83,7 @@ interface PixelFeatures {
   maxElev: number;
   treeLineM: number;
   nearOcean?: boolean;
+  hotDesert01?: number;
   stats: AreaImageStats;
 }
 
@@ -322,6 +324,7 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
   const elevSpan = Math.max(1, maxElev - minElev);
   const altRatio = elevM / Math.max(120, treeLineM);
   const belowTreeLine = altRatio < 1.0;
+  const isHotDesert = (p.hotDesert01 ?? 0) > 0.35 && altRatio < 0.84;
 
   // Deterministic pixel-independent slope fade above 45 deg below treeline (45..52 deg)
   const forestAllowedBySlope = slopeDeg <= 45;
@@ -369,9 +372,11 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
     }
   }
 
-  // 3. Clouds on lower / moderate terrain (filled later from nearby vegetation favoring forest)
-  const cloudLumCut = Math.max(195, stats.pLum95 - 8);
-  if (rawLum > cloudLumCut && sat < 0.18 && altRatio < 0.90 && slopeDeg < 26) {
+  // 3. Clouds on lower / moderate terrain (filled later from nearby terrain)
+  //    In hot deserts, avoid rejecting bright warm sand/salt flats as clouds.
+  const cloudLumCut = isHotDesert ? 226 : Math.max(195, stats.pLum95 - 8);
+  const cloudSatCut = isHotDesert ? 0.08 : 0.18;
+  if (rawLum > cloudLumCut && sat < cloudSatCut && altRatio < 0.90 && slopeDeg < 26) {
     return { code: BIOME_UNKNOWN, rule: 'cloud_reject' };
   }
 
@@ -410,11 +415,20 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
     return { code: BIOME_UNKNOWN, rule: 'deep_shadow_reject' };
   }
 
-  // 7. Vegetation (green, warm/autumn-tinted, and hillshade-recovered shaded forest!)
+  // 7. Vegetation (green, warm/autumn-tinted, hillshade-recovered forest, and arid oasis palms!)
   //    nExg = (2g - r - b)/(r+g+b) is invariant to brightness & catches warm Esri Austrian imagery
   //    where forest has r slightly above g (e.g. rgb 79,66,33 -> nExg=+0.11, nGB=+0.33).
   const isChlorophyllVeg = nExg > 0.05 && nGB > 0.07;
+  const isHotDesertOasisVeg =
+    isHotDesert &&
+    belowTreeLine &&
+    nExg > 0.028 &&
+    nGB > 0.048 &&
+    g >= r * 0.90 &&
+    g >= b + 2 &&
+    lum < Math.max(152, stats.pLum75 - 8);
   const isShadedHazyVeg =
+    !isHotDesert &&
     belowTreeLine &&
     nExg > 0.015 &&
     g >= r * 0.88 &&
@@ -422,6 +436,7 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
     (relLum < 0.58 || lum < 105) &&
     grainRatio >= 0.58;
   const isDarkGrainyForest =
+    !isHotDesert &&
     belowTreeLine &&
     nGB > 0.04 &&
     nGR > -0.16 &&
@@ -430,7 +445,7 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
     grainRatio >= 0.85 &&
     lum < 104;
 
-  if (isChlorophyllVeg || isShadedHazyVeg || isDarkGrainyForest) {
+  if (isChlorophyllVeg || isHotDesertOasisVeg || isShadedHazyVeg || isDarkGrainyForest) {
     // Above 45 deg fade band: keep rock only where slope becomes precipitous & smoother/brighter
     if (inSlopeFadeBand) {
       const fadeT = (slopeDeg - 45) / 7; // 0..1 across 45..52 deg
@@ -446,6 +461,11 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
     if (!stats.hasContrast) {
       // Uniform / synthetic low-contrast test fixture fallback
       isForest = lum < 96;
+    } else if (isHotDesert) {
+      // In bright desert imagery, palm canopy stands out darker/grainier than irrigated alfalfa plots
+      isForest =
+        forestAllowedBySlope &&
+        (lum < Math.max(114, stats.pLum50 * 0.74) || (grainRatio >= 0.72 && nExg > 0.04));
     } else {
       // Anchor vegetation luminance per area so dark scenes (Ceahlau, med=44) and bright scenes
       // (Hinterstoder, med=80) both separate dark canopy from lighter meadows consistently.
@@ -480,6 +500,30 @@ function classifyLandPixelWithRule(p: PixelFeatures): { code: BiomeCode; rule: s
       };
     }
     return { code: BIOME_GRASS, rule: 'veg_meadow' };
+  }
+
+  // 7b. Hot-desert non-vegetated terrain (works at any desert plateau altitude, e.g. Skoura 1180 m, Sahara 700 m)
+  if (isHotDesert) {
+    if ((slopeDeg >= 18 && sat < 0.16 && nExg < 0.035) || (slopeDeg > 34 && nExg < 0.04)) {
+      return { code: BIOME_ROCK, rule: 'desert_cliff_rock' };
+    }
+    if (
+      slopeDeg < 28 &&
+      nExg < 0.035 &&
+      rawR >= rawG - 2 &&
+      rawG >= rawB - 2 &&
+      rawLum >= 82 &&
+      (rawR - rawB >= 8 || sat >= 0.11)
+    ) {
+      return { code: BIOME_SAND, rule: 'hot_desert_sand' };
+    }
+    if (slopeDeg < 34 && nExg < 0.025 && rawR > rawG && rawG >= rawB) {
+      return { code: BIOME_SOIL, rule: 'hot_desert_soil' };
+    }
+    if (slopeDeg < 24 && nExg < 0.03) {
+      return { code: rawLum >= 118 ? BIOME_SAND : BIOME_SOIL, rule: 'hot_desert_regolith' };
+    }
+    return { code: BIOME_ROCK, rule: 'desert_slope_rock' };
   }
 
   // 8. Sand: STRICT — very bright, warm, flat ground at low altitude only!
@@ -542,6 +586,7 @@ function fillUnknownBiomeAndTint(
   size: number,
   spacingM: number,
   treeLineM: number,
+  hotDesertMask?: Uint8Array,
 ): void {
   const total = size * size;
   const counts = new Int32Array(7);
@@ -574,6 +619,7 @@ function fillUnknownBiomeAndTint(
     const z = (idx / size) | 0;
     const elevM = heights[idx];
     const belowTl = elevM < treeLineM * 0.98;
+    const isDes = hotDesertMask ? hotDesertMask[idx] === 1 : false;
     const xw = Math.max(0, x - 1);
     const xe = Math.min(size - 1, x + 1);
     const zn = Math.max(0, z - 1);
@@ -612,7 +658,27 @@ function fillUnknownBiomeAndTint(
 
     if (found > 0) {
       let bestCode: BiomeCode;
-      if (belowTl) {
+      if (isDes) {
+        // Hot desert: preserve sand/soil/rock without inflating neighboring oasis trees across desert plateaus
+        const sandScore = counts[BIOME_SAND] * 1.15;
+        const soilScore = counts[BIOME_SOIL] * 1.05;
+        const rockScore = counts[BIOME_ROCK] * (slopeDeg > 30 ? 1.25 : 0.90);
+        const forestScore = counts[BIOME_FOREST] * 0.95;
+        const grassScore = counts[BIOME_GRASS] * 0.95;
+        if (sandScore === 0 && soilScore === 0 && rockScore === 0 && forestScore === 0 && grassScore === 0) {
+          bestCode = slopeDeg > 34 ? BIOME_ROCK : BIOME_SAND;
+        } else if (sandScore >= soilScore && sandScore >= rockScore && sandScore >= forestScore && sandScore >= grassScore) {
+          bestCode = BIOME_SAND;
+        } else if (soilScore >= rockScore && soilScore >= forestScore && soilScore >= grassScore) {
+          bestCode = BIOME_SOIL;
+        } else if (rockScore >= forestScore && rockScore >= grassScore) {
+          bestCode = BIOME_ROCK;
+        } else if (forestScore >= grassScore) {
+          bestCode = BIOME_FOREST;
+        } else {
+          bestCode = BIOME_GRASS;
+        }
+      } else if (belowTl) {
         // Below treeline: NEVER fill unknown cells with sand/beach; favour vegetation (especially forest)
         const forestScore = counts[BIOME_FOREST] * 1.45;
         const grassScore = counts[BIOME_GRASS] * 1.0;
@@ -664,7 +730,7 @@ function fillUnknownBiomeAndTint(
     }
   }
 
-  // Fallback for any huge cloud-covered/missing area using elevation & slope (never sand or overwriting water)
+  // Fallback for any huge cloud-covered/missing area using elevation & slope (never sand outside desert, never overwriting water)
   for (let z = 0; z < size; z++) {
     const row = z * size;
     const zn = Math.max(0, z - 1);
@@ -677,8 +743,17 @@ function fillUnknownBiomeAndTint(
       const dhdx = (heights[row + xe] - heights[row + xw]) / Math.max(1, (xe - xw) * spacingM);
       const dhdz = (heights[zs * size + x] - heights[zn * size + x]) / Math.max(1, (zs - zn) * spacingM);
       const slopeDeg = (Math.atan(Math.hypot(dhdx, dhdz)) * 180) / Math.PI;
+      const isDes = hotDesertMask ? hotDesertMask[idx] === 1 : false;
       const belowTl = heights[idx] < treeLineM * 0.98;
-      if (belowTl) {
+      if (isDes) {
+        if (slopeDeg > 34) {
+          biome[idx] = BIOME_ROCK;
+          tintRgb[idx * 3] = 128; tintRgb[idx * 3 + 1] = 114; tintRgb[idx * 3 + 2] = 98;
+        } else {
+          biome[idx] = BIOME_SAND;
+          tintRgb[idx * 3] = 194; tintRgb[idx * 3 + 1] = 166; tintRgb[idx * 3 + 2] = 124;
+        }
+      } else if (belowTl) {
         if (slopeDeg > 46) {
           biome[idx] = BIOME_ROCK;
           tintRgb[idx * 3] = 124; tintRgb[idx * 3 + 1] = 118; tintRgb[idx * 3 + 2] = 110;
@@ -756,6 +831,8 @@ export function buildBiomeAndColorTemplate(
   const tplSpacingM = sizeM / (tplSize - 1);
   const half = sizeM * 0.5;
   const treeLineM = estimateTreeLineM(origin.lat);
+  const baseClimate = lookupClimateWeights(origin.lat, origin.lon);
+  const hotDesertMask = baseClimate.hotDesert > 0.35 ? new Uint8Array(tplTotal) : undefined;
 
   const tplHeights = new Float32Array(tplTotal);
   const tplValid = new Uint8Array(tplTotal);
@@ -1543,6 +1620,14 @@ export function buildBiomeAndColorTemplate(
         tplBiome[idx] = BIOME_UNKNOWN;
       } else {
         const relLum = (lum - stats.pLum10) / stats.lumRange;
+        const altRatioPx = tplHeights[idx] / Math.max(120, treeLineM);
+        const desPx =
+          baseClimate.hotDesert > 0.35
+            ? applyAltitudeClimateOverride(baseClimate, altRatioPx).hotDesert
+            : 0;
+        if (hotDesertMask && desPx > 0.35 && altRatioPx < 0.84) {
+          hotDesertMask[idx] = 1;
+        }
         tplBiome[idx] = classifyLandPixel({
           rawR,
           rawG,
@@ -1564,6 +1649,7 @@ export function buildBiomeAndColorTemplate(
           maxElev,
           treeLineM,
           nearOcean: nearOceanLand[idx] === 1,
+          hotDesert01: desPx,
           stats,
         }).code;
       }
@@ -1592,8 +1678,8 @@ export function buildBiomeAndColorTemplate(
   }
   tplBiome.set(dil);
 
-  // 7. Fill UNKNOWN biome & colour template cells (favouring forest below treeline, never sand, never overwriting confirmed ocean)
-  fillUnknownBiomeAndTint(tplBiome, tplRawRgb, tplHeights, tplSize, tplSpacingM, treeLineM);
+  // 7. Fill UNKNOWN biome & colour template cells (favouring forest below treeline outside hot deserts, never overwriting confirmed ocean)
+  fillUnknownBiomeAndTint(tplBiome, tplRawRgb, tplHeights, tplSize, tplSpacingM, treeLineM, hotDesertMask);
   // Keep oceanMask in sync if isolated interior speckles inside ocean were filled as BIOME_WATER
   for (let i = 0; i < tplTotal; i++) {
     if (tplBiome[i] === BIOME_WATER) {
