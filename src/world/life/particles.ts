@@ -123,7 +123,7 @@ export class AmbientParticles {
     nightFactor: number,
     weather: WeatherState,
   ): void {
-    this.points.visible = enabled && nightFactor < 0.42;
+    this.points.visible = enabled && nightFactor < 0.42 && weather.precipAmount < 0.16;
     if (!this.points.visible) return;
 
     this.mat.uniforms.uTime.value = elapsed;

@@ -119,6 +119,8 @@ export class HeightfieldWorld {
   private waterMat: THREE.MeshLambertMaterial | null = null;
   private readonly waterSkyColor = { value: new THREE.Color(0x94b2ca) };
   private readonly waterNightFactor = { value: 0 };
+  private readonly waterRainIntensity = { value: 0 };
+  private readonly waterWindSpeed = { value: 1.0 };
   private reedMesh: THREE.InstancedMesh | null = null;
   private sedgeMesh: THREE.InstancedMesh | null = null;
   private driftwoodMesh: THREE.InstancedMesh | null = null;
@@ -589,6 +591,8 @@ export class HeightfieldWorld {
       shader.uniforms.uUnderwaterNight = this.shared.uUnderwaterNight;
       shader.uniforms.uWaterSkyColor = this.waterSkyColor;
       shader.uniforms.uWaterNightFactor = this.waterNightFactor;
+      shader.uniforms.uWaterRainIntensity = this.waterRainIntensity;
+      shader.uniforms.uWaterWindSpeed = this.waterWindSpeed;
       shader.uniforms.uHasWaterDepthMap = { value: hasDepthTex };
       shader.uniforms.uWaterDepthMap = { value: depthTexForWater };
       shader.uniforms.uWorldSizeM = { value: data.sizeM };
@@ -612,10 +616,17 @@ export class HeightfieldWorld {
           uniform float uUnderwaterNight;
           uniform vec3 uWaterSkyColor;
           uniform float uWaterNightFactor;
+          uniform float uWaterRainIntensity;
+          uniform float uWaterWindSpeed;
           uniform float uHasWaterDepthMap;
           uniform sampler2D uWaterDepthMap;
           uniform float uWorldSizeM;
           varying vec3 vHfWaterWorldPos;
+          float waterHash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+          }
           float bayer4Water(vec2 p) {
             vec2 c = floor(mod(p, 4.0));
             float b = mod(c.x + c.y * 2.0, 2.0) * 8.0
@@ -698,6 +709,30 @@ export class HeightfieldWorld {
             waterAlpha = mix(waterAlpha, 1.0, smoothstep(8.5, 14.5, depthM));
             // Grazing Fresnel angle also increases opacity like real water
             waterAlpha = clamp(max(waterAlpha, 0.58 + wFresnel * 0.42), 0.42, 1.0);
+
+            // Rain darkening + wind-chop contrast + expanding concentric raindrop ripples
+            float rainAmt = clamp(uWaterRainIntensity, 0.0, 1.0);
+            float chopBoost = clamp((uWaterWindSpeed - 1.0) * 0.22, 0.0, 0.45);
+            baseWater *= mix(1.0, 0.78, rainAmt * 0.85 + chopBoost * 0.35);
+            if (rainAmt > 0.03) {
+              float wDist = length(cameraPosition.xz - vHfWaterWorldPos.xz);
+              float ripFade = 1.0 - smoothstep(18.0, 72.0, wDist);
+              if (ripFade > 0.01) {
+                vec2 rCell = vHfWaterWorldPos.xz * 1.15;
+                vec2 rId = floor(rCell);
+                vec2 rF = fract(rCell);
+                float h1 = waterHash21(rId);
+                float h2 = waterHash21(rId + vec2(17.3, 43.7));
+                float rSpeed = 1.35 + rainAmt * 1.2;
+                float rPhase = fract(uUnderwaterTime * rSpeed + h1);
+                vec2 center = vec2(0.22 + h2 * 0.56, 0.22 + fract(h1 * 7.13) * 0.56);
+                float rd = length(rF - center);
+                float ringR = rPhase * 0.44;
+                float ring = smoothstep(0.055, 0.0, abs(rd - ringR)) * (1.0 - rPhase);
+                float dropActive = step(1.0 - rainAmt * 0.82, fract(h1 * 13.7 + h2 * 5.3));
+                baseWater += vec3(0.22, 0.27, 0.31) * ring * dropActive * rainAmt * ripFade * (1.0 - uWaterNightFactor * 0.65);
+              }
+            }
 
             diffuseColor.rgb = baseWater;
             diffuseColor.a = waterAlpha;
@@ -785,9 +820,11 @@ export class HeightfieldWorld {
     }
   }
 
-  setWaterLighting(skyHex: number, nightFactor: number): void {
+  setWaterLighting(skyHex: number, nightFactor: number, rainIntensity = 0, windSpeed = 1.0): void {
     this.waterSkyColor.value.setHex(skyHex);
     this.waterNightFactor.value = clamp(nightFactor, 0, 1);
+    this.waterRainIntensity.value = clamp(rainIntensity, 0, 1);
+    this.waterWindSpeed.value = Math.max(0.2, windSpeed);
   }
 
   private buildReedTufts(data: GeneratedMapData): void {
@@ -902,19 +939,92 @@ export class HeightfieldWorld {
 
     const dummy = new THREE.Object3D();
 
+    const patchShorePlantWind = (
+      mat: THREE.MeshLambertMaterial,
+      swayAmp: number,
+      keyTag: string,
+    ): THREE.MeshLambertMaterial => {
+      mat.customProgramCacheKey = () => `psx-shore-wind-v2-${keyTag}`;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWeatherTime = this.shared.uWeatherTime;
+        shader.uniforms.uWindDir = this.shared.uWindDir;
+        shader.uniforms.uWindStrength = this.shared.uWindStrength;
+        shader.uniforms.uWetness = this.shared.uWetness;
+        shader.uniforms.uSwayAmp = { value: swayAmp };
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uWeatherTime;
+            uniform vec2 uWindDir;
+            uniform float uWindStrength;
+            uniform float uSwayAmp;`,
+          )
+          .replace(
+            '#include <project_vertex>',
+            `vec4 wPos4 = vec4(transformed, 1.0);
+            #ifdef USE_INSTANCING
+              wPos4 = instanceMatrix * wPos4;
+            #endif
+            float _sWeight = pow(clamp(uv.y, 0.0, 1.0), 1.45);
+            if (_sWeight > 0.001 && uSwayAmp > 0.0001) {
+              vec2 _sXZ = wPos4.xz;
+              float _sScaleY = 1.0;
+              #ifdef USE_INSTANCING
+                _sXZ = instanceMatrix[3].xz;
+                _sScaleY = clamp(length(instanceMatrix[1].xyz), 0.48, 2.2);
+              #endif
+              float _sPhase = _sXZ.x * 0.14 + _sXZ.y * 0.19;
+              float _sWind = min(uWindStrength, 0.90 + max(0.0, uWindStrength - 0.90) * 0.48);
+              float _sWave = sin(_sXZ.x * 0.12 + _sXZ.y * 0.10 - uWeatherTime * (1.50 + _sWind * 0.65));
+              float _sGust = sin(uWeatherTime * (1.75 + _sWind * 0.45) + _sPhase) * 0.46
+                + sin(uWeatherTime * (3.40 + _sWind * 0.55) + _sPhase * 1.7) * 0.24
+                + _sWave * 0.48;
+              float _sLean = smoothstep(0.55, 2.6, uWindStrength) * 0.26;
+              float _sSway = (_sGust * _sWind + _sLean) * _sWeight * _sScaleY * uSwayAmp;
+              vec2 _sPerp = vec2(-uWindDir.y, uWindDir.x);
+              float _sCross = sin(uWeatherTime * 2.5 + _sPhase * 2.1) * 0.18 * _sWeight * _sScaleY * uSwayAmp * _sWind;
+              wPos4.x += uWindDir.x * _sSway + _sPerp.x * _sCross;
+              wPos4.z += uWindDir.y * _sSway + _sPerp.y * _sCross;
+              wPos4.y -= abs(_sSway) * 0.14;
+            }
+            vec4 mvPosition = modelViewMatrix * wPos4;
+            gl_Position = projectionMatrix * mvPosition;`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uWetness;`,
+          )
+          .replace(
+            '#include <alphatest_fragment>',
+            `#include <alphatest_fragment>
+            if (uWetness > 0.01) {
+              diffuseColor.rgb *= mix(1.0, 0.79, clamp(uWetness, 0.0, 1.0));
+            }`,
+          );
+      };
+      return mat;
+    };
+
     if (reedCandidates.length > 0) {
       const bladeGeo = new THREE.PlaneGeometry(1.1, 1.85, 1, 1);
       bladeGeo.translate(0, 0.88, 0);
-      const bladeMat = this.foliageTex
-        ? new THREE.MeshLambertMaterial({
-            map: this.foliageTex.shoreReed,
-            alphaTest: 0.45,
-            side: THREE.DoubleSide,
-          })
-        : new THREE.MeshLambertMaterial({
-            color: 0x7a8a44,
-            side: THREE.DoubleSide,
-          });
+      const bladeMat = patchShorePlantWind(
+        this.foliageTex
+          ? new THREE.MeshLambertMaterial({
+              map: this.foliageTex.shoreReed,
+              alphaTest: 0.45,
+              side: THREE.DoubleSide,
+            })
+          : new THREE.MeshLambertMaterial({
+              color: 0x7a8a44,
+              side: THREE.DoubleSide,
+            }),
+        0.125,
+        'reed',
+      );
       this.reedMesh = new THREE.InstancedMesh(bladeGeo, bladeMat, reedCandidates.length * 2);
       this.reedMesh.castShadow = false;
       this.reedMesh.receiveShadow = true;
@@ -936,16 +1046,20 @@ export class HeightfieldWorld {
     if (sedgeCandidates.length > 0) {
       const sedgeGeo = new THREE.PlaneGeometry(1.0, 1.0, 1, 1);
       sedgeGeo.translate(0, 0.48, 0);
-      const sedgeMat = this.foliageTex
-        ? new THREE.MeshLambertMaterial({
-            map: this.foliageTex.sedge,
-            alphaTest: 0.45,
-            side: THREE.DoubleSide,
-          })
-        : new THREE.MeshLambertMaterial({
-            color: 0x6b7c3e,
-            side: THREE.DoubleSide,
-          });
+      const sedgeMat = patchShorePlantWind(
+        this.foliageTex
+          ? new THREE.MeshLambertMaterial({
+              map: this.foliageTex.sedge,
+              alphaTest: 0.45,
+              side: THREE.DoubleSide,
+            })
+          : new THREE.MeshLambertMaterial({
+              color: 0x6b7c3e,
+              side: THREE.DoubleSide,
+            }),
+        0.105,
+        'sedge',
+      );
       this.sedgeMesh = new THREE.InstancedMesh(sedgeGeo, sedgeMat, sedgeCandidates.length * 2);
       this.sedgeMesh.castShadow = false;
       this.sedgeMesh.receiveShadow = true;
@@ -1087,7 +1201,8 @@ export class HeightfieldWorld {
   update(playerX: number, playerZ: number, dt: number): void {
     if (!this.map) return;
     if (this.waterMat?.map) {
-      this.waterMat.map.offset.y = (this.waterMat.map.offset.y - dt * 0.12) % 1;
+      const windMul = 1.0 + Math.max(0, this.waterWindSpeed.value - 0.8) * 0.42;
+      this.waterMat.map.offset.y = (this.waterMat.map.offset.y - dt * 0.12 * windMul) % 1;
     }
 
     // Recompute target LODs whenever player moves > 20 m (or immediately at spawn)

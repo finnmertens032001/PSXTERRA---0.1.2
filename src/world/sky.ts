@@ -16,6 +16,7 @@ import { SkyDome } from './sky/skyDome';
 import { StarField } from './sky/stars';
 import { computeNightLighting, lerpHex } from './nightLighting';
 import type { WeatherState } from './weather';
+import { clamp } from '../core/math';
 
 export class SkySystem {
   private readonly group = new THREE.Group();
@@ -90,9 +91,31 @@ export class SkySystem {
     this.group.position.copy(cameraPos);
     this.sunDir.set(cel.sunDir.x, cel.sunDir.y, cel.sunDir.z);
     const nl = computeNightLighting(cel, weather.cloudCoverage);
-    const effZenith = lerpHex(pal.zenith, nl.skyZenithHex, cel.nightFactor);
-    const effHorizon = lerpHex(pal.horizon, nl.skyHorizonHex, cel.nightFactor);
-    this.dome.update(pal, cel, effZenith, effHorizon);
+    let effZenith = lerpHex(pal.zenith, nl.skyZenithHex, cel.nightFactor);
+    let effHorizon = lerpHex(pal.horizon, nl.skyHorizonHex, cel.nightFactor);
+
+    const isDryDistant = weather.activeKind === 'distant_thunder';
+    const overcastAmt = isDryDistant
+      ? 0
+      : clamp(Math.max(weather.precipAmount * 1.12, weather.stormIntensity * 0.95), 0, 1);
+    if (overcastAmt > 0.01) {
+      const snowShare = clamp(
+        weather.localSnowFactor * (weather.precipAmount > 0.05 ? 1 : weather.snowModeBlend),
+        0,
+        1,
+      );
+      const rainStageHex = lerpHex(0x64707d, 0x1b202a, clamp(weather.stormIntensity, 0, 1));
+      const rainHorizHex = lerpHex(0x7d8895, 0x262c37, clamp(weather.stormIntensity, 0, 1));
+      const snowZenHex = 0x7e8a98;
+      const snowHorizHex = 0x9aa6b4;
+      const dayKeep = 1 - cel.nightFactor * 0.85;
+      const overcastZenHex = lerpHex(rainStageHex, snowZenHex, snowShare);
+      const overcastHorHex = lerpHex(rainHorizHex, snowHorizHex, snowShare);
+      effZenith = lerpHex(effZenith, overcastZenHex, clamp(overcastAmt * 0.92 * dayKeep, 0, 0.94));
+      effHorizon = lerpHex(effHorizon, overcastHorHex, clamp(overcastAmt * 0.86 * dayKeep, 0, 0.90));
+    }
+
+    this.dome.update(pal, cel, effZenith, effHorizon, overcastAmt);
     this.stars.update(elapsed, cel.nightFactor, cfg.ENABLE_STARS, cfg.ENABLE_MILKY_WAY, nl.moonGlow);
     this.clouds.update(
       dt,

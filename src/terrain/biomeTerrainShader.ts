@@ -85,6 +85,7 @@ export function createBiomeTerrainMaterial(
     shader.uniforms.uSnowEnabled = shared.uSnowEnabled;
     shader.uniforms.uSnowLineM = shared.uSnowLineM;
     shader.uniforms.uSnowSeed = shared.uSnowSeed;
+    shader.uniforms.uWetness = shared.uWetness;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -152,6 +153,7 @@ export function createBiomeTerrainMaterial(
         uniform float uSnowEnabled;
         uniform float uSnowLineM;
         uniform float uSnowSeed;
+        uniform float uWetness;
         varying vec3 vBiomeWorldPos;
         varying vec3 vBiomeWorldNormal;
 
@@ -944,6 +946,17 @@ export function createBiomeTerrainMaterial(
             float maskFar = ecoWFar * ecoFarCanopy * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);
             col = mix(col, forestFarTone, maskFar * 0.38);
           }
+        }
+
+        // Rain wetness: dampens and deepens rock, soil, bark litter & grass; snow stays softly crisp
+        if (uWetness > 0.01) {
+          float nonSnow = 1.0 - smoothstep(0.20, 0.78, snowMask);
+          float wAmt = clamp(uWetness, 0.0, 1.0) * nonSnow;
+          float dampDark = mix(0.76, 0.64, clamp(cliffMask + bankFactor * 0.6, 0.0, 1.0));
+          col *= mix(1.0, dampDark, wAmt * 0.78);
+          float wetUp = smoothstep(0.55, 0.96, max(0.0, hfNorm.y));
+          float dampSheen = pow(max(0.0, dot(normalize(cameraPosition - vBiomeWorldPos), vec3(0.0, 1.0, 0.0))), 2.4);
+          col += vec3(0.032, 0.042, 0.052) * wetUp * dampSheen * wAmt * (1.0 - smoothstep(40.0, 180.0, camDist));
         }
 
         diffuseColor.rgb *= max(col, vec3(0.03));`,

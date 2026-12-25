@@ -16,6 +16,11 @@ export class AmbienceAudio {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private waterGain: GainNode | null = null;
+  private rainGain: GainNode | null = null;
+  private rainLowFilter: BiquadFilterNode | null = null;
+  private rainHighGain: GainNode | null = null;
+  private snowWindGain: GainNode | null = null;
+  private snowWindFilter: BiquadFilterNode | null = null;
   private underwaterGain: GainNode | null = null;
   private gladePadGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -94,6 +99,48 @@ export class AmbienceAudio {
       waterSrc.start();
       this.waterGain = waterGain;
 
+      // Looping rainfall body (warm low/mid wash) + patter shimmer (routed through underwater lowpass)
+      const rainSrc = ctx.createBufferSource();
+      rainSrc.buffer = buf;
+      rainSrc.loop = true;
+      const rainLowFilter = ctx.createBiquadFilter();
+      rainLowFilter.type = 'lowpass';
+      rainLowFilter.frequency.value = 1800;
+      const rainGain = ctx.createGain();
+      rainGain.gain.value = 0;
+      rainSrc.connect(rainLowFilter).connect(rainGain).connect(envFilter);
+      rainSrc.start();
+      this.rainLowFilter = rainLowFilter;
+      this.rainGain = rainGain;
+
+      const rainHighSrc = ctx.createBufferSource();
+      rainHighSrc.buffer = buf;
+      rainHighSrc.loop = true;
+      const rainHighFilter = ctx.createBiquadFilter();
+      rainHighFilter.type = 'bandpass';
+      rainHighFilter.frequency.value = 4200;
+      rainHighFilter.Q.value = 0.7;
+      const rainHighGain = ctx.createGain();
+      rainHighGain.gain.value = 0;
+      rainHighSrc.connect(rainHighFilter).connect(rainHighGain).connect(envFilter);
+      rainHighSrc.start(0, 0.7);
+      this.rainHighGain = rainHighGain;
+
+      // Soft muffled whistling air layer for snowfall / mountain blizzard
+      const snowSrc = ctx.createBufferSource();
+      snowSrc.buffer = buf;
+      snowSrc.loop = true;
+      const snowWindFilter = ctx.createBiquadFilter();
+      snowWindFilter.type = 'bandpass';
+      snowWindFilter.frequency.value = 580;
+      snowWindFilter.Q.value = 2.1;
+      const snowWindGain = ctx.createGain();
+      snowWindGain.gain.value = 0;
+      snowSrc.connect(snowWindFilter).connect(snowWindGain).connect(envFilter);
+      snowSrc.start(0, 1.15);
+      this.snowWindFilter = snowWindFilter;
+      this.snowWindGain = snowWindGain;
+
       // Looping low submerged rumble (only audible underwater)
       const uwSrc = ctx.createBufferSource();
       uwSrc.buffer = buf;
@@ -170,20 +217,40 @@ export class AmbienceAudio {
     nightFactor: number,
     waterDistM: number,
     gladeAura = 0,
+    rainIntensity = 0,
+    snowIntensity = 0,
+    stormIntensity = 0,
   ): void {
     if (!this.unlocked || !this.ctx || !this.enabled || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const calm = Math.max(0, Math.min(1, gladeAura));
+    const rain = Math.max(0, Math.min(1, rainIntensity));
+    const snow = Math.max(0, Math.min(1, snowIntensity));
+    const storm = Math.max(0, Math.min(1, stormIntensity));
 
     if (this.windGain && this.windFilter) {
-      const calmWind = windSpeed * (1 - calm * 0.58);
-      const wg = Math.min(0.24, 0.04 + calmWind * 0.07);
+      const calmWind = windSpeed * (1 - calm * 0.55);
+      const wg = Math.min(0.32, 0.04 + calmWind * 0.068 + storm * 0.045);
       this.windGain.gain.setTargetAtTime(wg, now, 0.28);
-      this.windFilter.frequency.setTargetAtTime(240 + calmWind * 210, now, 0.3);
+      this.windFilter.frequency.setTargetAtTime(220 + calmWind * 215 + storm * 120, now, 0.3);
+    }
+
+    if (this.rainGain && this.rainLowFilter && this.rainHighGain) {
+      const rg = rain * (0.19 + storm * 0.07);
+      this.rainGain.gain.setTargetAtTime(rg, now, 0.32);
+      this.rainLowFilter.frequency.setTargetAtTime(1150 + rain * 1550, now, 0.35);
+      this.rainHighGain.gain.setTargetAtTime(rain * rain * 0.085, now, 0.32);
+    }
+
+    if (this.snowWindGain && this.snowWindFilter) {
+      const sg = snow * Math.min(1, 0.35 + windSpeed * 0.32) * 0.14;
+      this.snowWindGain.gain.setTargetAtTime(sg, now, 0.45);
+      this.snowWindFilter.frequency.setTargetAtTime(420 + windSpeed * 185, now, 0.5);
     }
 
     if (this.gladePadGain) {
-      this.gladePadGain.gain.setTargetAtTime(calm * (1 - nightFactor) * 0.042, now, 0.6);
+      const gladeWeather = 1 - Math.min(1, rain * 1.4 + snow * 0.8 + storm * 0.8);
+      this.gladePadGain.gain.setTargetAtTime(calm * (1 - nightFactor) * gladeWeather * 0.042, now, 0.6);
     }
 
     if (this.waterGain) {
@@ -191,8 +258,11 @@ export class AmbienceAudio {
       this.waterGain.gain.setTargetAtTime(near * near * 0.22, now, 0.2);
     }
 
+    // Silence wildlife during heavy rain, snowstorms, or strong thunder
+    const quietWeather = rain > 0.32 || snow > 0.42 || storm > 0.5;
+
     // Occasional birdsong during daylight (slightly warmer & livelier inside Sunny Glade at Golden Hour)
-    if (nightFactor < 0.35) {
+    if (nightFactor < 0.35 && !quietWeather) {
       this.birdTimer -= dt * (1 + calm * 0.65);
       if (this.birdTimer <= 0) {
         this.birdTimer = (calm > 0.3 ? 1.8 : 2.6) + Math.random() * (calm > 0.3 ? 3.2 : 5.2);
@@ -201,12 +271,83 @@ export class AmbienceAudio {
     }
 
     // Soft rhythmic crickets at night
-    if (nightFactor > 0.52) {
+    if (nightFactor > 0.52 && !quietWeather) {
       this.cricketTimer -= dt;
       if (this.cricketTimer <= 0) {
         this.cricketTimer = 0.55 + Math.random() * 0.9;
         this.playCricketPulse();
       }
+    }
+  }
+
+  /**
+   * Synthesized thunder: close lightning has a sharp cracking snap + booming roll,
+   * while distant thunder rolls low and soft across the horizon with no crack.
+   */
+  playThunder(intensity = 0.8, distance01 = 0.5, isDistant = false): void {
+    if (!this.unlocked || !this.ctx || !this.noiseBuffer || !this.masterGain || !this.enabled) return;
+    if (this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dest = this.envFilter ?? this.masterGain;
+    const k = Math.max(0.2, Math.min(1, intensity));
+    const d = Math.max(0, Math.min(1, distance01));
+    const far = isDistant || d >= 0.55;
+
+    // Deep low-pass rolling rumble
+    const rumbleDur = far ? 4.2 + Math.random() * 1.8 : 2.8 + Math.random() * 1.5;
+    const rSrc = this.ctx.createBufferSource();
+    rSrc.buffer = this.noiseBuffer;
+    rSrc.loop = true;
+    const rFilter = this.ctx.createBiquadFilter();
+    rFilter.type = 'lowpass';
+    const startCut = far ? 220 + (1 - d) * 140 : 620 - d * 240;
+    rFilter.frequency.setValueAtTime(Math.max(130, startCut), now);
+    rFilter.frequency.exponentialRampToValueAtTime(far ? 78 : 95, now + rumbleDur);
+    rFilter.Q.value = far ? 0.85 : 1.1;
+
+    const rGain = this.ctx.createGain();
+    const peak = (far ? 0.28 : 0.42) * k * (1 - d * 0.35);
+    const attack = far ? 0.45 + Math.random() * 0.35 : 0.045;
+    rGain.gain.setValueAtTime(0.001, now);
+    rGain.gain.linearRampToValueAtTime(peak, now + attack);
+    // Secondary rolling swell for realistic echo off ridges
+    const echoAt = now + attack + 0.55 + Math.random() * 0.45;
+    rGain.gain.linearRampToValueAtTime(peak * 0.48, echoAt - 0.22);
+    rGain.gain.linearRampToValueAtTime(peak * 0.72, echoAt);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + rumbleDur);
+
+    rSrc.connect(rFilter).connect(rGain).connect(dest);
+    rSrc.start(now, Math.random() * 1.4, rumbleDur + 0.15);
+
+    // Close strike crack + mid slap (omitted for distant sheet thunder)
+    if (!far) {
+      const cSrc = this.ctx.createBufferSource();
+      cSrc.buffer = this.noiseBuffer;
+      const cFilter = this.ctx.createBiquadFilter();
+      cFilter.type = 'bandpass';
+      cFilter.frequency.setValueAtTime(1650 - d * 700, now);
+      cFilter.frequency.exponentialRampToValueAtTime(220, now + 0.42);
+      cFilter.Q.value = 0.65;
+      const cGain = this.ctx.createGain();
+      const cPeak = 0.32 * k * (1 - d * 0.6);
+      cGain.gain.setValueAtTime(0.001, now);
+      cGain.gain.linearRampToValueAtTime(cPeak, now + 0.012);
+      cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      cSrc.connect(cFilter).connect(cGain).connect(dest);
+      cSrc.start(now, Math.random() * 1.2, 0.52);
+
+      // Sub-bass pressure punch
+      const sub = this.ctx.createOscillator();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(76, now);
+      sub.frequency.exponentialRampToValueAtTime(32, now + 0.42);
+      const subG = this.ctx.createGain();
+      subG.gain.setValueAtTime(0.001, now);
+      subG.gain.linearRampToValueAtTime(0.22 * k * (1 - d * 0.5), now + 0.025);
+      subG.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      sub.connect(subG).connect(dest);
+      sub.start(now);
+      sub.stop(now + 0.5);
     }
   }
 

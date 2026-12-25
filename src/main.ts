@@ -11,7 +11,7 @@ import './index.css';
 import { AmbienceAudio, type FootstepSurface } from './audio/ambience';
 import { CONFIG } from './config';
 import { createWorldOrigin } from './core/geo';
-import { clamp, lerp } from './core/math';
+import { clamp, lerp, smoothstep } from './core/math';
 import { fbm2D, hash1D } from './core/noise';
 import { PostProcessPass } from './style/postProcess';
 import { createPsxSharedUniforms } from './style/psxShaderChunks';
@@ -61,12 +61,15 @@ import {
   type SunnyGladeSite,
 } from './world/sunnyGlade';
 import { UnderwaterFx } from './world/underwaterFx';
+import { computeLocalSnowBlend } from './world/weather';
+import { WeatherFxSystem } from './world/weatherFx';
 import { WorldBorder } from './world/worldBorder';
 import { WorldManager } from './world/worldManager';
 import { PlayerControls } from './player/controls';
 import { stepPlayer, type ForestCollisionEnv, type PlayerState } from './player/collision';
 import { CLOUD_CAMERA_FAR_M, resolveCloudCameraNearFar } from './world/sky/cloudSystem';
 import { BiomeTeleportPanel } from './ui/biomeTeleportPanel';
+import { WeatherPanel } from './ui/weatherPanel';
 import { HotbarUI } from './ui/hotbar';
 import { MainMenu } from './ui/mainMenu';
 import { OptionsPanel, type OptionsChangeMeta } from './ui/optionsPanel';
@@ -196,6 +199,7 @@ const _nightAmbientSky = new THREE.Color(0x0e1424);
 const _nightAmbientGround = new THREE.Color(0x030407);
 const _activeLightDir = new THREE.Vector3(0.4, 0.7, 0.3);
 const underwaterFx = new UnderwaterFx(scene);
+const weatherFx = new WeatherFxSystem(scene, sampler);
 const torch = new TorchSystem(scene);
 const placedTorches = new PlacedTorchManager(
   scene,
@@ -247,7 +251,7 @@ const controls = new PlayerControls(renderer.domElement, (locked) => {
       ignoreNextUnlockPause = false;
       return;
     }
-    if (!optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen()) {
+    if (!optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen()) {
       openPauseMenu();
     }
   }
@@ -543,11 +547,12 @@ function refreshBiomePanelDistances(): void {
 const biomePanel = new BiomeTeleportPanel(hudRoot, {
   onOpenChange: (open) => {
     if (open) {
+      weatherPanel.setOpen(false);
       releasePointerLockSilently();
       controls.enabled = false;
       controls.clearInputs();
       refreshBiomePanelDistances();
-    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen()) {
+    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !weatherPanel.isOpen()) {
       controls.enabled = true;
       prevMs = performance.now();
     }
@@ -638,6 +643,48 @@ const biomePanel = new BiomeTeleportPanel(hudRoot, {
       target.distanceM < 1000 ? `${Math.round(target.distanceM)}m` : `${(target.distanceM / 1000).toFixed(1)}km`;
     biomePanel.setStatus(`Teleported to ${target.label} (${distTag})`);
     refreshBiomePanelDistances();
+  },
+});
+
+function refreshWeatherPanelState(): void {
+  const ws = world.weather.getState();
+  weatherPanel.syncState({
+    mode: ws.mode,
+    activeKind: ws.activeKind,
+    intensityTarget: ws.intensityTarget,
+    precipAmount: ws.precipAmount,
+    localSnowFactor: ws.localSnowFactor,
+    windSpeed: ws.windSpeed,
+    wetness: ws.wetness,
+  });
+}
+
+// Hidden weather selector panel (toggled quietly with P; intentionally unlisted everywhere)
+const weatherPanel = new WeatherPanel(hudRoot, {
+  onOpenChange: (open) => {
+    if (open) {
+      biomePanel.setOpen(false);
+      releasePointerLockSilently();
+      controls.enabled = false;
+      controls.clearInputs();
+      refreshWeatherPanelState();
+    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen()) {
+      controls.enabled = true;
+      prevMs = performance.now();
+    }
+  },
+  onSelectMode: (mode) => {
+    world.weather.setMode(mode);
+    refreshWeatherPanelState();
+  },
+  onIntensityChange: (intensity01) => {
+    world.weather.setIntensity(intensity01);
+    refreshWeatherPanelState();
+  },
+  onTriggerThunder: () => {
+    const ws = world.weather.getState();
+    const distant = ws.activeKind === 'distant_thunder';
+    world.weather.triggerLightning(distant ? true : undefined);
   },
 });
 
@@ -821,6 +868,7 @@ function openPauseMenu(): void {
   controls.enabled = false;
   controls.clearInputs();
   biomePanel.setOpen(false);
+  weatherPanel.setOpen(false);
   releasePointerLockSilently();
   pauseMenu.show(currentMapMeta?.name ?? getDefaultSaveName());
 }
@@ -832,6 +880,7 @@ function resumeGame(): void {
   optionsPanel.hide();
   loadMapPanel.hide();
   biomePanel.setOpen(false);
+  weatherPanel.setOpen(false);
   controls.enabled = true;
   controls.suppressMouseActions(240);
   prevMs = performance.now();
@@ -844,6 +893,7 @@ function unloadActiveWorld(): void {
   needsPausedRender = false;
   pauseMenu.hide();
   biomePanel.setOpen(false);
+  weatherPanel.setOpen(false);
   torchHintEl.classList.add('hidden');
   placedTorches.clear();
   lastAimEval = _emptyAimEval;
@@ -882,6 +932,7 @@ function showScreen(next: AppScreen): void {
   if (next !== 'game') {
     paused = false;
     biomePanel.setOpen(false);
+    weatherPanel.setOpen(false);
   }
   fpsReadout.classList.toggle('hidden', !userOptions.graphics.showFps || next !== 'game');
   hotbar.setVisible(next === 'game');
@@ -1177,10 +1228,10 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   renderWorldFrame(0);
 }
 
-// Approved hotkeys only: F (fly in controls), Esc (pause), plus hidden B (biomes)
+// Approved hotkeys only: F (fly in controls), Esc (pause), plus hidden B (biomes) & P (weather)
 controls.onToggle('pause', () => {
   if (appScreen !== 'game') return;
-  if (optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || pauseMenu.isOpen()) return;
+  if (optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || pauseMenu.isOpen()) return;
   openPauseMenu();
 });
 
@@ -1189,14 +1240,19 @@ controls.onToggle('biomes', () => {
   biomePanel.toggle();
 });
 
+controls.onToggle('weather', () => {
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen()) return;
+  weatherPanel.toggle();
+});
+
 controls.onToggle('torchRotate', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen()) return;
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
   if (!hotbar.state.isTorchHeld()) return;
   placedTorches.rotatePreviewStep();
 });
 
 controls.onToggle('torchToggle', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen()) return;
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
   if (!controls.isLocked || camUnderwater) return;
   const id = lastAimEval.aimedTorchId;
   if (!id) return;
@@ -1208,7 +1264,7 @@ controls.onToggle('torchToggle', () => {
 });
 
 controls.onMouseAction('secondary', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen()) return;
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
   if (camUnderwater || !hotbar.state.isTorchHeld()) return;
   const hit = lastAimEval.placementHit;
   if (!hit) return;
@@ -1220,7 +1276,7 @@ controls.onMouseAction('secondary', () => {
 });
 
 controls.onMouseAction('primary', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen()) return;
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
   const id = lastAimEval.aimedTorchId;
   if (!id) return;
   const broken = placedTorches.breakTorch(id);
@@ -1232,7 +1288,7 @@ controls.onMouseAction('primary', () => {
 });
 
 const handleHotbarKeyDown = (e: KeyboardEvent) => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen()) {
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) {
     return;
   }
   const target = e.target as HTMLElement | null;
@@ -1248,7 +1304,7 @@ const handleHotbarKeyDown = (e: KeyboardEvent) => {
   }
 };
 const handleHotbarWheel = (e: WheelEvent) => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen()) {
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) {
     return;
   }
   if (Math.abs(e.deltaY) < 4) return;
@@ -1312,6 +1368,13 @@ const _uwNightColor = new THREE.Color(0x02080e);
 const _cloudHorizonColor = new THREE.Color(CONFIG.FOG_COLOR);
 const _torchBounceSky = new THREE.Color(0x5c5347);
 const _torchBounceGround = new THREE.Color(0x3b3328);
+const _stormFogRain = new THREE.Color(0x525d69);
+const _stormFogSnow = new THREE.Color(0xa6b5c4);
+const _stormFogDistant = new THREE.Color(0x4c5061);
+const _stormAmbientTint = new THREE.Color(0x637180);
+const _lightningFlashColor = new THREE.Color(0xdbe8ff);
+const _distantFlashColor = new THREE.Color(0xb2bdd6);
+const _stormBlendFog = new THREE.Color();
 const _torchWorldPos = new THREE.Vector3();
 const _aimDir = new THREE.Vector3();
 const _aimTreesScratch: TorchTreeCollider[] = [];
@@ -1410,7 +1473,7 @@ function renderWorldFrame(dtSim: number): void {
   placedTorches.update(dtSim, elapsed, _playerVec);
 
   // Evaluate 3 m aim target for placement preview, break, and tiny "E" hint (zero per-frame allocations)
-  const canAim = appScreen === 'game' && !paused && !camUnderwater && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen();
+  const canAim = appScreen === 'game' && !paused && !camUnderwater && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen();
   if (canAim) {
     camera.getWorldDirection(_aimDir);
     world.collectNearbyTorchTrees(_playerVec.x, _playerVec.z, 5.5, _aimTreesScratch);
@@ -1442,19 +1505,45 @@ function renderWorldFrame(dtSim: number): void {
     torchGlow,
   );
 
+  const targetSnowBlend = computeLocalSnowBlend({
+    elevM: _playerVec.y,
+    baseSnowLineM: sharedUniforms.uSnowLineM.value,
+    snowEnabled: sharedUniforms.uSnowEnabled.value > 0.5,
+    latDeg: activeLat,
+    snowModeBlend: world.weather.getState().snowModeBlend,
+    wx: _playerVec.x,
+    wz: _playerVec.z,
+    seed: sharedUniforms.uSnowSeed.value,
+  });
+  world.weather.updateLocalColdness(targetSnowBlend, dtSim);
+
   const wf = world.updateFrame(dtSim, elapsed, camera, _playerVec, origin, true, baseElevM);
+  const wState = wf.weather;
   const pal = wf.palette;
   const nf = wf.celestial.nightFactor;
-  const nightLight = computeNightLighting(wf.celestial, wf.weather.cloudCoverage);
+  const localSnow = wState.localSnowFactor;
+  const rainPrecip = wState.rainIntensity * (1 - smoothstep(0.18, 0.86, localSnow));
+  const snowPrecip = wState.precipAmount * smoothstep(0.10, 0.78, localSnow);
+  const stormAmt = wState.stormIntensity;
+  const fogBoost = wState.fogBoost;
+  const flash = wState.lightningFlash;
+
+  const nightLight = computeNightLighting(wf.celestial, wState.cloudCoverage);
   const cloudLight = world.sky.getCloudLighting();
   const effHorizonHex = lerpHex(pal.horizon, nightLight.skyHorizonHex, nf);
   _cloudHorizonColor.setHex(effHorizonHex);
-  heightfieldWorld.setWaterLighting(effHorizonHex, nf);
+  heightfieldWorld.setWaterLighting(effHorizonHex, nf, rainPrecip, wState.windSpeed);
+  sharedUniforms.uWetness.value = wState.wetness;
+  sharedUniforms.uRainIntensity.value = rainPrecip;
+  sharedUniforms.uWeatherTime.value = elapsed;
+  sharedUniforms.uWindDir.value.set(wState.windDirX, wState.windDirZ);
+  sharedUniforms.uWindStrength.value = wState.windSpeed;
+
   const fogScale = Math.max(0.25, CONFIG.FOG_DENSITY);
   lastGoldenHourFactor = wf.goldenHourFactor;
   lastSunElevDeg = wf.celestial.sunElevationDeg;
   lastActiveGladeId = wf.activeGladeId;
-  sharedUniforms.uGladeGolden.value = wf.goldenHourFactor;
+  sharedUniforms.uGladeGolden.value = wf.goldenHourFactor * (1 - clamp(stormAmt * 0.85, 0, 1));
 
   const canopyHeightFade =
     groundAtPlayer !== null ? clamp(1 - (player.y - groundAtPlayer - 10) / 22, 0, 1) : 0;
@@ -1468,12 +1557,30 @@ function renderWorldFrame(dtSim: number): void {
   fog.near = baseFogNear * (1 - canopyDim * 0.44);
   fog.far = baseFogFar * (1 - canopyDim * 0.32);
 
+  // Weather atmospheric haze: cool slate for rain/storm, icy pale blue-grey for snow, moody indigo for dry distant thunder
+  if (stormAmt > 0.01 || snowPrecip > 0.01 || fogBoost > 0.01) {
+    const snowHazeMix = clamp(localSnow * (0.4 + snowPrecip * 0.6), 0, 1);
+    const isDryThunder = wState.activeKind === 'distant_thunder';
+    _stormBlendFog.copy(isDryThunder ? _stormFogDistant : _stormFogRain).lerp(_stormFogSnow, snowHazeMix);
+    const dayKeep = 1 - nf * 0.78;
+    const fogTintMix = clamp((stormAmt * 0.68 + snowPrecip * 0.45) * dayKeep, 0, 0.84);
+    fog.color.lerp(_stormBlendFog, fogTintMix);
+    fog.near *= 1 - fogBoost * 0.56;
+    fog.far *= 1 - fogBoost * (0.42 + snowPrecip * 0.14);
+    fog.far = Math.max(fog.near + 45, fog.far);
+  }
+
   _nightAmbientSky.setHex(nightLight.ambientSkyHex);
   _nightAmbientGround.setHex(nightLight.ambientGroundHex);
   hemi.color.setHex(pal.ambientSky).lerp(_nightAmbientSky, nf);
   hemi.groundColor.setHex(pal.ambientGround).lerp(_nightAmbientGround, nf);
   const effAmbientInt = lerp(pal.ambientIntensity, nightLight.ambientIntensity, nf);
   hemi.intensity = effAmbientInt * userOptions.picture.ambient * (1 - canopyDim * 0.22);
+  if (stormAmt > 0.01) {
+    hemi.color.lerp(_stormAmbientTint, stormAmt * 0.42 * (1 - nf * 0.75));
+    hemi.intensity *= 1 - stormAmt * 0.22 * (1 - nf * 0.5);
+  }
+
   // Subtle torch-only bounce at night so surfaces facing away from the flame never crush to pure black.
   // Strictly zero in daytime (nf === 0) or when the torch is holstered (torchGlow === 0).
   const torchNightMix = !camUnderwater ? clamp(torchGlow * nf, 0, 1) : 0;
@@ -1484,10 +1591,21 @@ function renderWorldFrame(dtSim: number): void {
   }
   sun.color.setHex(pal.lightColor);
   const effSunInt = lerp(pal.lightIntensity, nightLight.moonLightIntensity, nf);
-  sun.intensity = effSunInt * userOptions.picture.sun * (1 - canopyDim * 0.28);
+  const stormSunAtten = 1 - clamp(stormAmt * 0.72 + wState.precipAmount * 0.35, 0, 0.88);
+  sun.intensity = effSunInt * userOptions.picture.sun * (1 - canopyDim * 0.28) * stormSunAtten;
+
+  // Lightning flash briefly illuminates sky, fog, ambient, and ground
+  if (flash > 0.01 && !camUnderwater) {
+    const fCol = wState.lightningIsDistant ? _distantFlashColor : _lightningFlashColor;
+    const fPow = wState.lightningIsDistant ? flash * 0.42 : flash;
+    fog.color.lerp(fCol, clamp(fPow * (wState.lightningIsDistant ? 0.34 : 0.62), 0, 0.78));
+    hemi.color.lerp(fCol, clamp(fPow * 0.65, 0, 0.85));
+    hemi.intensity += fPow * (wState.lightningIsDistant ? 0.35 : 1.05);
+    sun.intensity += fPow * (wState.lightningIsDistant ? 0.15 : 0.95);
+  }
 
   if (!camUnderwater && wf.gladeAura > 0.005) {
-    const ga = wf.gladeAura;
+    const ga = wf.gladeAura * (1 - clamp(stormAmt * 0.85, 0, 1));
     fog.color.lerp(_gladeFogColor, ga * 0.48);
     fog.near = lerp(fog.near, Math.max(fog.near, 110), ga * 0.45);
     fog.far = lerp(fog.far, Math.max(fog.far, 580), ga * 0.28);
@@ -1596,8 +1714,32 @@ function renderWorldFrame(dtSim: number): void {
   // Blinding full-screen cloud whiteout disabled so visibility stays crisp when inside a cloud
   post.setCloudWhiteout(0, cloudLight.lit.r, cloudLight.lit.g, cloudLight.lit.b);
 
+  // Rain streaks, fluttering snow, splashes, lightning bolts & horizon sheet glow
+  weatherFx.update(
+    dtSim,
+    elapsed,
+    _playerVec,
+    wState,
+    nf,
+    camUnderwater,
+    (wx, wz) => heightfieldWorld.getWaterAt(wx, wz)?.surfaceY ?? null,
+  );
+
   if (dtSim > 0) {
-    audio.update(dtSim, wf.weather.windSpeed, wf.celestial.nightFactor, wf.waterDistM, wf.gladeAura);
+    audio.update(
+      dtSim,
+      wState.windSpeed,
+      wf.celestial.nightFactor,
+      wf.waterDistM,
+      wf.gladeAura,
+      rainPrecip,
+      snowPrecip,
+      stormAmt,
+    );
+    if (wState.pendingThunder) {
+      const ev = wState.pendingThunder;
+      audio.playThunder(ev.intensity, ev.distance, ev.isDistant);
+    }
     if (player.splashEvent && player.splashEvent > 0) {
       audio.playSplash(player.splashEvent);
       if (camUnderwater || player.swimming) {
@@ -1624,7 +1766,8 @@ function renderWorldFrame(dtSim: number): void {
 
   post.setTorchNightMix(torchNightMix);
   post.setTime(elapsed);
-  post.setFrameExposure(pal.exposure * CONFIG.EXPOSURE_LIFT);
+  const flashExpBoost = !camUnderwater ? flash * (wState.lightningIsDistant ? 0.14 : 0.34) : 0;
+  post.setFrameExposure(pal.exposure * CONFIG.EXPOSURE_LIFT * (1 + flashExpBoost));
   renderer.setRenderTarget(lowRes.target);
   renderer.clear();
   renderer.render(scene, camera);
@@ -1672,6 +1815,7 @@ function tick(): void {
       fpsReadout.textContent = `${Math.round(smoothedFps)} FPS`;
     }
     if (biomePanel.isOpen()) refreshBiomePanelDistances();
+    if (weatherPanel.isOpen()) refreshWeatherPanelState();
   }
 
   if (isSoftwareGl) afterDraw(tick);
@@ -1680,6 +1824,40 @@ function tick(): void {
 
 if (isSoftwareGl) afterDraw(tick);
 else rafId = requestAnimationFrame(tick);
+
+(window as unknown as Record<string, unknown>).__psxDebug = {
+  stepSim: (seconds: number, substeps = 24) => {
+    const dt = seconds / Math.max(1, substeps);
+    for (let i = 0; i < substeps; i++) {
+      elapsed += dt;
+      world.weather.update(dt);
+      weatherFx.update(
+        dt,
+        elapsed,
+        camera.position,
+        world.weather.getState(),
+        0,
+        camUnderwater,
+      );
+      if (i % 6 === 5) {
+        const baseElevM = heightfieldWorld.loadedMap?.minElev ?? 0;
+        world.updateFrame(dt * 6, elapsed, camera, _playerVec, origin, true, baseElevM);
+      }
+    }
+    renderWorldFrame(dt);
+    if (weatherPanel.isOpen()) refreshWeatherPanelState();
+  },
+  setLook: (yaw: number, pitch: number) => {
+    controls.yaw = yaw;
+    controls.pitch = clamp(pitch, -1.45, 1.45);
+    renderWorldFrame(0.016);
+  },
+  getState: () => ({
+    yaw: controls.yaw,
+    pitch: controls.pitch,
+    weather: { ...world.weather.getState() },
+  }),
+};
 
 window.addEventListener('pagehide', flushPendingTorchSave);
 
@@ -1704,12 +1882,14 @@ window.addEventListener('beforeunload', () => {
   loadMapPanel.dispose();
   mapGenerator.dispose();
   biomePanel.dispose();
+  weatherPanel.dispose();
   controls.dispose();
   world.dispose();
   heightfieldWorld.dispose();
   outerLandscape.dispose();
   worldBorder.dispose();
   underwaterFx.dispose();
+  weatherFx.dispose();
   audio.dispose();
   tex.dispose();
   lowRes.dispose();

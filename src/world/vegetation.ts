@@ -243,6 +243,7 @@ interface BandUniforms {
   uGladeCenters: THREE.IUniform<THREE.Vector4[]>;
   uSnowEnabled: THREE.IUniform<number>;
   uSnowLineM: THREE.IUniform<number>;
+  uWetness: THREE.IUniform<number>;
 }
 
 // Crossed-plane tree geometry is shared with BakedTreeRenderer via ./treeGeometry.ts
@@ -763,15 +764,19 @@ function makeFoliageBandMaterial(
   u: BandUniforms,
   swayAmp: number,
   fadeMode: 'near' | 'shrub' | 'micro' | 'trunk',
+  leafFlutterAmp = 0.0,
+  isDeciduous = false,
 ): THREE.MeshLambertMaterial {
   const isTrunk = fadeMode === 'trunk';
+  const hasLeafFlutter = !isTrunk && leafFlutterAmp > 0;
   const mat = new THREE.MeshLambertMaterial({
     map,
     color: 0xffffff,
     alphaTest: isTrunk ? 0.0 : 0.48,
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
-  mat.customProgramCacheKey = () => `psx-veg-v7-${fadeMode}-${swayAmp.toFixed(2)}`;
+  mat.customProgramCacheKey = () =>
+    `psx-veg-v10-${fadeMode}-${swayAmp.toFixed(3)}-${leafFlutterAmp.toFixed(3)}-${isDeciduous ? 'd' : 'e'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -783,7 +788,11 @@ function makeFoliageBandMaterial(
     shader.uniforms.uGladeGolden = u.uGladeGolden;
     shader.uniforms.uGladeCount = u.uGladeCount;
     shader.uniforms.uGladeCenters = u.uGladeCenters;
+    shader.uniforms.uWetness = u.uWetness;
     shader.uniforms.uSwayAmp = { value: swayAmp };
+    if (hasLeafFlutter) {
+      shader.uniforms.uLeafFlutterAmp = { value: leafFlutterAmp };
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -794,39 +803,55 @@ function makeFoliageBandMaterial(
         uniform float uWindStrength;
         uniform float uSwayAmp;
         varying vec3 vVegWorldPos;
-        varying float vInstJitter;`,
+        varying float vInstJitter;
+        ${hasLeafFlutter ? 'varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vInstJitter = 0.0;
+        ${hasLeafFlutter ? 'vVegQuadUv = uv; vVegInstXZ = vec2(0.0);' : ''}
         #ifdef USE_INSTANCING
           vInstJitter = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+          ${hasLeafFlutter ? 'vVegInstXZ = instanceMatrix[3].xz;' : ''}
+        #endif`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vec4 wPos4 = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          wPos4 = instanceMatrix * wPos4;
         #endif
         ${
           swayAmp > 0
             ? `
-          float weight = clamp(uv.y, 0.0, 1.0);
-          float phase = 0.0;
+        float _vwWeight = pow(clamp(uv.y, 0.0, 1.0), 1.45);
+        if (_vwWeight > 0.001 && uSwayAmp > 0.0001) {
+          vec2 _vwInstXZ = wPos4.xz;
+          float _vwScaleY = 1.0;
           #ifdef USE_INSTANCING
-            phase = instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.15;
+            _vwInstXZ = instanceMatrix[3].xz;
+            _vwScaleY = clamp(length(instanceMatrix[1].xyz), 0.48, 2.2);
           #endif
-          float gust = sin(uWindTime * 1.9 + phase) * 0.65 + sin(uWindTime * 3.8 + phase * 1.7) * 0.35;
-          float sway = gust * weight * weight * uSwayAmp * uWindStrength;
-          transformed.x += uWindDir.x * sway;
-          transformed.z += uWindDir.y * sway;
-        `
+          float _vwPhase = _vwInstXZ.x * 0.14 + _vwInstXZ.y * 0.19;
+          float _vwSoft = min(uWindStrength, 0.90 + max(0.0, uWindStrength - 0.90) * 0.48);
+          float _vwWave = sin(_vwInstXZ.x * 0.12 + _vwInstXZ.y * 0.10 - uWindTime * (1.50 + _vwSoft * 0.65));
+          float _vwGust = sin(uWindTime * (1.75 + _vwSoft * 0.45) + _vwPhase) * 0.46
+            + sin(uWindTime * (3.40 + _vwSoft * 0.55) + _vwPhase * 1.7) * 0.24
+            + _vwWave * 0.48;
+          float _vwLean = smoothstep(0.55, 2.6, uWindStrength) * 0.26;
+          float _vwSway = (_vwGust * _vwSoft + _vwLean) * _vwWeight * _vwScaleY * uSwayAmp;
+          vec2 _vwPerp = vec2(-uWindDir.y, uWindDir.x);
+          float _vwCross = sin(uWindTime * 2.5 + _vwPhase * 2.1) * 0.18 * _vwWeight * _vwScaleY * uSwayAmp * _vwSoft;
+          wPos4.x += uWindDir.x * _vwSway + _vwPerp.x * _vwCross;
+          wPos4.z += uWindDir.y * _vwSway + _vwPerp.y * _vwCross;
+          wPos4.y -= abs(_vwSway) * 0.14;
+        }`
             : ''
-        }`,
-      )
-      .replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        vec4 wPos4 = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          wPos4 = instanceMatrix * wPos4;
-        #endif
-        vVegWorldPos = (modelMatrix * wPos4).xyz;`,
+        }
+        vVegWorldPos = (modelMatrix * wPos4).xyz;
+        vec4 mvPosition = modelViewMatrix * wPos4;
+        gl_Position = projectionMatrix * mvPosition;`,
       );
     if (!isTrunk) {
       // Transform rounded crown normals by unit rotation only so tall skinny pines don't squash normal.y
@@ -876,9 +901,52 @@ function makeFoliageBandMaterial(
         uniform float uGladeGolden;
         uniform float uGladeCount;
         uniform vec4 uGladeCenters[${MAX_ACTIVE_GLADES}];
+        uniform float uWetness;
+        ${hasLeafFlutter ? 'uniform float uWindTime; uniform float uWindStrength; uniform float uLeafFlutterAmp; varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
         ${BAYER_GLSL}`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        hasLeafFlutter
+          ? `#ifdef USE_MAP
+              vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+              float _vtHalf = mix(0.075, 0.020, clamp(vVegQuadUv.y, 0.0, 1.0));
+              float _vTrunkCore = 1.0 - smoothstep(_vtHalf * 0.72, _vtHalf * 1.18, abs(vVegQuadUv.x - 0.5));
+              float _vOuterW = smoothstep(0.03, 0.14, abs(vVegQuadUv.x - 0.5)) * smoothstep(0.06, 0.22, vVegQuadUv.y);
+              float _vTopW = smoothstep(0.36, 0.88, vVegQuadUv.y);
+              float _vLeafReg = (1.0 - _vTrunkCore) * clamp(max(_vOuterW, _vTopW * 0.70), 0.0, 1.0);
+              if (_vLeafReg > 0.02 && uWindStrength > 0.05) {
+                float _vwSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.42);
+                float _vlPhase = vVegInstXZ.x * 0.13 + vVegInstXZ.y * 0.17;
+                float _vlWave = sin(vVegInstXZ.x * 0.07 + vVegInstXZ.y * 0.05 - uWindTime * (1.25 + _vwSoft * 0.52));
+                float _vlGust = sin(uWindTime * (2.0 + _vwSoft * 0.65) + _vlPhase + vVegQuadUv.y * 4.8 + vVegQuadUv.x * 3.1) * 0.52
+                  + sin(uWindTime * (3.6 + _vwSoft * 0.80) + _vlPhase * 1.4 - vVegQuadUv.y * 7.0 + vVegQuadUv.x * 5.6) * 0.24
+                  + _vlWave * 0.36;
+                float _vAmp = max(uLeafFlutterAmp, 0.024) * _vwSoft * 0.58 * _vLeafReg;
+                float _vdU = clamp(_vlGust * _vAmp, -0.028, 0.028);
+                float _vdV = clamp(sin(uWindTime * 2.5 + _vlPhase * 1.8 + vVegQuadUv.x * 5.5) * _vAmp * 0.30, -0.011, 0.011);
+                vec2 _vcUv = clamp(vMapUv - vec2(_vdU, _vdV), vec2(0.002), vec2(0.998));
+                float _voMx = max(max(sampledDiffuseColor.r, sampledDiffuseColor.g), sampledDiffuseColor.b);
+                float _voMn = min(min(sampledDiffuseColor.r, sampledDiffuseColor.g), sampledDiffuseColor.b);
+                float _voSat = (_voMx - _voMn) / max(_voMx, 0.004);
+                bool _voLeaf = ((_voSat > 0.28) && (sampledDiffuseColor.g > sampledDiffuseColor.r * 1.03 || sampledDiffuseColor.b > sampledDiffuseColor.r * 1.05 || (sampledDiffuseColor.g > sampledDiffuseColor.r * 0.90 && sampledDiffuseColor.g > sampledDiffuseColor.b * 1.25)))
+                  || ${isDeciduous ? '(_voSat > 0.50 && sampledDiffuseColor.r > 0.09 && sampledDiffuseColor.g > sampledDiffuseColor.b * 1.4 && vVegQuadUv.y > 0.22)' : 'false'};
+                if (!(sampledDiffuseColor.a >= 0.45 && !_voLeaf)) {
+                  vec4 _vcTex = texture2D( map, _vcUv );
+                  float _vcMx = max(max(_vcTex.r, _vcTex.g), _vcTex.b);
+                  float _vcMn = min(min(_vcTex.r, _vcTex.g), _vcTex.b);
+                  float _vcSat = (_vcMx - _vcMn) / max(_vcMx, 0.004);
+                  bool _vcLeaf = ((_vcSat > 0.28) && (_vcTex.g > _vcTex.r * 1.03 || _vcTex.b > _vcTex.r * 1.05 || (_vcTex.g > _vcTex.r * 0.90 && _vcTex.g > _vcTex.b * 1.25)))
+                    || ${isDeciduous ? '(_vcSat > 0.50 && _vcTex.r > 0.09 && _vcTex.g > _vcTex.b * 1.4 && vVegQuadUv.y > 0.22)' : 'false'};
+                  bool _vUse = (sampledDiffuseColor.a >= 0.45) ? (_vcTex.a < 0.45 || _vcLeaf) : (_vcTex.a >= 0.45 && _vcLeaf);
+                  if (_vUse) sampledDiffuseColor = _vcTex;
+                }
+              }
+              diffuseColor *= sampledDiffuseColor;
+            #endif`
+          : '#include <map_fragment>',
       )
       .replace(
         '#include <alphatest_fragment>',
@@ -897,6 +965,9 @@ function makeFoliageBandMaterial(
             float gm = gWeight * uGladeGolden;
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.36, 1.26, 0.78) + vec3(0.08, 0.07, 0.015), gm * ${isTrunk ? '0.45' : '0.72'});
           }
+        }
+        if (uWetness > 0.01) {
+          diffuseColor.rgb *= mix(1.0, ${isTrunk ? '0.74' : '0.79'}, clamp(uWetness, 0.0, 1.0));
         }`,
       );
     if (!isTrunk) {
@@ -1003,7 +1074,7 @@ function makeVegSwayDepthMaterial(
     alphaTest: 0.48,
     side: THREE.DoubleSide,
   });
-  depthMat.customProgramCacheKey = () => `psx-veg-depth-v2-${swayAmp.toFixed(3)}`;
+  depthMat.customProgramCacheKey = () => `psx-veg-depth-v4-${swayAmp.toFixed(3)}`;
   depthMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -1019,22 +1090,40 @@ function makeVegSwayDepthMaterial(
         uniform float uSwayAmp;`,
       )
       .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
+        '#include <project_vertex>',
+        `vec4 wPos4 = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          wPos4 = instanceMatrix * wPos4;
+        #endif
         ${
           swayAmp > 0
             ? `
-        float weight = clamp(uv.y, 0.0, 1.0);
-        float phase = 0.0;
-        #ifdef USE_INSTANCING
-          phase = instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.15;
-        #endif
-        float gust = sin(uWindTime * 1.9 + phase) * 0.65 + sin(uWindTime * 3.8 + phase * 1.7) * 0.35;
-        float sway = gust * weight * weight * uSwayAmp * uWindStrength;
-        transformed.x += uWindDir.x * sway;
-        transformed.z += uWindDir.y * sway;`
+        float _vwWeight = pow(clamp(uv.y, 0.0, 1.0), 1.45);
+        if (_vwWeight > 0.001 && uSwayAmp > 0.0001) {
+          vec2 _vwInstXZ = wPos4.xz;
+          float _vwScaleY = 1.0;
+          #ifdef USE_INSTANCING
+            _vwInstXZ = instanceMatrix[3].xz;
+            _vwScaleY = clamp(length(instanceMatrix[1].xyz), 0.48, 2.2);
+          #endif
+          float _vwPhase = _vwInstXZ.x * 0.14 + _vwInstXZ.y * 0.19;
+          float _vwSoft = min(uWindStrength, 0.90 + max(0.0, uWindStrength - 0.90) * 0.48);
+          float _vwWave = sin(_vwInstXZ.x * 0.12 + _vwInstXZ.y * 0.10 - uWindTime * (1.50 + _vwSoft * 0.65));
+          float _vwGust = sin(uWindTime * (1.75 + _vwSoft * 0.45) + _vwPhase) * 0.46
+            + sin(uWindTime * (3.40 + _vwSoft * 0.55) + _vwPhase * 1.7) * 0.24
+            + _vwWave * 0.48;
+          float _vwLean = smoothstep(0.55, 2.6, uWindStrength) * 0.26;
+          float _vwSway = (_vwGust * _vwSoft + _vwLean) * _vwWeight * _vwScaleY * uSwayAmp;
+          vec2 _vwPerp = vec2(-uWindDir.y, uWindDir.x);
+          float _vwCross = sin(uWindTime * 2.5 + _vwPhase * 2.1) * 0.18 * _vwWeight * _vwScaleY * uSwayAmp * _vwSoft;
+          wPos4.x += uWindDir.x * _vwSway + _vwPerp.x * _vwCross;
+          wPos4.z += uWindDir.y * _vwSway + _vwPerp.y * _vwCross;
+          wPos4.y -= abs(_vwSway) * 0.14;
+        }`
             : ''
-        }`,
+        }
+        vec4 mvPosition = modelViewMatrix * wPos4;
+        gl_Position = projectionMatrix * mvPosition;`,
       );
   };
   return depthMat;
@@ -1086,6 +1175,7 @@ export class VegetationSystem {
     },
     uSnowEnabled: { value: 0 },
     uSnowLineM: { value: 1800 },
+    uWetness: { value: 0 },
   };
   private sunnyGlades: SunnyGladeSite[] = [];
   private mapSeed = 0;
@@ -1262,33 +1352,33 @@ export class VegetationSystem {
     this.stumpGeo = buildStumpGeometry();
     this.stumpSnagGeo = buildTallSnagStumpGeometry();
 
-    this.coniferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.0, 'near');
-    this.broadMat = makeFoliageBandMaterial(foliage.broadleaf, this.uniforms, 0.0, 'near');
-    this.birchMat = makeFoliageBandMaterial(foliage.birch, this.uniforms, 0.0, 'near');
-    this.dwarfMat = makeFoliageBandMaterial(foliage.dwarfPine, this.uniforms, 0.02, 'near');
-    this.pineMat = makeFoliageBandMaterial(foliage.pine, this.uniforms, 0.0, 'near');
-    this.willowMat = makeFoliageBandMaterial(foliage.willow, this.uniforms, 0.0, 'near');
-    this.autumnMat = makeFoliageBandMaterial(foliage.autumnBroadleaf, this.uniforms, 0.0, 'near');
+    this.coniferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.0, 'near', 0.032, false);
+    this.broadMat = makeFoliageBandMaterial(foliage.broadleaf, this.uniforms, 0.0, 'near', 0.036, true);
+    this.birchMat = makeFoliageBandMaterial(foliage.birch, this.uniforms, 0.0, 'near', 0.040, true);
+    this.dwarfMat = makeFoliageBandMaterial(foliage.dwarfPine, this.uniforms, 0.02, 'near', 0.026, false);
+    this.pineMat = makeFoliageBandMaterial(foliage.pine, this.uniforms, 0.0, 'near', 0.028, false);
+    this.willowMat = makeFoliageBandMaterial(foliage.willow, this.uniforms, 0.0, 'near', 0.050, true);
+    this.autumnMat = makeFoliageBandMaterial(foliage.autumnBroadleaf, this.uniforms, 0.0, 'near', 0.036, true);
     this.deadTreeMat = makeFoliageBandMaterial(foliage.deadTree, this.uniforms, 0.0, 'near');
     this.fallenLogMat = makeFallenLogMaterial(bark, this.uniforms, 'fallen-log');
     this.stumpMat = makeFallenLogMaterial(bark, this.uniforms, 'stump');
     this.deadBranchMat = makeFoliageBandMaterial(foliage.deadBranch, this.uniforms, 0.0, 'micro');
     this.barkDebrisMat = makeFoliageBandMaterial(foliage.barkDebris, this.uniforms, 0.0, 'micro');
-    this.bushMat = makeFoliageBandMaterial(foliage.bush, this.uniforms, 0.04, 'shrub');
-    this.fernMat = makeFoliageBandMaterial(foliage.fern, this.uniforms, 0.045, 'shrub');
-    this.fernShadeMat = makeFoliageBandMaterial(foliage.fernShade, this.uniforms, 0.04, 'shrub');
-    this.grassMat = makeFoliageBandMaterial(foliage.grassTuft, this.uniforms, 0.06, 'shrub');
-    this.broadGrassMat = makeFoliageBandMaterial(foliage.broadGrass, this.uniforms, 0.055, 'shrub');
-    this.tallGrassMat = makeFoliageBandMaterial(foliage.tallGrass, this.uniforms, 0.07, 'shrub');
-    this.dryTuftMat = makeFoliageBandMaterial(foliage.dryTuft, this.uniforms, 0.05, 'shrub');
-    this.wildflowerMat = makeFoliageBandMaterial(foliage.wildflower, this.uniforms, 0.065, 'micro');
-    this.wildflowerCoolMat = makeFoliageBandMaterial(foliage.wildflowerCool, this.uniforms, 0.06, 'micro');
+    this.bushMat = makeFoliageBandMaterial(foliage.bush, this.uniforms, 0.055, 'shrub');
+    this.fernMat = makeFoliageBandMaterial(foliage.fern, this.uniforms, 0.105, 'shrub');
+    this.fernShadeMat = makeFoliageBandMaterial(foliage.fernShade, this.uniforms, 0.095, 'shrub');
+    this.grassMat = makeFoliageBandMaterial(foliage.grassTuft, this.uniforms, 0.125, 'shrub');
+    this.broadGrassMat = makeFoliageBandMaterial(foliage.broadGrass, this.uniforms, 0.115, 'shrub');
+    this.tallGrassMat = makeFoliageBandMaterial(foliage.tallGrass, this.uniforms, 0.145, 'shrub');
+    this.dryTuftMat = makeFoliageBandMaterial(foliage.dryTuft, this.uniforms, 0.105, 'shrub');
+    this.wildflowerMat = makeFoliageBandMaterial(foliage.wildflower, this.uniforms, 0.115, 'micro');
+    this.wildflowerCoolMat = makeFoliageBandMaterial(foliage.wildflowerCool, this.uniforms, 0.105, 'micro');
     this.stoneMat = makeFoliageBandMaterial(foliage.stone, this.uniforms, 0.0, 'shrub');
-    this.reedMat = makeFoliageBandMaterial(foliage.shoreReed, this.uniforms, 0.055, 'shrub');
-    this.sedgeMat = makeFoliageBandMaterial(foliage.sedge, this.uniforms, 0.05, 'shrub');
-    this.saplingConiferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.025, 'shrub');
-    this.saplingBroadMat = makeFoliageBandMaterial(foliage.broadleaf, this.uniforms, 0.03, 'shrub');
-    this.saplingMtnMat = makeFoliageBandMaterial(foliage.mtnSapling, this.uniforms, 0.025, 'shrub');
+    this.reedMat = makeFoliageBandMaterial(foliage.shoreReed, this.uniforms, 0.130, 'shrub');
+    this.sedgeMat = makeFoliageBandMaterial(foliage.sedge, this.uniforms, 0.110, 'shrub');
+    this.saplingConiferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.036, 'shrub');
+    this.saplingBroadMat = makeFoliageBandMaterial(foliage.broadleaf, this.uniforms, 0.038, 'shrub');
+    this.saplingMtnMat = makeFoliageBandMaterial(foliage.mtnSapling, this.uniforms, 0.036, 'shrub');
     this.mushroomMat = makeFoliageBandMaterial(foliage.mushroom, this.uniforms, 0.0, 'micro');
     this.mushroomSingleMat = makeFoliageBandMaterial(foliage.mushroomSingle, this.uniforms, 0.0, 'micro');
     this.mushroomBrownMat = makeFoliageBandMaterial(foliage.mushroomBrown, this.uniforms, 0.0, 'micro');
@@ -1299,38 +1389,38 @@ export class VegetationSystem {
     this.mushroomPaleMat = makeFoliageBandMaterial(foliage.mushroomPale, this.uniforms, 0.0, 'micro');
     this.mushroomFlatMat = makeFoliageBandMaterial(foliage.mushroomFlat, this.uniforms, 0.0, 'micro');
     this.mushroomHoneyMat = makeFoliageBandMaterial(foliage.mushroomHoney, this.uniforms, 0.0, 'micro');
-    this.juniperMat = makeFoliageBandMaterial(foliage.juniper, this.uniforms, 0.02, 'shrub');
-    this.heatherMat = makeFoliageBandMaterial(foliage.heather, this.uniforms, 0.035, 'shrub');
-    this.blueberryMat = makeFoliageBandMaterial(foliage.blueberry, this.uniforms, 0.03, 'shrub');
+    this.juniperMat = makeFoliageBandMaterial(foliage.juniper, this.uniforms, 0.032, 'shrub');
+    this.heatherMat = makeFoliageBandMaterial(foliage.heather, this.uniforms, 0.085, 'shrub');
+    this.blueberryMat = makeFoliageBandMaterial(foliage.blueberry, this.uniforms, 0.075, 'shrub');
     this.alpineMossMat = makeFoliageBandMaterial(foliage.alpineMoss, this.uniforms, 0.0, 'shrub');
     this.woodlandMossMat = makeFoliageBandMaterial(foliage.woodlandMoss, this.uniforms, 0.0, 'shrub');
     this.leafLitterMat = makeFoliageBandMaterial(foliage.leafLitter, this.uniforms, 0.0, 'shrub');
     this.coniferLitterMat = makeFoliageBandMaterial(foliage.coniferLitter, this.uniforms, 0.0, 'shrub');
-    this.woodlandCloverMat = makeFoliageBandMaterial(foliage.woodlandClover, this.uniforms, 0.025, 'micro');
+    this.woodlandCloverMat = makeFoliageBandMaterial(foliage.woodlandClover, this.uniforms, 0.070, 'micro');
     this.lichenBoulderMat = makeFoliageBandMaterial(foliage.lichenBoulder, this.uniforms, 0.0, 'shrub');
-    this.snowBushMat = makeFoliageBandMaterial(foliage.snowBush, this.uniforms, 0.025, 'shrub');
-    this.frostedGrassMat = makeFoliageBandMaterial(foliage.frostedGrass, this.uniforms, 0.04, 'shrub');
-    this.frozenSeedHeadMat = makeFoliageBandMaterial(foliage.frozenSeedHead, this.uniforms, 0.035, 'shrub');
-    this.hardyWhiteFlowerMat = makeFoliageBandMaterial(foliage.hardyWhiteFlower, this.uniforms, 0.04, 'micro');
+    this.snowBushMat = makeFoliageBandMaterial(foliage.snowBush, this.uniforms, 0.045, 'shrub');
+    this.frostedGrassMat = makeFoliageBandMaterial(foliage.frostedGrass, this.uniforms, 0.095, 'shrub');
+    this.frozenSeedHeadMat = makeFoliageBandMaterial(foliage.frozenSeedHead, this.uniforms, 0.085, 'shrub');
+    this.hardyWhiteFlowerMat = makeFoliageBandMaterial(foliage.hardyWhiteFlower, this.uniforms, 0.085, 'micro');
     this.snowStoneMat = makeFoliageBandMaterial(foliage.snowStone, this.uniforms, 0.0, 'shrub');
-    this.snowJuniperMat = makeFoliageBandMaterial(foliage.snowJuniper, this.uniforms, 0.015, 'shrub');
+    this.snowJuniperMat = makeFoliageBandMaterial(foliage.snowJuniper, this.uniforms, 0.028, 'shrub');
 
     this.foliageRef = foliage;
     this.coniferDepthMat = makeVegSwayDepthMaterial(this.foliageRef.conifer, this.uniforms, 0.0);
     this.broadDepthMat = makeVegSwayDepthMaterial(this.foliageRef.broadleaf, this.uniforms, 0.0);
     this.birchDepthMat = makeVegSwayDepthMaterial(this.foliageRef.birch, this.uniforms, 0.0);
-    this.dwarfDepthMat = makeVegSwayDepthMaterial(this.foliageRef.dwarfPine, this.uniforms, 0.02);
+    this.dwarfDepthMat = makeVegSwayDepthMaterial(this.foliageRef.dwarfPine, this.uniforms, 0.020);
     this.pineDepthMat = makeVegSwayDepthMaterial(this.foliageRef.pine, this.uniforms, 0.0);
     this.willowDepthMat = makeVegSwayDepthMaterial(this.foliageRef.willow, this.uniforms, 0.0);
     this.autumnDepthMat = makeVegSwayDepthMaterial(this.foliageRef.autumnBroadleaf, this.uniforms, 0.0);
     this.deadTreeDepthMat = makeVegSwayDepthMaterial(this.foliageRef.deadTree, this.uniforms, 0.0);
-    this.bushDepthMat = makeVegSwayDepthMaterial(this.foliageRef.bush, this.uniforms, 0.04);
-    this.saplingConiferDepthMat = makeVegSwayDepthMaterial(this.foliageRef.conifer, this.uniforms, 0.025);
-    this.saplingBroadDepthMat = makeVegSwayDepthMaterial(this.foliageRef.broadleaf, this.uniforms, 0.03);
-    this.saplingMtnDepthMat = makeVegSwayDepthMaterial(this.foliageRef.mtnSapling, this.uniforms, 0.025);
-    this.juniperDepthMat = makeVegSwayDepthMaterial(this.foliageRef.juniper, this.uniforms, 0.02);
-    this.snowBushDepthMat = makeVegSwayDepthMaterial(this.foliageRef.snowBush, this.uniforms, 0.025);
-    this.snowJuniperDepthMat = makeVegSwayDepthMaterial(this.foliageRef.snowJuniper, this.uniforms, 0.015);
+    this.bushDepthMat = makeVegSwayDepthMaterial(this.foliageRef.bush, this.uniforms, 0.055);
+    this.saplingConiferDepthMat = makeVegSwayDepthMaterial(this.foliageRef.conifer, this.uniforms, 0.036);
+    this.saplingBroadDepthMat = makeVegSwayDepthMaterial(this.foliageRef.broadleaf, this.uniforms, 0.038);
+    this.saplingMtnDepthMat = makeVegSwayDepthMaterial(this.foliageRef.mtnSapling, this.uniforms, 0.036);
+    this.juniperDepthMat = makeVegSwayDepthMaterial(this.foliageRef.juniper, this.uniforms, 0.032);
+    this.snowBushDepthMat = makeVegSwayDepthMaterial(this.foliageRef.snowBush, this.uniforms, 0.045);
+    this.snowJuniperDepthMat = makeVegSwayDepthMaterial(this.foliageRef.snowJuniper, this.uniforms, 0.028);
     this.depthMats.push(
       this.coniferDepthMat,
       this.broadDepthMat,
@@ -2797,6 +2887,7 @@ export class VegetationSystem {
     this.uniforms.uWindTime.value = elapsed;
     this.uniforms.uWindDir.value.set(weather.windDirX, weather.windDirZ);
     this.uniforms.uWindStrength.value = weather.windSpeed;
+    this.uniforms.uWetness.value = weather.wetness;
     this.uniforms.uCameraPos.value.copy(camera.position);
     this.uniforms.uNearRadius.value = this.getEffectiveNearRadius();
     this.uniforms.uGroundRadius.value = this.getEffectiveGroundRadius();

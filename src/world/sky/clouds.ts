@@ -16,7 +16,7 @@
 
 import * as THREE from 'three';
 import type { DayKeyframeConfig } from '../../config';
-import { clamp } from '../../core/math';
+import { clamp, lerp, smoothstep } from '../../core/math';
 import { hash1D } from '../../core/noise';
 import type { CelestialState } from '../celestial';
 import type { WeatherState } from '../weather';
@@ -192,6 +192,11 @@ uniform float uRimStrength;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
 uniform float uHalfDomain;
+uniform float uDistantStormAmt;
+uniform vec2 uDistantStormDir;
+uniform float uCloudFlash;
+uniform float uLightningIsDistant;
+uniform float uOvercastAmt;
 
 varying vec2 vAtlasUv;
 varying vec3 vMassNormal;
@@ -220,9 +225,10 @@ void main() {
   float dist3D = length(toCamVec);
   vec3 vDir = dist3D > 0.001 ? toCamVec / dist3D : vec3(0.0, 1.0, 0.0);
 
-  // One-mass shading: bright sun side, cool shaded side, darker flat underside
+  // One-mass shading: bright sun side, cool shaded side, darker flat underside (deepened under overcast)
   float ndotl = dot(n, uKeyDir) * 0.5 + 0.5;
   float rawShade = clamp(ndotl * 0.52 + vMassHeight01 * 0.48, 0.0, 1.0) * tex.g;
+  rawShade *= mix(1.0, 0.72 + vMassHeight01 * 0.28, uOvercastAmt);
   float shade = floor(clamp(rawShade + b * 0.14, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
 
   vec3 col = mix(uBaseColor, uShadowColor, smoothstep(0.0, 0.46, shade));
@@ -236,9 +242,32 @@ void main() {
   rimAmt = floor(clamp(rimAmt + b * 0.10, 0.0, 1.0) * 3.0 + 0.5) * 0.3333;
   col = mix(col, uRimColor, rimAmt * 0.62);
 
+  // Distant stormcloud bank (dark slate anvil tint far away toward thunder)
+  vec2 toWorldXZ = vWorldPos.xz - uCamPos.xz;
+  float distXZ = length(toWorldXZ);
+  float dirDot = distXZ > 1.0 ? dot(toWorldXZ / distXZ, uDistantStormDir) : 0.0;
+  float bankDir = smoothstep(0.10, 0.78, dirDot);
+  float bankDist = smoothstep(3200.0, 12500.0, distXZ);
+  float bankMask = bankDir * bankDist * uDistantStormAmt;
+  if (bankMask > 0.01) {
+    float bStep = floor(clamp(bankMask + b * 0.14, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    vec3 stormBankCol = mix(vec3(0.055, 0.068, 0.105), vec3(0.16, 0.18, 0.24), shade);
+    col = mix(col, stormBankCol, bStep * 0.86);
+  }
+
+  // Lightning flash inside distant anvil bank or across overhead storm cloud bellies
+  if (uCloudFlash > 0.01) {
+    float belly = 1.0 - smoothstep(0.18, 0.86, vMassHeight01);
+    float fMask = uLightningIsDistant > 0.5
+      ? bankDir * bankDist * (0.45 + belly * 0.55)
+      : (0.35 + belly * 0.65);
+    float fAmt = floor(clamp(uCloudFlash * fMask + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    col = mix(col, vec3(0.76, 0.84, 1.0), fAmt * (uLightningIsDistant > 0.5 ? 0.58 : 0.48));
+  }
+
   // Match distant horizon fog color smoothly
   float hFog = smoothstep(5500.0, 18500.0, dist3D);
-  col = mix(col, uFogColor, hFog * 0.58);
+  col = mix(col, uFogColor, hFog * (0.58 - bankMask * 0.22));
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -274,6 +303,11 @@ uniform float uImpostorStart;
 uniform float uNearEnd;
 uniform float uImpostorEnd;
 uniform float uHalfDomain;
+uniform float uDistantStormAmt;
+uniform vec2 uDistantStormDir;
+uniform float uCloudFlash;
+uniform float uLightningIsDistant;
+uniform float uOvercastAmt;
 varying vec3 vWorldPos;
 varying vec2 vUv;
 varying float vShadeBias;
@@ -295,7 +329,9 @@ void main() {
   vec4 tex = texture2D(uImpostorTex, vUv);
   if (tex.a < 0.5) discard;
 
-  float shade = clamp(tex.r + vShadeBias + b * 0.12, 0.0, 1.0);
+  float rawImp = tex.r + vShadeBias + b * 0.12;
+  rawImp *= mix(1.0, 0.78, uOvercastAmt);
+  float shade = clamp(rawImp, 0.0, 1.0);
   shade = floor(shade * 3.0 + 0.5) / 3.0;
   vec3 col = mix(uBaseColor, uShadowColor, smoothstep(0.0, 0.45, shade));
   col = mix(col, uLitColor, smoothstep(0.42, 0.92, shade));
@@ -306,8 +342,26 @@ void main() {
   float rim = tex.g * uRimStrength * (0.08 + fwdScatter * 0.96);
   col = mix(col, uRimColor, clamp(rim * 0.7, 0.0, 0.7));
 
+  // Distant brooding stormcloud bank in the thunder direction (authentic PS1 Bayer stepped darkening)
+  vec2 toWorldXZ = vWorldPos.xz - uCamPos.xz;
+  float dirDot = distXZ > 1.0 ? dot(toWorldXZ / distXZ, uDistantStormDir) : 0.0;
+  float bankDir = smoothstep(0.08, 0.76, dirDot);
+  float bankDist = smoothstep(3200.0, 12500.0, distXZ);
+  float bankMask = bankDir * bankDist * uDistantStormAmt;
+  if (bankMask > 0.01) {
+    float bStep = floor(clamp(bankMask + b * 0.14, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    vec3 stormBankCol = mix(vec3(0.050, 0.062, 0.098), vec3(0.15, 0.17, 0.23), shade);
+    col = mix(col, stormBankCol, bStep * 0.88);
+  }
+
+  if (uCloudFlash > 0.01) {
+    float fMask = uLightningIsDistant > 0.5 ? bankDir * bankDist : 0.75;
+    float fAmt = floor(clamp(uCloudFlash * fMask + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    col = mix(col, vec3(0.76, 0.84, 1.0), fAmt * (uLightningIsDistant > 0.5 ? 0.62 : 0.45));
+  }
+
   float hFog = smoothstep(7500.0, 23000.0, dist3D);
-  col = mix(col, uFogColor, hFog * 0.68);
+  col = mix(col, uFogColor, hFog * (0.68 - bankMask * 0.24));
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -396,47 +450,81 @@ uniform vec3 uRimColor;
 uniform float uRimStrength;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
+uniform float uDistantStormAmt;
+uniform vec2 uDistantStormDir;
+uniform float uCloudFlash;
+uniform float uLightningIsDistant;
+uniform float uOvercastAmt;
 varying vec3 vWorldPos;
 ${BAYER4_GLSL}
 
 void main() {
-  if (uOpacity < 0.01) discard;
+  if (uOpacity < 0.01 && uDistantStormAmt < 0.01) discard;
   float b = bayer4(gl_FragCoord.xy);
   vec2 uv = vWorldPos.xz * uScale + uWindOffset;
   float d1 = texture2D(uDeckTex, uv).r;
   float d2 = texture2D(uDeckTex, uv * 0.43 + vec2(0.31, 0.17)).r;
-  float d = d1 * 0.64 + d2 * 0.36;
+  float d3 = texture2D(uDeckTex, uv * 1.65 - vec2(0.19, 0.41)).r;
+  float d4 = texture2D(uDeckTex, uv * 3.10 + vec2(0.67, 0.29)).r;
+  float dBase = d1 * 0.50 + d2 * 0.26 + d3 * 0.16 + d4 * 0.08;
+  // Boost continuous density under overcast so heavy rain seals the sky without blue gaps
+  float d = mix(dBase, 0.44 + dBase * 0.56, uOvercastAmt);
 
-  float thresh = mix(0.68, 0.22, clamp(uCoverage, 0.0, 1.0));
-  float mask = smoothstep(thresh, thresh + 0.26, d);
-  float distXZ = length(vWorldPos.xz - uCamPos.xz);
-  // Wide world horizon fade so the sea of clouds rolls seamlessly to the horizon
-  float horizonFade = 1.0 - smoothstep(14000.0, 29000.0, distXZ);
+  vec2 toWorldXZ = vWorldPos.xz - uCamPos.xz;
+  float distXZ = length(toWorldXZ);
+  float dirDot = distXZ > 1.0 ? dot(toWorldXZ / distXZ, uDistantStormDir) : 0.0;
+  float bankDir = smoothstep(0.12, 0.74, dirDot);
+  float bankDist = smoothstep(4200.0, 12800.0, distXZ);
+  float bankMask = bankDir * bankDist * uDistantStormAmt;
+
+  float effCov = clamp(max(uCoverage, bankMask * 0.96), 0.0, 1.0);
+  float thresh = mix(mix(0.68, 0.14, effCov), 0.01, uOvercastAmt * 0.94);
+  float mask = smoothstep(thresh, thresh + mix(0.24, 0.14, uOvercastAmt), d);
+  // Wide world horizon fade; overcast deck reaches closer to horizon before dissolving into fog
+  float horizonFade = 1.0 - smoothstep(mix(14000.0, 19500.0, uOvercastAmt), 29000.0, distXZ);
   // Softly dissolve right underneath the camera when passing through the deck plane
   float altGap = abs(uCamPos.y - vWorldPos.y);
   float nearAltFade = smoothstep(45.0, 280.0, altGap);
-  float alpha = mask * uOpacity * horizonFade * nearAltFade;
-  if (alpha < 0.04 || (b + 0.5) > alpha * 1.15) discard;
+  float effOp = max(uOpacity, bankMask * 0.94);
+  float alpha = mask * effOp * horizonFade * nearAltFade;
+  float solidOvercast = smoothstep(0.76, 0.92, alpha);
+  if (solidOvercast < 0.5 && (alpha < 0.04 || (b + 0.5) > alpha * 1.18)) discard;
 
-  // Approximate mound lighting from directional derivative of noise texture
+  // Approximate mound & thick rolling cloud-belly lighting from multi-octave noise + derivative
   vec2 sunStep = normalize(uKeyDir.xz + vec2(0.001)) * 0.012;
   float dSun = texture2D(uDeckTex, uv + sunStep).r;
-  float slopeLit = clamp((d - dSun) * 2.4 + 0.5, 0.0, 1.0);
-  float shade = mix(d * 0.72, slopeLit * 0.55 + d * 0.45, uIsAbove);
-  shade = floor(clamp(shade + b * 0.14, 0.0, 1.0) * 4.0 + 0.5) / 4.0;
+  float slopeLit = clamp((dBase - dSun) * 2.8 + 0.5, 0.0, 1.0);
+  float belowBillow = clamp(d2 * 0.45 + d1 * 0.35 + slopeLit * 0.20, 0.0, 1.0);
+  float shade = mix(belowBillow, slopeLit * 0.55 + dBase * 0.45, uIsAbove);
+  shade = floor(clamp(shade + b * 0.13, 0.0, 1.0) * 5.0 + 0.5) / 5.0;
 
   // From above: bright sunlit rolling tops & cool troughs ("sea of clouds").
-  // From below: shaded flat cloud belly with subtle sunlit edges.
-  vec3 belowCol = mix(uBaseColor, uShadowColor, shade * 0.85);
+  // From below: richly sculpted heavy rain-cloud bellies (deep dark troughs -> brooding mid slate).
+  vec3 deepBelly = uBaseColor * mix(1.0, 0.72, uOvercastAmt);
+  vec3 belowCol = mix(deepBelly, uShadowColor, smoothstep(0.08, 0.92, shade) * mix(0.85, 0.96, uOvercastAmt));
   vec3 aboveCol = mix(uShadowColor, uLitColor, smoothstep(0.18, 0.88, shade));
   vec3 col = mix(belowCol, aboveCol, uIsAbove);
 
+  // Dark brooding stormcloud bank on the far horizon during distant thunder (no rain overhead)
+  if (bankMask > 0.01) {
+    float bStep = floor(clamp(bankMask + b * 0.14, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    vec3 bankCol = mix(vec3(0.045, 0.056, 0.090), vec3(0.14, 0.16, 0.22), shade);
+    col = mix(col, bankCol, bStep * 0.90);
+  }
+
   vec3 vDir = normalize(vWorldPos - uCamPos);
-  float sheen = pow(max(dot(vDir, normalize(uKeyDir)), 0.0), 5.0) * uRimStrength;
+  float sheen = pow(max(dot(vDir, normalize(uKeyDir)), 0.0), 5.0) * uRimStrength * (1.0 - bankMask * 0.85);
   col = mix(col, uRimColor, clamp(sheen * 0.48, 0.0, 0.48));
 
+  // Stepped PS1 sheet-lightning glow pulsing inside distant storm bank or overhead storm bellies
+  if (uCloudFlash > 0.01) {
+    float fMask = uLightningIsDistant > 0.5 ? bankDir * bankDist : (0.55 + (1.0 - shade) * 0.45);
+    float fAmt = floor(clamp(uCloudFlash * fMask + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    col = mix(col, vec3(0.76, 0.84, 1.0), fAmt * (uLightningIsDistant > 0.5 ? 0.62 : 0.46));
+  }
+
   float fogMix = smoothstep(8000.0, 27000.0, distXZ);
-  col = mix(col, uFogColor, fogMix * 0.78);
+  col = mix(col, uFogColor, fogMix * (0.78 - bankMask * 0.26));
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -856,6 +944,7 @@ export class CloudLayers {
   private lastBaseElev = Infinity;
   private lastCoverage = -1;
   private lastLightUpdateT = -Infinity;
+  private readonly distantDir = new THREE.Vector2(0.8, -0.6);
 
   private smoothedLight: CloudLightingPalette;
   private targetLight: CloudLightingPalette;
@@ -937,6 +1026,11 @@ export class CloudLayers {
         uKeepRatio: { value: 0.85 },
         uDomain: { value: CLOUD_DOMAIN_M },
         uHalfDomain: { value: CLOUD_HALF_DOMAIN_M },
+        uDistantStormAmt: { value: 0 },
+        uDistantStormDir: { value: new THREE.Vector2(0.8, -0.6) },
+        uCloudFlash: { value: 0 },
+        uLightningIsDistant: { value: 0 },
+        uOvercastAmt: { value: 0 },
       },
       vertexShader: PUFF_VERT,
       fragmentShader: PUFF_FRAG,
@@ -976,6 +1070,11 @@ export class CloudLayers {
         uNearEnd: { value: CLOUD_LOD_NEAR_END_M },
         uImpostorEnd: { value: 24000 },
         uHalfDomain: { value: CLOUD_HALF_DOMAIN_M },
+        uDistantStormAmt: { value: 0 },
+        uDistantStormDir: { value: new THREE.Vector2(0.8, -0.6) },
+        uCloudFlash: { value: 0 },
+        uLightningIsDistant: { value: 0 },
+        uOvercastAmt: { value: 0 },
       },
       vertexShader: IMPOSTOR_VERT,
       fragmentShader: IMPOSTOR_FRAG,
@@ -1009,6 +1108,11 @@ export class CloudLayers {
         uRimStrength: { value: 0.4 },
         uFogColor: { value: new THREE.Color(0xb8d4ea) },
         uCamPos: { value: new THREE.Vector3() },
+        uDistantStormAmt: { value: 0 },
+        uDistantStormDir: { value: new THREE.Vector2(0.8, -0.6) },
+        uCloudFlash: { value: 0 },
+        uLightningIsDistant: { value: 0 },
+        uOvercastAmt: { value: 0 },
       },
       vertexShader: DECK_VERT,
       fragmentShader: DECK_FRAG,
@@ -1448,13 +1552,39 @@ export class CloudLayers {
       this.lastCoverage = weather.cloudCoverage;
     }
 
+    // Derive weather cloud mood:
+    // - Rain / thunderstorm: full brooding dark slate overcast blanket
+    // - Snow: full cool pale blue-grey winter overcast blanket (brighter, never muddy black)
+    // - Distant thunder (no rain): keep overhead sky partly open while a dark storm bank forms far away
+    const isDryDistant = weather.activeKind === 'distant_thunder';
+    const snowShare = clamp(weather.localSnowFactor * (weather.precipAmount > 0.05 ? 1 : weather.snowModeBlend), 0, 1);
+    const overcastAmt = isDryDistant
+      ? 0
+      : clamp(Math.max(weather.precipAmount * 1.15, weather.stormIntensity * 0.88), 0, 1);
+    const distantBankAmt = isDryDistant ? clamp(weather.stormIntensity * 1.15, 0, 1) : 0;
+    const rawDx = weather.lightningDirX;
+    const rawDz = weather.lightningDirZ;
+    const rawDLen = Math.hypot(rawDx, rawDz);
+    if (rawDLen > 0.01) {
+      const steer = dt > 0 ? clamp(dt * 0.6, 0.02, 1) : 1;
+      this.distantDir.x = lerp(this.distantDir.x, rawDx / rawDLen, steer);
+      this.distantDir.y = lerp(this.distantDir.y, rawDz / rawDLen, steer);
+      this.distantDir.normalize();
+    }
+    const effectiveStorm = isDryDistant
+      ? weather.stormIntensity * 0.22
+      : Math.max(this.lastRegime.stormFactor, weather.stormIntensity);
+    const cloudFlash = clamp(weather.lightningFlash, 0, 1);
+    const isDistantFlash = weather.lightningIsDistant ? 1 : 0;
+
     // Throttled + smoothed Stage 3 lighting updates (zero abrupt snaps & low CPU cost)
     if (this.simTime - this.lastLightUpdateT >= this.qualityCfg.lightUpdateIntervalS) {
       this.targetLight = computeCloudLighting(
         cel,
         horizonHexOverride ?? pal.horizon,
-        this.lastRegime.stormFactor,
+        effectiveStorm,
         weather.cloudCoverage,
+        snowShare,
       );
       this.lastLightUpdateT = this.simTime;
     }
@@ -1487,6 +1617,11 @@ export class CloudLayers {
     pu.uWindOffset.value.set(weather.cloudOffsetX, weather.cloudOffsetZ);
     pu.uTime.value = this.simTime;
     pu.uKeepRatio.value = Math.max(0.35, this.qualityCfg.puffDetailRatio);
+    pu.uDistantStormAmt.value = distantBankAmt;
+    pu.uDistantStormDir.value.copy(this.distantDir);
+    pu.uCloudFlash.value = cloudFlash;
+    pu.uLightningIsDistant.value = isDistantFlash;
+    pu.uOvercastAmt.value = overcastAmt;
 
     // Sync impostor uniforms
     const iu = this.impostorMat.uniforms;
@@ -1498,13 +1633,18 @@ export class CloudLayers {
     iu.uRimStrength.value = L.rimStrength;
     iu.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     iu.uCamPos.value.copy(cameraPos);
+    iu.uDistantStormAmt.value = distantBankAmt;
+    iu.uDistantStormDir.value.copy(this.distantDir);
+    iu.uCloudFlash.value = cloudFlash;
+    iu.uLightningIsDistant.value = isDistantFlash;
+    iu.uOvercastAmt.value = overcastAmt;
 
-    // Sync rolling stratocumulus / sea-of-clouds deck
+    // Sync rolling stratocumulus / sea-of-clouds / overcast deck
     const deckOpFromAbove = this.qualityCfg.showSeaOfClouds ? this.lastImmersion.seaAboveFactor : 0;
     const deckOpFromBelow =
       this.qualityCfg.showStratocumulusDeck
-        ? clamp((this.lastRegime.weights.stratocumulus - 0.34) * 1.15, 0, 0.72)
-        : 0;
+        ? Math.max(clamp((this.lastRegime.weights.stratocumulus - 0.34) * 1.15, 0, 0.72), smoothstep(0.05, 0.55, overcastAmt) * 0.99)
+        : smoothstep(0.08, 0.65, overcastAmt) * 0.95;
     const isAbove = cameraPos.y > baseElevM + 1950 ? 1 : 0;
     const deckOp = Math.max(deckOpFromAbove, deckOpFromBelow * (1 - isAbove * 0.25));
     const du = this.deckMat.uniforms;
@@ -1512,7 +1652,11 @@ export class CloudLayers {
       (weather.cloudOffsetX * 0.000072 * 0.92) % 1,
       (weather.cloudOffsetZ * 0.000072 * 0.92) % 1,
     );
-    du.uCoverage.value = clamp(weather.cloudCoverage * 0.9 + this.lastImmersion.seaAboveFactor * 0.16, 0, 1);
+    du.uCoverage.value = clamp(
+      lerp(weather.cloudCoverage * 0.9 + this.lastImmersion.seaAboveFactor * 0.16, 1.0, overcastAmt),
+      0,
+      1,
+    );
     du.uOpacity.value = deckOp;
     du.uIsAbove.value = isAbove;
     du.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
@@ -1523,15 +1667,22 @@ export class CloudLayers {
     du.uRimStrength.value = L.rimStrength;
     du.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     du.uCamPos.value.copy(cameraPos);
+    du.uDistantStormAmt.value = distantBankAmt;
+    du.uDistantStormDir.value.copy(this.distantDir);
+    du.uCloudFlash.value = cloudFlash;
+    du.uLightningIsDistant.value = isDistantFlash;
+    du.uOvercastAmt.value = overcastAmt;
 
-    // Sync cirrus streak layers
+    // Sync cirrus streak layers (hide quietly behind solid overcast)
     const cirrusW = this.lastRegime.weights.cirrus;
+    const cirrusVis = 1 - smoothstep(0.35, 0.85, overcastAmt);
     const cLow = this.cirrusLowMat.uniforms;
     cLow.uWindOffset.value.set(
       (weather.cloudOffsetX * 0.000095 * 1.35) % 1,
       (weather.cloudOffsetZ * 0.000095 * 1.35) % 1,
     );
     cLow.uCoverage.value = Math.min(0.88, cirrusW * 0.95 + 0.08);
+    cLow.uOpacity.value = 0.52 * cirrusVis;
     cLow.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
     cLow.uLitColor.value.setRGB(L.lit.r, L.lit.g, L.lit.b);
     cLow.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);
@@ -1546,6 +1697,7 @@ export class CloudLayers {
       (weather.cloudOffsetZ * 0.000062 * 1.65 + 0.53) % 1,
     );
     cHigh.uCoverage.value = Math.min(0.78, cirrusW * 0.85 + 0.06);
+    cHigh.uOpacity.value = 0.42 * cirrusVis;
     cHigh.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
     cHigh.uLitColor.value.setRGB(L.lit.r, L.lit.g, L.lit.b);
     cHigh.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);

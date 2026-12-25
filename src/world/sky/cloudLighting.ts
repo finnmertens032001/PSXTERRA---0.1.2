@@ -117,9 +117,11 @@ export function computeCloudLighting(
   horizonHex: number,
   stormFactor = 0,
   cloudCoverage = 0.4,
+  snowShare = 0,
 ): CloudLightingPalette {
   const el = cel.sunElevationDeg;
   const storm = clamp(stormFactor, 0, 1);
+  const snow = clamp(snowShare, 0, 1);
 
   // Modulate night cloud luminance & silver rim strictly by moon phase & altitude
   const moonIllum = clamp(0.5 - 0.5 * Math.cos(cel.moonPhase * Math.PI * 2), 0, 1);
@@ -151,19 +153,26 @@ export function computeCloudLighting(
 
   const moonShare = smoothstep(2, -6, el) * moonUp;
 
-  // Storms darken undersides & midtones heavily while keeping bright tops slightly dramatic
+  // Storms darken undersides & bellies progressively across rain stages (calibrated for PSX pow(x, 0.409) gamma);
+  // snow overcast stays brighter cool pale blue-grey instead of muddy black.
   if (storm > 0.01) {
-    const stormDarkTop = lerp(1.0, 0.68, storm);
-    const stormDarkMid = lerp(1.0, 0.52, storm);
-    const stormDarkBase = lerp(1.0, 0.38, storm);
+    const stormDarkTop = lerp(1.0, lerp(0.18, 0.78, snow), Math.pow(storm, 1.05));
+    const stormDarkMid = lerp(1.0, lerp(0.085, 0.58, snow), storm);
+    const stormDarkBase = lerp(1.0, lerp(0.036, 0.40, snow), storm);
     lit = scaleRgb(lit, stormDarkTop);
     shadow = scaleRgb(shadow, stormDarkMid);
     base = scaleRgb(base, stormDarkBase);
+    // Shift rain/storm clouds toward moody slate-charcoal, snow clouds toward crisp icy grey
+    const slateTint = lerpRgb(rgb(0.22, 0.26, 0.34), rgb(0.72, 0.79, 0.88), snow);
+    const overcastTintMix = clamp(storm * (1 - wNight / totalW) * 0.58, 0, 0.85);
+    lit = lerpRgb(lit, scaleRgb(slateTint, 0.92), overcastTintMix * 0.55);
+    shadow = lerpRgb(shadow, scaleRgb(slateTint, 0.54), overcastTintMix * 0.92);
+    base = lerpRgb(base, scaleRgb(slateTint, 0.26), overcastTintMix);
   }
 
-  // Horizon color blends subtly with cloud shadows so water/fog/sky harmonize
+  // Horizon color blends with storm cloud shadow so distant sky/fog/clouds harmonize under overcast
   const rawHorizon = hexToRgb(horizonHex);
-  const horizon = lerpRgb(rawHorizon, shadow, storm * 0.22);
+  const horizon = lerpRgb(rawHorizon, shadow, storm * lerp(0.74, 0.38, snow));
 
   // Key direction switches smoothly from sun to moon at twilight
   const useMoon = moonShare > 0.5 && cel.moonDir.y > 0.02;
@@ -176,10 +185,15 @@ export function computeCloudLighting(
   const nightRim = moonLight * 0.85;
   const rimStrength = clamp(lerp(dayRim, nightRim, smoothstep(1, -6, el)) * (1 - storm * 0.35), 0, 1);
 
-  // Cheap sun rays show best when sun is low-to-mid and sky has broken cloud cover
+  // Cheap sun rays show best when sun is low-to-mid and sky has broken cloud cover; vanish under overcast
   const sunUp = smoothstep(-1, 5, el) * (1 - smoothstep(42, 68, el));
-  const brokenCover = smoothstep(0.08, 0.38, cloudCoverage) * (1 - smoothstep(0.78, 0.96, cloudCoverage) * 0.55);
-  const sunRayStrength = clamp(sunUp * brokenCover * (0.55 + (wGolden * 0.45 + wSunset * 0.32) / totalW), 0, 0.85);
+  const brokenCover = smoothstep(0.08, 0.38, cloudCoverage) * (1 - smoothstep(0.72, 0.92, cloudCoverage));
+  const overcastBlock = 1 - smoothstep(0.30, 0.80, Math.max(storm, cloudCoverage - 0.14));
+  const sunRayStrength = clamp(
+    sunUp * brokenCover * overcastBlock * (0.55 + (wGolden * 0.45 + wSunset * 0.32) / totalW),
+    0,
+    0.85,
+  );
   const sunRayColor = lerpRgb(rgb(1.0, 0.95, 0.80), rim, 0.55);
 
   // Identify dominant phase for tests & debug readouts

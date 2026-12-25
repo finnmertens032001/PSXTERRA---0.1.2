@@ -25,6 +25,7 @@ uniform vec3 uSunColor;
 uniform vec3 uMoonDir;
 uniform float uMoonPhase;
 uniform float uNightFactor;
+uniform float uOvercast;
 varying vec3 vDir;
 
 float bayer4(vec2 p) {
@@ -58,14 +59,15 @@ void main() {
   grad = floor(grad * 14.0 + 0.5) / 14.0;
   vec3 sky = mix(uHorizon, uZenith, grad);
 
-  // Warm atmospheric horizon scatter only near true sunrise/sunset
+  // Warm atmospheric horizon scatter only near true sunrise/sunset (suppressed under overcast)
   float sunCos = max(dot(dir, normalize(uSunDir)), 0.0);
   float horizonBand = pow(1.0 - h, 3.6);
   float lowSunGlow = (1.0 - smoothstep(0.0, 0.28, max(uSunDir.y, 0.0))) * (1.0 - uNightFactor * 0.85);
-  sky += uSunColor * pow(sunCos, 6.0) * horizonBand * (0.10 + lowSunGlow * 0.38);
+  float overcastFade = 1.0 - smoothstep(0.15, 0.72, uOvercast);
+  sky += uSunColor * pow(sunCos, 6.0) * horizonBand * (0.10 + lowSunGlow * 0.38) * (0.12 + 0.88 * overcastFade);
 
-  // Crisp pixel sun disc + dithered outer halo
-  float sunVis = smoothstep(-0.06, 0.04, uSunDir.y);
+  // Crisp pixel sun disc + dithered outer halo (hidden behind overcast clouds)
+  float sunVis = smoothstep(-0.06, 0.04, uSunDir.y) * overcastFade;
   float sunHalo = pow(sunCos, 42.0) * 0.45 * sunVis;
   float sunDisc = step(0.9985, dot(dir, normalize(uSunDir)) + b * 0.0005) * sunVis;
   sky += uSunColor * (sunHalo + sunDisc * 1.45);
@@ -125,6 +127,7 @@ export class SkyDome {
         uMoonDir: { value: new THREE.Vector3(-0.4, -0.7, -0.3) },
         uMoonPhase: { value: 0.5 },
         uNightFactor: { value: 0 },
+        uOvercast: { value: 0 },
       },
       vertexShader: DOME_VERT,
       fragmentShader: DOME_FRAG,
@@ -141,6 +144,7 @@ export class SkyDome {
     cel: CelestialState,
     zenithOverrideHex?: number,
     horizonOverrideHex?: number,
+    overcastAmt = 0,
   ): void {
     this.mat.uniforms.uZenith.value.setHex(zenithOverrideHex ?? pal.zenith);
     this.mat.uniforms.uHorizon.value.setHex(horizonOverrideHex ?? pal.horizon);
@@ -150,6 +154,7 @@ export class SkyDome {
     this.mat.uniforms.uMoonDir.value.set(cel.moonDir.x, cel.moonDir.y, cel.moonDir.z);
     this.mat.uniforms.uMoonPhase.value = cel.moonPhase;
     this.mat.uniforms.uNightFactor.value = cel.nightFactor;
+    this.mat.uniforms.uOvercast.value = overcastAmt;
   }
 
   dispose(): void {

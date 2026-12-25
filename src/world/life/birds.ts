@@ -101,7 +101,8 @@ export class BirdFlock {
     // Active during bright day (birds) and dusk/twilight (bats); sleep in deep night
     const isBats = sunElevDeg < 4 && sunElevDeg > -14;
     const isDay = sunElevDeg >= 4;
-    this.mesh.visible = enabled && (isDay || isBats);
+    const heavyWeather = weather.precipAmount > 0.55 || weather.stormIntensity > 0.72;
+    this.mesh.visible = enabled && (isDay || isBats) && !heavyWeather;
     if (!this.mesh.visible) return;
 
     this.mat.uniforms.uTime.value = elapsed;

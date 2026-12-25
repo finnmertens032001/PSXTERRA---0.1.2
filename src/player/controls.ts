@@ -24,7 +24,7 @@ export interface InputState {
 
 const DOUBLE_TAP_WINDOW_MS = 280;
 
-export type HotkeyName = 'fly' | 'pause' | 'biomes' | 'torchToggle' | 'torchRotate';
+export type HotkeyName = 'fly' | 'pause' | 'biomes' | 'weather' | 'torchToggle' | 'torchRotate';
 export type MouseActionName = 'primary' | 'secondary';
 
 export class PlayerControls {
@@ -127,6 +127,11 @@ export class PlayerControls {
         case 'KeyB':
           if (!e.repeat) {
             this.emit('biomes');
+          }
+          break;
+        case 'KeyP':
+          if (!e.repeat) {
+            this.emit('weather');
           }
           break;
         case 'KeyE':

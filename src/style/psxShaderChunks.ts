@@ -31,6 +31,11 @@ export interface PsxSharedUniforms {
   uSnowEnabled: THREE.IUniform<number>;
   uSnowLineM: THREE.IUniform<number>;
   uSnowSeed: THREE.IUniform<number>;
+  uWetness: THREE.IUniform<number>;
+  uRainIntensity: THREE.IUniform<number>;
+  uWeatherTime: THREE.IUniform<number>;
+  uWindDir: THREE.IUniform<THREE.Vector2>;
+  uWindStrength: THREE.IUniform<number>;
 }
 
 export function createPsxSharedUniforms(
@@ -75,6 +80,11 @@ export function createPsxSharedUniforms(
     uSnowEnabled: { value: 0 },
     uSnowLineM: { value: 1800 },
     uSnowSeed: { value: 0 },
+    uWetness: { value: 0 },
+    uRainIntensity: { value: 0 },
+    uWeatherTime: { value: 0 },
+    uWindDir: { value: new THREE.Vector2(0.86, 0.51) },
+    uWindStrength: { value: 0.65 },
   };
 }
 

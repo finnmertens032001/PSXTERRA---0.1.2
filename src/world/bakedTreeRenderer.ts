@@ -160,6 +160,7 @@ interface BakedUniforms {
   uGladeCount: THREE.IUniform<number>;
   uGladeCenters: THREE.IUniform<THREE.Vector4[]>;
   uSnowEnabled: THREE.IUniform<number>;
+  uWetness: THREE.IUniform<number>;
 }
 
 interface MatrixBucket {
@@ -303,7 +304,7 @@ function makeBakedTierMaterial(
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
-    `psx-baked-tree-v10-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
+    `psx-baked-tree-v12-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -319,6 +320,7 @@ function makeBakedTierMaterial(
     shader.uniforms.uGladeCount = u.uGladeCount;
     shader.uniforms.uGladeCenters = u.uGladeCenters;
     shader.uniforms.uSnowEnabled = u.uSnowEnabled;
+    shader.uniforms.uWetness = u.uWetness;
     if (snowMap) shader.uniforms.uSnowMap = { value: snowMap };
     shader.uniforms.uSwayAmp = { value: swayAmp };
 
@@ -454,13 +456,18 @@ function makeBakedTierMaterial(
           varying vec4 vTreeInfo;
           varying float vAnchorDist;
           varying vec2 vQuadUv;
-          varying vec3 vBakedWorldPos;`,
+          varying vec3 vBakedWorldPos;
+          varying vec2 vInstXZ;`,
         )
         .replace(
           '#include <uv_vertex>',
           `#include <uv_vertex>
           vQuadUv = uv;
           vTreeInfo = aTreeInfo;
+          vInstXZ = vec2(0.0);
+          #ifdef USE_INSTANCING
+            vInstXZ = instanceMatrix[3].xz;
+          #endif
           ${!isTrunk ? 'vSnowFrost = aSnowFrost;' : ''}`,
         )
         .replace(
@@ -474,11 +481,13 @@ function makeBakedTierMaterial(
             float tinyMask = 0.0;
             #ifdef USE_INSTANCING
               phase = instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.15;
-              // Solid trunks: only tiny trees/saplings sway in the wind
-              tinyMask = 1.0 - smoothstep(${(swayMaxH * 0.6).toFixed(2)}, ${swayMaxH.toFixed(2)}, length(instanceMatrix[1].xyz));
+              // Mature tree trunks are strictly solid & stationary (zero vertex bending/shearing).
+              // Only tiny flexible saplings sway gently at their tops.
+              tinyMask = 1.0 - smoothstep(${(swayMaxH * 0.55).toFixed(2)}, ${swayMaxH.toFixed(2)}, length(instanceMatrix[1].xyz));
             #endif
-            float gust = sin(uWindTime * 1.9 + phase) * 0.65 + sin(uWindTime * 3.8 + phase * 1.7) * 0.35;
-            float sway = gust * weight * weight * uSwayAmp * uWindStrength * tinyMask;
+            float windSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.40);
+            float gust = sin(uWindTime * 1.45 + phase) * 0.62 + sin(uWindTime * 2.8 + phase * 1.7) * 0.38;
+            float sway = gust * weight * weight * uSwayAmp * 0.45 * windSoft * tinyMask;
             transformed.x += uWindDir.x * sway;
             transformed.z += uWindDir.y * sway;
           `
@@ -636,6 +645,8 @@ function makeBakedTierMaterial(
         uniform float uGladeCount;
         uniform vec4 uGladeCenters[${MAX_ACTIVE_GLADES}];
         uniform float uSnowEnabled;
+        uniform float uWetness;
+        ${tier === 'full' && swayAmp > 0 ? 'uniform float uWindTime; uniform vec2 uWindDir; uniform float uWindStrength; uniform float uSwayAmp; varying vec2 vInstXZ;' : ''}
         ${snowMap ? 'uniform sampler2D uSnowMap;' : ''}
         varying vec4 vTreeInfo;
         ${!isTrunk ? 'varying float vSnowFrost;' : ''}
@@ -651,9 +662,57 @@ function makeBakedTierMaterial(
         '#include <map_fragment>',
         tier === 'full' && snowMap
           ? `#ifdef USE_MAP
+              vec2 _leafUv = vMapUv;
               vec4 baseTex = texture2D( map, vMapUv );
+              ${
+                swayAmp > 0
+                  ? `
+              // Leaf-only wind flutter in linear RGB space: all leafy species rustle while trunks/bark stay 100% locked solid.
+              float _tHalf = mix(0.075, 0.020, clamp(vQuadUv.y, 0.0, 1.0));
+              float _trunkCore = 1.0 - smoothstep(_tHalf * 0.72, _tHalf * 1.18, abs(vQuadUv.x - 0.5));
+              float _outerW = smoothstep(0.03, 0.14, abs(vQuadUv.x - 0.5)) * smoothstep(0.06, 0.22, vQuadUv.y);
+              float _topW = smoothstep(0.36, 0.88, vQuadUv.y);
+              float _leafRegion = (1.0 - _trunkCore) * clamp(max(_outerW, _topW * 0.70), 0.0, 1.0);
+              float _bareMask = ${isDeciduous ? '1.0 - smoothstep(0.22, 0.70, vSnowFrost * uSnowEnabled)' : '1.0'};
+              if (_leafRegion > 0.02 && _bareMask > 0.02 && uWindStrength > 0.05) {
+                float _wSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.42);
+                float _lPhase = vInstXZ.x * 0.13 + vInstXZ.y * 0.17;
+                float _lWave = sin(vInstXZ.x * 0.07 + vInstXZ.y * 0.05 - uWindTime * (1.25 + _wSoft * 0.52));
+                float _lGust = sin(uWindTime * (2.0 + _wSoft * 0.65) + _lPhase + vQuadUv.y * 4.8 + vQuadUv.x * 3.1) * 0.52
+                  + sin(uWindTime * (3.6 + _wSoft * 0.80) + _lPhase * 1.4 - vQuadUv.y * 7.0 + vQuadUv.x * 5.6) * 0.24
+                  + _lWave * 0.36;
+                float _ampUv = max(uSwayAmp, 0.024) * _wSoft * 0.58 * _leafRegion * _bareMask;
+                float _dU = clamp(_lGust * _ampUv, -0.028, 0.028);
+                float _dV = clamp(sin(uWindTime * 2.5 + _lPhase * 1.8 + vQuadUv.x * 5.5) * _ampUv * 0.30, -0.011, 0.011);
+                vec2 _candUv = clamp(vMapUv - vec2(_dU, _dV), vec2(0.002), vec2(0.998));
+                float _oMx = max(max(baseTex.r, baseTex.g), baseTex.b);
+                float _oMn = min(min(baseTex.r, baseTex.g), baseTex.b);
+                float _oRelSat = (_oMx - _oMn) / max(_oMx, 0.004);
+                bool _origCoolLeaf = (_oRelSat > 0.28) && (baseTex.g > baseTex.r * 1.03 || baseTex.b > baseTex.r * 1.05 || (baseTex.g > baseTex.r * 0.90 && baseTex.g > baseTex.b * 1.25));
+                bool _origWarmLeaf = ${isDeciduous ? '(_oRelSat > 0.50 && baseTex.r > 0.09 && baseTex.g > baseTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
+                bool _origIsLeaf = _origCoolLeaf || _origWarmLeaf;
+                bool _origIsBark = (baseTex.a >= 0.45 && !_origIsLeaf);
+                if (!_origIsBark) {
+                  vec4 _candTex = texture2D( map, _candUv );
+                  float _cMx = max(max(_candTex.r, _candTex.g), _candTex.b);
+                  float _cMn = min(min(_candTex.r, _candTex.g), _candTex.b);
+                  float _cRelSat = (_cMx - _cMn) / max(_cMx, 0.004);
+                  bool _candCoolLeaf = (_cRelSat > 0.28) && (_candTex.g > _candTex.r * 1.03 || _candTex.b > _candTex.r * 1.05 || (_candTex.g > _candTex.r * 0.90 && _candTex.g > _candTex.b * 1.25));
+                  bool _candWarmLeaf = ${isDeciduous ? '(_cRelSat > 0.50 && _candTex.r > 0.09 && _candTex.g > _candTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
+                  bool _candIsLeaf = _candCoolLeaf || _candWarmLeaf;
+                  bool _useShift = (baseTex.a >= 0.45)
+                    ? (_candTex.a < 0.45 || _candIsLeaf)
+                    : (_candTex.a >= 0.45 && _candIsLeaf);
+                  if (_useShift) {
+                    baseTex = _candTex;
+                    _leafUv = _candUv;
+                  }
+                }
+              }`
+                  : ''
+              }
               if (uSnowEnabled > 0.5 && vSnowFrost > 0.02) {
-                vec4 snowTex = texture2D( uSnowMap, vMapUv );
+                vec4 snowTex = texture2D( uSnowMap, _leafUv );
                 ${
                   isDeciduous
                     ? `float swapB = worldDitherThreshold(vBakedWorldPos, 6.0);
@@ -720,6 +779,11 @@ function makeBakedTierMaterial(
             float gm = gWeight * uGladeGolden;
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.36, 1.26, 0.78) + vec3(0.08, 0.07, 0.015), gm * ${isTrunk ? '0.45' : '0.72'});
           }
+        }
+        if (uWetness > 0.01) {
+          float snowHold = 0.0;
+          ${!isTrunk ? 'snowHold = clamp(vSnowFrost * uSnowEnabled, 0.0, 1.0);' : ''}
+          diffuseColor.rgb *= mix(1.0, ${isTrunk ? '0.74' : '0.80'}, clamp(uWetness, 0.0, 1.0) * (1.0 - snowHold * 0.75));
         }`,
       )
       .replace('#include <fog_fragment>', contrastAndFogBlock);
@@ -807,7 +871,7 @@ function makeBakedCrownDepthMaterial(
     alphaTest: 0.45,
     side: THREE.DoubleSide,
   });
-  depthMat.customProgramCacheKey = () => `psx-baked-depth-v3-${swayAmp.toFixed(3)}-${swayMaxH.toFixed(1)}`;
+  depthMat.customProgramCacheKey = () => `psx-baked-depth-v4-${swayAmp.toFixed(3)}-${swayMaxH.toFixed(1)}`;
   depthMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -833,10 +897,11 @@ function makeBakedCrownDepthMaterial(
         float tinyMask = 0.0;
         #ifdef USE_INSTANCING
           phase = instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.15;
-          tinyMask = 1.0 - smoothstep(${(swayMaxH * 0.6).toFixed(2)}, ${swayMaxH.toFixed(2)}, length(instanceMatrix[1].xyz));
+          tinyMask = 1.0 - smoothstep(${(swayMaxH * 0.55).toFixed(2)}, ${swayMaxH.toFixed(2)}, length(instanceMatrix[1].xyz));
         #endif
-        float gust = sin(uWindTime * 1.9 + phase) * 0.65 + sin(uWindTime * 3.8 + phase * 1.7) * 0.35;
-        float sway = gust * weight * weight * uSwayAmp * uWindStrength * tinyMask;
+        float windSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.40);
+        float gust = sin(uWindTime * 1.45 + phase) * 0.62 + sin(uWindTime * 2.8 + phase * 1.7) * 0.38;
+        float sway = gust * weight * weight * uSwayAmp * 0.45 * windSoft * tinyMask;
         transformed.x += uWindDir.x * sway;
         transformed.z += uWindDir.y * sway;`
             : ''
@@ -890,6 +955,7 @@ export class BakedTreeRenderer {
       ],
     },
     uSnowEnabled: { value: 0 },
+    uWetness: { value: 0 },
   };
   private snowEnabled = false;
   private snowLineM = 1800;
@@ -958,11 +1024,11 @@ export class BakedTreeRenderer {
     const willowMat = makeBakedTierMaterial(foliage.willow, this.uniforms, 'full', 0.055, foliage.willowBare, true);
     const autumnMat = makeBakedTierMaterial(foliage.autumnBroadleaf, this.uniforms, 'full', 0.036, foliage.autumnBare, true);
     const deadMat = makeBakedTierMaterial(foliage.deadTree, this.uniforms, 'full', 0.0, foliage.deadTreeSnow, false);
-    const mtnSpruceNarrowMat = makeBakedTierMaterial(foliage.mtnSpruceNarrow, this.uniforms, 'full', 0.0, foliage.mtnSpruceNarrowSnow, false);
-    const mtnSpruceFullMat = makeBakedTierMaterial(foliage.mtnSpruceFull, this.uniforms, 'full', 0.0, foliage.mtnSpruceFullSnow, false);
-    const mtnFirMat = makeBakedTierMaterial(foliage.mtnFir, this.uniforms, 'full', 0.0, foliage.mtnFirSnow, false);
-    const mtnPineMat = makeBakedTierMaterial(foliage.mtnPine, this.uniforms, 'full', 0.0, foliage.mtnPineSnow, false);
-    const mtnSaplingMat = makeBakedTierMaterial(foliage.mtnSapling, this.uniforms, 'full', 0.052, foliage.mtnSaplingSnow, false, 9.0);
+    const mtnSpruceNarrowMat = makeBakedTierMaterial(foliage.mtnSpruceNarrow, this.uniforms, 'full', 0.022, foliage.mtnSpruceNarrowSnow, false);
+    const mtnSpruceFullMat = makeBakedTierMaterial(foliage.mtnSpruceFull, this.uniforms, 'full', 0.024, foliage.mtnSpruceFullSnow, false);
+    const mtnFirMat = makeBakedTierMaterial(foliage.mtnFir, this.uniforms, 'full', 0.022, foliage.mtnFirSnow, false);
+    const mtnPineMat = makeBakedTierMaterial(foliage.mtnPine, this.uniforms, 'full', 0.022, foliage.mtnPineSnow, false);
+    const mtnSaplingMat = makeBakedTierMaterial(foliage.mtnSapling, this.uniforms, 'full', 0.036, foliage.mtnSaplingSnow, false, 9.0);
     const mtnDeadConiferMat = makeBakedTierMaterial(foliage.mtnDeadConifer, this.uniforms, 'full', 0.0, foliage.mtnDeadConiferSnow, false);
     const beechMat = makeBakedTierMaterial(foliage.beech, this.uniforms, 'full', 0.032, foliage.beechBare, true);
     const aspenMat = makeBakedTierMaterial(foliage.aspen, this.uniforms, 'full', 0.048, foliage.aspenBare, true);
@@ -982,11 +1048,11 @@ export class BakedTreeRenderer {
     const willowDepth = makeBakedCrownDepthMaterial(foliage.willow, this.uniforms, 0.055);
     const autumnDepth = makeBakedCrownDepthMaterial(foliage.autumnBroadleaf, this.uniforms, 0.036);
     const deadDepth = makeBakedCrownDepthMaterial(foliage.deadTree, this.uniforms, 0.0);
-    const mtnSpruceNarrowDepth = makeBakedCrownDepthMaterial(foliage.mtnSpruceNarrow, this.uniforms, 0.0);
-    const mtnSpruceFullDepth = makeBakedCrownDepthMaterial(foliage.mtnSpruceFull, this.uniforms, 0.0);
-    const mtnFirDepth = makeBakedCrownDepthMaterial(foliage.mtnFir, this.uniforms, 0.0);
-    const mtnPineDepth = makeBakedCrownDepthMaterial(foliage.mtnPine, this.uniforms, 0.0);
-    const mtnSaplingDepth = makeBakedCrownDepthMaterial(foliage.mtnSapling, this.uniforms, 0.052, 9.0);
+    const mtnSpruceNarrowDepth = makeBakedCrownDepthMaterial(foliage.mtnSpruceNarrow, this.uniforms, 0.022);
+    const mtnSpruceFullDepth = makeBakedCrownDepthMaterial(foliage.mtnSpruceFull, this.uniforms, 0.024);
+    const mtnFirDepth = makeBakedCrownDepthMaterial(foliage.mtnFir, this.uniforms, 0.022);
+    const mtnPineDepth = makeBakedCrownDepthMaterial(foliage.mtnPine, this.uniforms, 0.022);
+    const mtnSaplingDepth = makeBakedCrownDepthMaterial(foliage.mtnSapling, this.uniforms, 0.036, 9.0);
     const mtnDeadConiferDepth = makeBakedCrownDepthMaterial(foliage.mtnDeadConifer, this.uniforms, 0.0);
     const beechDepth = makeBakedCrownDepthMaterial(foliage.beech, this.uniforms, 0.032);
     const aspenDepth = makeBakedCrownDepthMaterial(foliage.aspen, this.uniforms, 0.048);
@@ -2014,6 +2080,7 @@ export class BakedTreeRenderer {
     this.uniforms.uWindTime.value = elapsed;
     this.uniforms.uWindDir.value.set(weather.windDirX, weather.windDirZ);
     this.uniforms.uWindStrength.value = weather.windSpeed;
+    this.uniforms.uWetness.value = weather.wetness;
     this.uniforms.uCameraPos.value.copy(camera.position);
     this.syncTierUniforms();
 
