@@ -44,6 +44,7 @@ import {
   computeOasisTreeDensityFactor,
   OASIS_OUTER_MARGIN_MAX_M,
 } from '../world/oasisBiome';
+import { estimateClimateWeights } from '../world/climate';
 import {
   FOREST_FIELD_SIZE,
   SPECIES_ALDER,
@@ -60,6 +61,7 @@ import {
   SPECIES_MTN_SAPLING,
   SPECIES_MTN_SPRUCE_FULL,
   SPECIES_MTN_SPRUCE_NARROW,
+  SPECIES_NONE,
   SPECIES_PINE,
   SPECIES_WILLOW,
   type ForestField,
@@ -119,7 +121,7 @@ function speciesForForestType(fType: number, detail: number): number {
   if (fType === FOREST_TYPE_ORANGE_GROVE) return SPECIES_ORANGE_TREE;
   if (fType === FOREST_TYPE_PALM_COAST) return pickPalmSpecies(detail);
   if (fType === FOREST_TYPE_SAVANNA) return pickSavannaSpecies(detail);
-  if (fType === FOREST_TYPE_HOT_DESERT) return pickPalmSpecies(detail);
+  if (fType === FOREST_TYPE_HOT_DESERT) return SPECIES_NONE;
   if (fType === FOREST_TYPE_RAINFOREST) return pickRainforestSpecies(detail, (detail * 2.71) % 1);
   if (fType === FOREST_TYPE_MOUNTAIN_CONIFER) {
     if (detail < 0.28) return SPECIES_MTN_SPRUCE_NARROW;
@@ -296,13 +298,28 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         ? computeAlpineZoneWeights(elev, localTl, sampleKrummholzPatchNoise(wx, wz, seed))
         : computeAlpineZoneWeights(elev, localTl, 0.5);
 
+      const cw = estimateClimateWeights(data.lat, data.lon ?? 0, kz.altRatio);
+      const warmClimateActive = 1 - cw.temperate >= 0.25;
+      const isWarmFType =
+        fType === FOREST_TYPE_MEDITERRANEAN ||
+        fType === FOREST_TYPE_OLIVE_GROVE ||
+        fType === FOREST_TYPE_ORANGE_GROVE ||
+        fType === FOREST_TYPE_PALM_COAST ||
+        fType === FOREST_TYPE_SAVANNA ||
+        fType === FOREST_TYPE_HOT_DESERT ||
+        fType === FOREST_TYPE_RAINFOREST;
+      const isDesertOrOasis =
+        cw.hotDesert >= 0.25 ||
+        fType === FOREST_TYPE_HOT_DESERT ||
+        fType === FOREST_TYPE_PALM_COAST;
+
       // Hard safety guards: never spawn inside real water, confirmed ocean, or steep cliffs;
-      // above the wavy treeline only subalpine dwarf mountain pine patches are allowed.
+      // above the wavy treeline only subalpine dwarf mountain pine patches are allowed (never in warm/desert zones).
       const isConfirmedOcean = eco.oceanMask?.[eIdx] === 1;
       if (Number.isFinite(wSurf) || isConfirmedOcean || b === BIOME_WATER || slopeDeg >= 50) {
         continue;
       }
-      if (!kz.allowTallTrees && kz.dwarfPinePatch < 0.16) {
+      if (!kz.allowTallTrees && (kz.dwarfPinePatch < 0.16 || isWarmFType || warmClimateActive)) {
         shrubDensity[idx] = Math.round(clamp(Math.max(0.45, ecoShrub), 0.40, 0.88) * 255);
         continue;
       }
@@ -324,11 +341,14 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
       const isMoistBank = bank === BANK_MUD || bank === BANK_REEDS || bank === BANK_SAND || isSandyMudShore;
       const isRiparianForest = fType === FOREST_TYPE_WETLAND || fType === FOREST_TYPE_RIPARIAN;
 
-      // Sparse riparian willow/alder/birch fringe along moist river/lake/pond banks
+      // Sparse riparian willow/alder/birch fringe along moist river/lake/pond banks (temperate zones only)
       // (pushed well behind the wide open sand/mudflat & reed belt on BANK_SANDY_MUD)
       const ripMinSdf = (isSandyMudShore ? 26.0 : 4.2) + shoreWobble * 0.25;
       const ripMaxSdf = (isSandyMudShore ? 56.0 : 24.0) + shoreWobble * 0.5;
       if (
+        !isDesertOrOasis &&
+        !isWarmFType &&
+        !warmClimateActive &&
         Number.isFinite(sdfD) &&
         sdfD >= ripMinSdf &&
         sdfD <= ripMaxSdf &&
@@ -383,7 +403,7 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
       const standNoise = fbm2D(wx * (0.0024 / Math.max(0.35, scale)), wz * (0.0024 / Math.max(0.35, scale)), 3, seed + 5119);
       const slopeEase = slopeDeg > 41 ? clamp((50 - slopeDeg) / 9, 0, 1) : 1;
 
-      if (!kz.allowTallTrees && kz.dwarfPinePatch >= 0.16) {
+      if (!kz.allowTallTrees && kz.dwarfPinePatch >= 0.16 && !isWarmFType && !warmClimateActive) {
         // Patchy subalpine krummholz dwarf mountain pine hugging & slightly crossing wavy treeline
         const d = clamp(kz.dwarfPinePatch * 0.56 * slopeEase * waterEdgeMult, 0.04, 0.58);
         density[idx] = Math.round(d * 255);
@@ -423,16 +443,31 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
           isMoistBank &&
           waterEdgeMult < 0.72 &&
           elev < treeLineM * 0.72 &&
-          fType !== FOREST_TYPE_PALM_COAST &&
-          fType !== FOREST_TYPE_HOT_DESERT;
+          !isDesertOrOasis &&
+          !isWarmFType &&
+          !warmClimateActive;
         density[idx] = Math.round(d * 255);
         forestType[idx] = blendToRiparian && detail > 0.32 ? FOREST_TYPE_RIPARIAN : fType;
         species[idx] =
           blendToRiparian && detail > 0.28
             ? (detail > 0.74 ? SPECIES_WILLOW : detail > 0.50 ? SPECIES_ALDER : detail > 0.38 ? SPECIES_BIRCH : SPECIES_ASPEN)
             : fType === FOREST_TYPE_NONE
-              ? (kz.altRatio > 0.78 ? SPECIES_DWARF_PINE : detail > 0.5 ? SPECIES_BIRCH : SPECIES_BROADLEAF)
-              : kz.upperForest > 0.35 && fType !== FOREST_TYPE_ALPINE && !isPalmOasis
+              ? isDesertOrOasis
+                ? SPECIES_NONE
+                : warmClimateActive
+                  ? cw.mediterranean > 0.25
+                    ? pickMediterraneanSpecies(detail, (detail * 3.17) % 1)
+                    : cw.savanna > 0.25
+                      ? pickSavannaSpecies(detail)
+                      : cw.tropicalRainforest > 0.25
+                        ? pickRainforestSpecies(detail, (detail * 2.71) % 1)
+                        : SPECIES_NONE
+                  : kz.altRatio > 0.78
+                    ? SPECIES_DWARF_PINE
+                    : detail > 0.5
+                      ? SPECIES_BIRCH
+                      : SPECIES_BROADLEAF
+              : kz.upperForest > 0.35 && fType !== FOREST_TYPE_ALPINE && !isWarmFType && !warmClimateActive
                 ? (detail > 0.78
                     ? SPECIES_DWARF_PINE
                     : fType === FOREST_TYPE_MOUNTAIN_CONIFER

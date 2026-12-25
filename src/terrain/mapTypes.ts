@@ -5,6 +5,7 @@
  * ZERO Three.js or DOM imports.
  */
 
+import type { ClimateKind } from '../world/climate';
 import type { SnowMode } from '../world/snowZones';
 
 export const BIOME_UNKNOWN = 0;
@@ -414,6 +415,8 @@ export interface OuterLandscapeData {
   impostorSites: Float32Array;
   minElev: number;
   maxElev: number;
+  /** Optional offline climate class driving warm-belt vs temperate outer horizon tones & tree species. */
+  climateKind?: ClimateKind;
 }
 
 /** Full editable 4m heightfield map payload used by both preview and gameplay. */

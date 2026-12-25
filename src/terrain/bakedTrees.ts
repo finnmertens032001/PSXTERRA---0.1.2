@@ -508,6 +508,15 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       let sampleWeights: ArrayLike<number> | undefined;
       let insideGladeRing = false;
 
+      const hasWarmGladeBlock = (tw: Float32Array): boolean =>
+        (tw[8] ?? 0) >= 0.25 ||
+        (tw[9] ?? 0) >= 0.15 ||
+        (tw[10] ?? 0) >= 0.15 ||
+        (tw[11] ?? 0) >= 0.15 ||
+        (tw[12] ?? 0) >= 0.15 ||
+        (tw[13] ?? 0) >= 0.15 ||
+        (tw[14] ?? 0) >= 0.15;
+
       // Fast check against rare Sunny Glade clearings / framing rings
       let gladeHandled = false;
       for (let gi = 0; gi < gladeBounds.length; gi++) {
@@ -516,13 +525,14 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         const dz = wz - gb.site.cz;
         if (dx * dx + dz * dz > gb.maxR * gb.maxR) continue;
         const nd = computeGladeNormDist(wx, wz, gb.site);
-        if (nd < 0.88) {
-          gladeHandled = true;
-          sampleDensity = 0;
-          break;
-        }
         if (nd < 1.38) {
-          const base = sampleForestFieldUV(forestField, u, v);
+          const base = sampleForestFieldUV(forestField, u, v, weightsScratch);
+          if (hasWarmGladeBlock(weightsScratch)) continue;
+          if (nd < 0.88) {
+            gladeHandled = true;
+            sampleDensity = 0;
+            break;
+          }
           const ringT = 1.0 - Math.abs((nd - 1.12) / 0.26);
           const ringD = clamp(0.62 + ringT * 0.34, 0.58, 0.96);
           const roll = hash2D(Math.floor(wx * 0.08), Math.floor(wz * 0.08), 9613 + gb.site.id);
@@ -552,13 +562,14 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
           const dz = wz - gb.site.cz;
           if (dx * dx + dz * dz > gb.maxR * gb.maxR) continue;
           const nd = computeGladeNormDist(wx, wz, gb.site);
-          if (nd < 0.88) {
-            gladeHandled = true;
-            sampleDensity = 0;
-            break;
-          }
           if (nd < 1.38) {
-            const base = sampleForestFieldUV(forestField, u, v);
+            const base = sampleForestFieldUV(forestField, u, v, weightsScratch);
+            if (hasWarmGladeBlock(weightsScratch)) continue;
+            if (nd < 0.88) {
+              gladeHandled = true;
+              sampleDensity = 0;
+              break;
+            }
             const ringT = clamp((nd - 0.88) / 0.50, 0, 1); // 0 right at glade edge -> 1 merging into forest
             const roll = hash2D(Math.floor(wx * 0.09), Math.floor(wz * 0.09), 9743 + gb.site.id);
             sampleSpecies =
@@ -646,7 +657,49 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       let inMtnConiferStand = insideMtnGladeRing;
       if (!insideGladeRing && sampleWeights) {
         const varT = hashId01(id, seed ^ 0x3b8f2d11);
-        const pickedType = pickWeightedForestType(sampleWeights, varT);
+        const warmSum =
+          (sampleWeights[8] ?? 0) +
+          (sampleWeights[9] ?? 0) +
+          (sampleWeights[10] ?? 0) +
+          (sampleWeights[11] ?? 0) +
+          (sampleWeights[12] ?? 0) +
+          (sampleWeights[13] ?? 0) +
+          (sampleWeights[14] ?? 0);
+        let pickedType = pickWeightedForestType(sampleWeights, varT);
+        if (
+          warmSum >= 0.28 &&
+          pickedType !== FOREST_TYPE_MEDITERRANEAN &&
+          pickedType !== FOREST_TYPE_OLIVE_GROVE &&
+          pickedType !== FOREST_TYPE_ORANGE_GROVE &&
+          pickedType !== FOREST_TYPE_PALM_COAST &&
+          pickedType !== FOREST_TYPE_SAVANNA &&
+          pickedType !== FOREST_TYPE_HOT_DESERT &&
+          pickedType !== FOREST_TYPE_RAINFOREST
+        ) {
+          let bestWarmIdx = 8;
+          let bestWarmW = -1;
+          for (let wi = 8; wi <= 14; wi++) {
+            const wv = sampleWeights[wi] ?? 0;
+            if (wv > bestWarmW) {
+              bestWarmW = wv;
+              bestWarmIdx = wi;
+            }
+          }
+          pickedType =
+            bestWarmIdx === 9
+              ? FOREST_TYPE_OLIVE_GROVE
+              : bestWarmIdx === 10
+                ? FOREST_TYPE_ORANGE_GROVE
+                : bestWarmIdx === 11
+                  ? FOREST_TYPE_PALM_COAST
+                  : bestWarmIdx === 12
+                    ? FOREST_TYPE_SAVANNA
+                    : bestWarmIdx === 13
+                      ? FOREST_TYPE_HOT_DESERT
+                      : bestWarmIdx === 14
+                        ? FOREST_TYPE_RAINFOREST
+                        : FOREST_TYPE_MEDITERRANEAN;
+        }
         if (pickedType === FOREST_TYPE_ALPINE) {
           instSpecies = SPECIES_DWARF_PINE;
         } else if (pickedType === FOREST_TYPE_MEDITERRANEAN) {
@@ -1038,6 +1091,9 @@ export function buildImpostorBlocksForCell(
     mtnConiferW: number;
     broadW: number;
     mixedW: number;
+    warmOrMedW: number;
+    dominantWarmSpecies: ForestSpeciesCode;
+    dominantWarmW: number;
     dominantSpecies: ForestSpeciesCode;
     dominantW: number;
     idMix: number;
@@ -1086,6 +1142,9 @@ export function buildImpostorBlocksForCell(
         mtnConiferW: 0,
         broadW: 0,
         mixedW: 0,
+        warmOrMedW: 0,
+        dominantWarmSpecies: SPECIES_NONE,
+        dominantWarmW: 0,
         dominantSpecies: t.species,
         dominantW: 0,
         idMix: (mapSeed ^ 0x9e3779b9) | 0,
@@ -1123,6 +1182,14 @@ export function buildImpostorBlocksForCell(
       acc.mixedW += areaW;
     }
 
+    if (isMediterraneanSpecies(t.species) || isWarmBiomeSpecies(t.species)) {
+      acc.warmOrMedW += areaW;
+      if (areaW > acc.dominantWarmW) {
+        acc.dominantWarmW = areaW;
+        acc.dominantWarmSpecies = t.species;
+      }
+    }
+
     if (areaW > acc.dominantW) {
       acc.dominantW = areaW;
       acc.dominantSpecies = t.species;
@@ -1139,7 +1206,11 @@ export function buildImpostorBlocksForCell(
     if (!a || a.treeCount === 0) continue;
 
     let repSpecies: ForestSpeciesCode = a.dominantSpecies;
-    if (a.mtnConiferW >= a.coniferW * 0.55 && a.mtnConiferW >= a.broadW * 1.2 && a.mtnConiferW >= a.mixedW) {
+    if (isMediterraneanSpecies(a.dominantSpecies) || isWarmBiomeSpecies(a.dominantSpecies)) {
+      repSpecies = a.dominantSpecies;
+    } else if (a.warmOrMedW > 0 && a.dominantWarmSpecies !== SPECIES_NONE) {
+      repSpecies = a.dominantWarmSpecies;
+    } else if (a.mtnConiferW >= a.coniferW * 0.55 && a.mtnConiferW >= a.broadW * 1.2 && a.mtnConiferW >= a.mixedW) {
       repSpecies = SPECIES_MTN_SPRUCE_NARROW;
     } else if (a.coniferW >= a.broadW * 1.35 && a.coniferW >= a.mixedW) {
       repSpecies = SPECIES_CONIFER;

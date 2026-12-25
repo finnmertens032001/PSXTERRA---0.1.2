@@ -169,7 +169,7 @@ function buildHolmOakTexture(snowy: boolean): THREE.CanvasTexture {
       12,
     );
   }
-  return downscaleAlphaCut(hi, out, out, false, true, HOLM_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, out, out, true, true, HOLM_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
 }
 
 /** Cork oak: wide gnarled trunk with unmistakable thick ridged ochre cork bark + airy spreading crown. */
@@ -244,7 +244,7 @@ function buildCorkOakTexture(snowy: boolean): THREE.CanvasTexture {
       11,
     );
   }
-  return downscaleAlphaCut(hi, out, out, false, true, CORK_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, out, out, true, true, CORK_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
 }
 
 /** Aleppo pine: pale silvery-grey slightly sinuous trunk + airy tufted bright Mediterranean pine clusters. */
@@ -312,7 +312,7 @@ function buildAleppoPineTexture(snowy: boolean): THREE.CanvasTexture {
       8,
     );
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, ALEPPO_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, ALEPPO_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
 }
 
 /** Umbrella (stone) pine: tall straight reddish trunk + iconic broad flat-dome parasol canopy. */
@@ -378,7 +378,7 @@ function buildUmbrellaPineTexture(snowy: boolean): THREE.CanvasTexture {
       9,
     );
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, PINE_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, PINE_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
 }
 
 /** Mediterranean cypress: tall, narrow, flame-shaped columnar dark evergreen silhouette. */
@@ -430,7 +430,7 @@ function buildCypressTexture(snowy: boolean): THREE.CanvasTexture {
       ctx.fill();
     }
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, HOLM_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, HOLM_BARK_PALETTE, barkSnap, MED_FOLIAGE_PALETTE);
 }
 
 /** Maquis bush: low dense evergreen Mediterranean scrub with dusty olive-sage leaves. */

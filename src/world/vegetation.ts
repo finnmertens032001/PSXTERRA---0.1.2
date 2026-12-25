@@ -34,7 +34,9 @@ import {
   type ForestSample,
 } from './forestField';
 import type { LogCollider } from '../player/collision';
-import { FOREST_TYPE_SUNNY_GLADE, type SeasonId } from './biomeEcology';
+import { FOREST_TYPE_SUNNY_GLADE, WARM_BELT_ZONES, type SeasonId } from './biomeEcology';
+import { isMediterraneanSpecies } from './mediterraneanData';
+import { isWarmBiomeSpecies } from './warmBiomeData';
 import {
   computeGladeNormDist,
   MAX_ACTIVE_GLADES,
@@ -2704,6 +2706,13 @@ export class VegetationSystem {
         else if (gk === 'snowStone') target = snowStones;
         else if (gk === 'snowJuniper') target = snowJunipers;
         else if (gk === 'sapling') {
+          if (
+            (inst.biomeZone && WARM_BELT_ZONES.has(inst.biomeZone)) ||
+            isMediterraneanSpecies(inst.species) ||
+            isWarmBiomeSpecies(inst.species)
+          ) {
+            continue;
+          }
           if (inst.species === SPECIES_MTN_SAPLING) {
             _pos.set(inst.wx, h - 0.18, inst.wz);
             _euler.set(0, inst.yaw, 0);

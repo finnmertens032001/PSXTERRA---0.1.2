@@ -20,6 +20,15 @@ import {
   sampleKrummholzPatchNoise,
 } from '../world/alpineZones';
 import { computeBiomeSeed } from '../world/biomeEcology';
+import { dominantClimateKind, estimateClimateWeights, type ClimateKind } from '../world/climate';
+import { pickMediterraneanSpecies } from '../world/mediterraneanData';
+import {
+  pickRainforestSpecies,
+  pickSavannaSpecies,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_JUNGLE_PALM,
+} from '../world/warmBiomeData';
 import { computeSnowRgb, evaluateSnowAt, resolveMapSnowConfig } from '../world/snowZones';
 import {
   computeTreeVisualSeed,
@@ -374,7 +383,10 @@ export function generateOuterTreeCell(
       const standNoise = fbm2D(wx * 0.0024, wz * 0.0024, 3, seed + 5119);
       const elevRange = Math.max(120, data.maxElev - data.minElev);
       const elevFrac = clamp((wy - data.minElev) / elevRange, 0, 1);
-      const isOuterMountain = elevFrac >= 0.34 || slope >= 0.24;
+      const ck: ClimateKind = data.climateKind ?? 'temperate';
+      const isWarmOuter = ck !== 'temperate';
+      const isOuterMountain =
+        ck !== 'hotDesert' && (!isWarmOuter || elevFrac >= 0.72) && (elevFrac >= 0.34 || slope >= 0.24);
 
       let species: ForestSpeciesCode;
       let hueAdj = 0;
@@ -395,6 +407,14 @@ export function generateOuterTreeCell(
           hueAdj = pt.hueShift;
           brightAdj = pt.brightnessMult;
         }
+      } else if (ck === 'hotDesert') {
+        species = varC < 0.56 ? SPECIES_DATE_PALM : varC < 0.84 ? SPECIES_FAN_PALM : SPECIES_JUNGLE_PALM;
+      } else if (ck === 'mediterranean') {
+        species = pickMediterraneanSpecies(rv, varC);
+      } else if (ck === 'savanna') {
+        species = pickSavannaSpecies(varC);
+      } else if (ck === 'tropicalRainforest') {
+        species = pickRainforestSpecies(rv, varC);
       } else {
         species = pickOuterSpecies(clamp(rv * 0.65 + varC * 0.35, 0, 1), varC, density);
       }
@@ -433,6 +453,7 @@ function collectOuterImpostorSites(
   halfM: number,
   extentM: number,
   seed: number,
+  climateKind: ClimateKind = 'temperate',
 ): Float32Array {
   const out: number[] = [];
   const fringeMaxM = Math.min(OUTER_CLUMP_FRINGE_MAX_M, extentM * 0.25);
@@ -476,16 +497,27 @@ function collectOuterImpostorSites(
       const rv = hash2D(gx, gz, seed + 79);
       const sizeR = hash2D(gx, gz, seed + 97);
       const sizeA = hash2D(gx, gz, seed + 113);
-      const species =
-        slope >= 0.22
-          ? SPECIES_MTN_SPRUCE_NARROW
-          : rv > 0.62
-            ? SPECIES_CONIFER
-            : rv > 0.38
-              ? SPECIES_BROADLEAF
-              : rv > 0.18
-                ? SPECIES_PINE
-                : SPECIES_BIRCH;
+      let species: ForestSpeciesCode;
+      if (climateKind === 'hotDesert') {
+        species = rv < 0.58 ? SPECIES_DATE_PALM : SPECIES_FAN_PALM;
+      } else if (climateKind === 'mediterranean') {
+        species = pickMediterraneanSpecies(rv, sizeR);
+      } else if (climateKind === 'savanna') {
+        species = pickSavannaSpecies(sizeR);
+      } else if (climateKind === 'tropicalRainforest') {
+        species = pickRainforestSpecies(rv, sizeR);
+      } else {
+        species =
+          slope >= 0.22
+            ? SPECIES_MTN_SPRUCE_NARROW
+            : rv > 0.62
+              ? SPECIES_CONIFER
+              : rv > 0.38
+                ? SPECIES_BROADLEAF
+                : rv > 0.18
+                  ? SPECIES_PINE
+                  : SPECIES_BIRCH;
+      }
 
       // Match in-map tree heights (decodeTreeHeightM) and 16 m Tier-3 block impostor widths
       const hCode = Math.round(clamp(0.45 + sizeR * 0.48, 0.25, 0.98) * 255);
@@ -539,6 +571,7 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
   const gSize = OUTER_GRID_SIZE;
   const bN = OUTER_BORDER_SAMPLES;
   const seed = computeBiomeSeed(lat, lon);
+  const outerClimate: ClimateKind = dominantClimateKind(estimateClimateWeights(lat, lon, 0));
   const snowCfg = resolveMapSnowConfig(sliders, lat, treeLineM);
 
   const borderHeightsNorth = new Float32Array(bN);
@@ -989,21 +1022,33 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
         const alpineW = clamp(Math.max(zones.subalpine, zones.alpine), 0, 1);
 
         if (alpineW > 0.02) {
-          // Lower-altitude base blended cleanly into fresh green alpine ridges (NO snow)
-          const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
-          const fScore = fPatch * altFade;
-          const meadowT = 0.88 + detailN * 0.22;
-          const mr = 68 * meadowT;
-          const mg = 106 * meadowT;
-          const mb = 48 * meadowT;
-          const fr = 34 + detailN * 14;
-          const fg = 66 + detailN * 18;
-          const fb = 30 + detailN * 10;
-          const fMix = smoothstep(0.36, 0.60, fScore);
-          const baseR = lerp(mr, fr, fMix);
-          const baseG = lerp(mg, fg, fMix);
-          const baseB = lerp(mb, fb, fMix);
-          const baseForA = Math.round(clamp(fMix, 0, 1) * 255);
+          // Lower-altitude base blended cleanly into alpine ridges (NO snow; keep desert sand warm/treeless)
+          let baseR: number;
+          let baseG: number;
+          let baseB: number;
+          let baseForA: number;
+          if (outerClimate === 'hotDesert') {
+            const sandTone = 0.88 + detailN * 0.22 + (streakN - 0.5) * 0.14;
+            baseR = 186 * sandTone;
+            baseG = 152 * sandTone;
+            baseB = 104 * sandTone;
+            baseForA = 0;
+          } else {
+            const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
+            const fScore = fPatch * altFade;
+            const meadowT = 0.88 + detailN * 0.22;
+            const mr = 68 * meadowT;
+            const mg = 106 * meadowT;
+            const mb = 48 * meadowT;
+            const fr = 34 + detailN * 14;
+            const fg = 66 + detailN * 18;
+            const fb = 30 + detailN * 10;
+            const fMix = smoothstep(0.36, 0.60, fScore);
+            baseR = lerp(mr, fr, fMix);
+            baseG = lerp(mg, fg, fMix);
+            baseB = lerp(mb, fb, fMix);
+            baseForA = Math.round(clamp(fMix, 0, 1) * 255);
+          }
 
           const [ar, ag, ab, aForA] = computeCarpathianAlpineRgb({
             slope,
@@ -1017,15 +1062,54 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
           r = lerp(baseR, ar, alpineW);
           g = lerp(baseG, ag, alpineW);
           b = lerp(baseB, ab, alpineW);
-          forestA = Math.round(lerp(baseForA, aForA, alpineW));
+          forestA = outerClimate === 'hotDesert' ? 0 : Math.round(lerp(baseForA, aForA, alpineW));
         } else if (slope > 1.05) {
-          // Genuinely steep lowland cliffs only (> ~46.4 deg), cool grey rock
+          // Genuinely steep lowland cliffs only (> ~46.4 deg)
           const rockTone = 0.82 + detailN * 0.30;
           const slateVar = clamp((streakN - 0.3) * 2.0, 0, 1);
-          r = lerp(84, 98, slateVar) * rockTone;
-          g = lerp(88, 102, slateVar) * rockTone;
-          b = lerp(92, 106, slateVar) * rockTone;
+          if (outerClimate === 'hotDesert') {
+            r = lerp(138, 156, slateVar) * rockTone;
+            g = lerp(112, 128, slateVar) * rockTone;
+            b = lerp(82, 94, slateVar) * rockTone;
+          } else {
+            r = lerp(84, 98, slateVar) * rockTone;
+            g = lerp(88, 102, slateVar) * rockTone;
+            b = lerp(92, 106, slateVar) * rockTone;
+          }
           forestA = 0;
+        } else if (outerClimate === 'hotDesert') {
+          const sandTone = 0.88 + detailN * 0.22 + (streakN - 0.5) * 0.14;
+          r = 186 * sandTone;
+          g = 152 * sandTone;
+          b = 104 * sandTone;
+          forestA = 0;
+        } else if (outerClimate === 'savanna') {
+          const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
+          const fScore = fPatch * altFade;
+          const savTone = 0.88 + detailN * 0.22;
+          const treeCluster = smoothstep(0.55, 0.78, fScore);
+          r = lerp(164, 122, treeCluster) * savTone;
+          g = lerp(138, 114, treeCluster) * savTone;
+          b = lerp(74, 62, treeCluster) * savTone;
+          forestA = Math.round(clamp(treeCluster * 0.35, 0, 1) * 255);
+        } else if (outerClimate === 'tropicalRainforest') {
+          const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
+          const fScore = fPatch * altFade;
+          const trfTone = 0.86 + detailN * 0.24;
+          const fMix = smoothstep(0.18, 0.45, fScore);
+          r = lerp(52, 26, fMix) * trfTone;
+          g = lerp(78, 62, fMix) * trfTone;
+          b = lerp(42, 28, fMix) * trfTone;
+          forestA = Math.round(clamp(0.45 + fMix * 0.55, 0, 1) * 255);
+        } else if (outerClimate === 'mediterranean') {
+          const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
+          const fScore = fPatch * altFade;
+          const medTone = 0.88 + detailN * 0.22;
+          const fMix = smoothstep(0.38, 0.64, fScore);
+          r = lerp(132, 62, fMix) * medTone;
+          g = lerp(124, 82, fMix) * medTone;
+          b = lerp(82, 46, fMix) * medTone;
+          forestA = Math.round(clamp(fMix * 0.82, 0, 1) * 255);
         } else {
           const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
           const fScore = fPatch * altFade;
@@ -1143,6 +1227,7 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
     halfM,
     extentM,
     seed,
+    outerClimate,
   );
 
   return {
@@ -1160,5 +1245,6 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
     impostorSites,
     minElev: Number.isFinite(outMin) ? outMin : minElev,
     maxElev: Number.isFinite(outMax) ? outMax : maxElev,
+    climateKind: outerClimate,
   };
 }

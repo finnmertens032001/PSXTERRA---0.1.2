@@ -224,7 +224,7 @@ function buildOliveTreeTexture(snowy: boolean): THREE.CanvasTexture {
       9,
     );
   }
-  return downscaleAlphaCut(hi, out, out, false, true, OLIVE_BARK_PALETTE, barkSnap, OLIVE_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, out, out, true, true, OLIVE_BARK_PALETTE, barkSnap, OLIVE_FOLIAGE_PALETTE);
 }
 
 /** Orange tree: neat short trunk + lush dense round dark-green crown speckled with bright oranges. */
@@ -291,7 +291,7 @@ function buildOrangeTreeTexture(snowy: boolean): THREE.CanvasTexture {
     ctx.arc(ox - r * 0.28, oy - r * 0.30, r * 0.32, 0, Math.PI * 2);
     ctx.fill();
   }
-  return downscaleAlphaCut(hi, out, out, false, true, CITRUS_BARK_PALETTE, barkSnap, ORANGE_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, out, out, true, true, CITRUS_BARK_PALETTE, barkSnap, ORANGE_FOLIAGE_PALETTE);
 }
 
 /** Shared helper painting a curved palm trunk with vertical fibrous shading and subtle chevron frond scars. */
@@ -306,6 +306,7 @@ function paintPalmTrunk(
   seed: number,
 ): number {
   const cx = w * 0.5;
+  const centerXAt = (t: number) => cx + Math.sin((1 - t) * Math.PI * 0.65) * curveAmp;
   const segs = 36;
   ctx.lineCap = 'round';
   for (let i = 0; i < segs; i++) {
@@ -313,8 +314,8 @@ function paintPalmTrunk(
     const t1 = (i + 1) / segs;
     const y0 = topY + (h - topY) * t0;
     const y1 = topY + (h - topY) * t1;
-    const x0 = cx + Math.sin(t0 * Math.PI * 0.92) * curveAmp * (1 - t0);
-    const x1 = cx + Math.sin(t1 * Math.PI * 0.92) * curveAmp * (1 - t1);
+    const x0 = centerXAt(t0);
+    const x1 = centerXAt(t1);
     const hw = halfWTop + (halfWBot - halfWTop) * t0;
     const hw1 = halfWTop + (halfWBot - halfWTop) * t1;
     // Smooth cylindrical horizontal lighting (eliminates zebra stripes!)
@@ -352,7 +353,7 @@ function paintPalmTrunk(
     for (let i = 0; i <= 12; i++) {
       const t = i / 12;
       const yy = topY + (h - topY) * t;
-      const xx = cx + Math.sin(t * Math.PI * 0.92) * curveAmp * (1 - t);
+      const xx = centerXAt(t);
       const hw = halfWTop + (halfWBot - halfWTop) * t;
       const px = xx + f * hw * 0.32;
       if (i === 0) ctx.moveTo(px, yy);
@@ -360,7 +361,7 @@ function paintPalmTrunk(
     }
     ctx.stroke();
   }
-  return cx + Math.sin(0) * curveAmp;
+  return centerXAt(0);
 }
 
 /** Date palm: tall ringed gently curving trunk + dry straw skirt fronds + lush sage-olive arching crown + date bunches (orange in autumn). */
@@ -372,19 +373,28 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = fa
   const h = hi.height;
   const crownY = h * 0.27;
   const curveAmp = isJungle ? 18 : 26;
-  const crownX = w * 0.5 + curveAmp * 0.85;
 
-  paintPalmTrunk(
+  const crownX = paintPalmTrunk(
     ctx,
     w,
     h,
-    crownY + 26,
+    crownY - 8,
     curveAmp,
-    isJungle ? 11 : 15,
-    isJungle ? 21 : 27,
+    isJungle ? 16 : 19,
+    isJungle ? 26 : 32,
     isJungle ? 22801 : 22301,
   );
   const barkSnap = snapshotBarkLayer(hi);
+
+  // Sturdy fibrous crown-heart & leaf-base collar binding every frond directly onto the trunk top
+  ctx.fillStyle = 'rgb(68,50,34)';
+  ctx.beginPath();
+  ctx.ellipse(crownX, crownY + 12, isJungle ? 22 : 26, 24, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = isJungle ? 'rgb(44,82,36)' : 'rgb(58,82,40)';
+  ctx.beginPath();
+  ctx.ellipse(crownX, crownY + 2, isJungle ? 20 : 24, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Drooping dry golden-tan skirt fronds hanging tightly beneath the living crown (iconic oasis silhouette!)
   if (!isJungle) {
@@ -399,9 +409,9 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = fa
       const cy0 = crownY + 34 + (di % 3) * 10;
       const roll = hash1D(di * 17, 22349);
       ctx.strokeStyle = roll > 0.45 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
-      ctx.lineWidth = 8;
+      ctx.lineWidth = 12;
       ctx.beginPath();
-      ctx.moveTo(crownX, crownY + 28);
+      ctx.moveTo(crownX, crownY + 18);
       ctx.quadraticCurveTo(cx0, cy0, ex, dropY);
       ctx.stroke();
 
@@ -409,10 +419,10 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = fa
         const t = li / 9;
         const omt = 1 - t;
         const px = omt * omt * crownX + 2 * omt * t * cx0 + t * t * ex;
-        const py = omt * omt * (crownY + 28) + 2 * omt * t * cy0 + t * t * dropY;
+        const py = omt * omt * (crownY + 18) + 2 * omt * t * cy0 + t * t * dropY;
         const lLen = 22 + (1 - Math.abs(t - 0.5)) * 18;
         ctx.strokeStyle = hash1D(di * 31 + li * 13, 22355) > 0.5 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
-        ctx.lineWidth = 6;
+        ctx.lineWidth = 8;
         ctx.beginPath();
         ctx.moveTo(px, py);
         ctx.lineTo(px + side * (8 + t * 10), py + lLen);
@@ -463,7 +473,7 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = fa
     const ctrlY = crownY + Math.sin(baseAng) * len * 0.62 - 32;
 
     ctx.strokeStyle = isJungle ? 'rgb(44,82,36)' : 'rgb(78,102,50)';
-    ctx.lineWidth = 9;
+    ctx.lineWidth = 14;
     ctx.beginPath();
     ctx.moveTo(crownX, crownY);
     ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
@@ -487,7 +497,7 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = fa
           : isJungle
             ? roll > 0.72 ? 'rgb(96,134,64)' : roll > 0.44 ? 'rgb(58,102,44)' : roll > 0.20 ? 'rgb(32,62,28)' : 'rgb(22,44,20)'
             : roll > 0.78 ? 'rgb(124,134,92)' : roll > 0.54 ? 'rgb(98,114,72)' : roll > 0.28 ? 'rgb(58,82,40)' : 'rgb(40,60,28)';
-      ctx.lineWidth = isJungle ? 11 : 7.5;
+      ctx.lineWidth = isJungle ? 11 : 8;
       for (const side of [-1, 1] as const) {
         ctx.beginPath();
         ctx.moveTo(px, py);
@@ -503,7 +513,7 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = fa
     hi,
     outW,
     outH,
-    false,
+    true,
     true,
     PALM_BARK_PALETTE,
     barkSnap,
@@ -518,22 +528,31 @@ function buildFanPalmTexture(snowy: boolean): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
-  const cx = w * 0.5;
   const crownY = h * 0.34;
 
-  paintPalmTrunk(ctx, w, h, crownY + 24, 10, 19, 34, 22401);
+  const crownX = paintPalmTrunk(ctx, w, h, crownY - 8, 12, 22, 38, 22401);
   const barkSnap = snapshotBarkLayer(hi);
+
+  // Sturdy fibrous bark collar & leaf-heart hub joining trunk directly into skirt & fan petioles
+  ctx.fillStyle = 'rgb(68,50,34)';
+  ctx.beginPath();
+  ctx.ellipse(crownX, crownY + 12, 30, 26, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgb(58,82,40)';
+  ctx.beginPath();
+  ctx.ellipse(crownX, crownY, 26, 22, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Warm dry straw petticoat fronds hugging below the green crown (matches young & mature Skoura oasis palms!)
   const skirtAngles = [0.65, 1.05, 1.48, 1.88, 2.25, 2.52];
   for (let si = 0; si < skirtAngles.length; si++) {
     const sa = skirtAngles[si];
-    const ex = cx + Math.cos(sa) * 112;
+    const ex = crownX + Math.cos(sa) * 112;
     const ey = crownY + 120 + Math.sin(sa) * 124;
     ctx.strokeStyle = si % 2 === 0 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
-    ctx.lineWidth = 10;
+    ctx.lineWidth = 15;
     ctx.beginPath();
-    ctx.moveTo(cx, crownY + 26);
+    ctx.moveTo(crownX, crownY + 14);
     ctx.lineTo(ex, ey);
     ctx.stroke();
     for (let b = -3; b <= 3; b++) {
@@ -557,12 +576,12 @@ function buildFanPalmTexture(snowy: boolean): THREE.CanvasTexture {
   ];
   for (let i = 0; i < fans.length; i++) {
     const [ang, dist] = fans[i];
-    const fx = cx + Math.cos(ang) * dist;
+    const fx = crownX + Math.cos(ang) * dist;
     const fy = crownY + Math.sin(ang) * dist * 0.86;
     ctx.strokeStyle = 'rgb(78,102,50)';
-    ctx.lineWidth = 10;
+    ctx.lineWidth = 16;
     ctx.beginPath();
-    ctx.moveTo(cx, crownY);
+    ctx.moveTo(crownX, crownY);
     ctx.lineTo(fx, fy);
     ctx.stroke();
 
@@ -583,7 +602,7 @@ function buildFanPalmTexture(snowy: boolean): THREE.CanvasTexture {
       ctx.fill();
     }
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, PALM_BARK_PALETTE, barkSnap, PALM_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, PALM_BARK_PALETTE, barkSnap, PALM_FOLIAGE_PALETTE);
 }
 
 /** Umbrella acacia: slender dark curved trunk, delicate forked savanna limbs & crisp flat airy layered pads. */
@@ -672,7 +691,7 @@ function buildAcaciaTexture(snowy: boolean): THREE.CanvasTexture {
       6,
     );
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, CITRUS_BARK_PALETTE, barkSnap, SAVANNA_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, CITRUS_BARK_PALETTE, barkSnap, SAVANNA_FOLIAGE_PALETTE);
 }
 
 /** Baobab: massive swollen bottle-shaped trunk + sparse stubby crown branches & leaf puffs. */
@@ -747,7 +766,7 @@ function buildBaobabTexture(snowy: boolean): THREE.CanvasTexture {
       9,
     );
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, BAOBAB_BARK_PALETTE, barkSnap, SAVANNA_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, BAOBAB_BARK_PALETTE, barkSnap, SAVANNA_FOLIAGE_PALETTE);
 }
 
 /** Tropical rainforest canopy tree: slender mossy vertical-fissured trunk, sculpted buttress ribs, climbing lianas & layered lush canopy. */
@@ -872,7 +891,7 @@ function buildRainforestCanopyTexture(snowy: boolean): THREE.CanvasTexture {
       11,
     );
   }
-  return downscaleAlphaCut(hi, outW, outH, false, true, RAINFOREST_BARK_PALETTE, barkSnap, RAINFOREST_FOLIAGE_PALETTE);
+  return downscaleAlphaCut(hi, outW, outH, true, true, RAINFOREST_BARK_PALETTE, barkSnap, RAINFOREST_FOLIAGE_PALETTE);
 }
 
 /** Tall golden African savanna grass tuft. */

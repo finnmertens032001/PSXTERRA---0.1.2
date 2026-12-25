@@ -19,11 +19,19 @@ import {
   computeEdgeDensityFactor,
   computeForestEdgeDistanceM,
   estimateTemperatureAndMoisture,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_MEDITERRANEAN,
   FOREST_TYPE_NONE,
+  FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_PALM_COAST,
+  FOREST_TYPE_RAINFOREST,
+  FOREST_TYPE_SAVANNA,
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_WEIGHT_COUNT,
   isFloraAllowedInZone,
   resolveGroundBiomeZone,
+  WARM_BELT_ZONES,
   type ForestTypeCode,
   type GroundBiomeZone,
   type SeasonId,
@@ -1352,6 +1360,18 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             snowSwitch,
           });
 
+          const suppressWarmSapling =
+            WARM_BELT_ZONES.has(zone) ||
+            sample.forestType === FOREST_TYPE_MEDITERRANEAN ||
+            sample.forestType === FOREST_TYPE_OLIVE_GROVE ||
+            sample.forestType === FOREST_TYPE_ORANGE_GROVE ||
+            sample.forestType === FOREST_TYPE_PALM_COAST ||
+            sample.forestType === FOREST_TYPE_SAVANNA ||
+            sample.forestType === FOREST_TYPE_HOT_DESERT ||
+            sample.forestType === FOREST_TYPE_RAINFOREST ||
+            (tempNorm !== undefined && tempNorm > 0.58 && altRatio < 0.78) ||
+            (absLat < 38 && altRatio < 0.72);
+
           const allowCtx = {
             season,
             moisture,
@@ -1508,7 +1528,7 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             const gladeProb = clamp((0.74 + sample.shrubDensity * 0.20) * dScaleClamped, 0.0, 0.95);
             if (groundRoll < gladeProb) {
               const flPatch = fbm2D(wx * 0.024, wz * 0.024, 2, patchSeed + 701);
-              if (varT > 0.972 && slopeDeg < 18) {
+              if (!suppressWarmSapling && varT > 0.972 && slopeDeg < 18) {
                 pushGround('sapling', 2.2 + varS * 2.4, 1.2 + varS * 0.9, SPECIES_MTN_SAPLING);
               } else if (varT > 0.56 && flPatch > 0.36 && season !== 'winter' && snowCov <= 0.08) {
                 // wildflower texture has white daisies & golden yellow buttercups
@@ -1675,7 +1695,7 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             const scrubPatch = fbm2D(wx * 0.040, wz * 0.040, 2, patchSeed + 2089);
             const shProb = clamp((0.56 + scrubPatch * 0.28) * dScaleClamped, 0.0, 0.86);
             if (groundRoll < shProb) {
-              if (varT > 0.96 && slopeDeg < 22 && sample.species !== SPECIES_NONE) {
+              if (!suppressWarmSapling && varT > 0.96 && slopeDeg < 22 && sample.species !== SPECIES_NONE) {
                 pushGround('sapling', 1.6 + varS * 1.5, 1.05 + varS * 0.78, sample.species);
               } else if (scrubPatch > 0.48 && varT > 0.50) {
                 pushGround(varU > 0.54 ? 'heather' : varU > 0.24 ? 'juniper' : 'blueberry', 0.36 + varS * 0.34, 0.84 + varS * 0.68);
@@ -2120,7 +2140,7 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             if (groundRoll < edgeProb) {
               const flCluster = fbm2D(wx * 0.045, wz * 0.045, 2, patchSeed + 419);
               const flKind = fbm2D(wx * 0.018, wz * 0.018, 2, patchSeed + 613);
-              if (varT > 0.90 && slopeDeg < 24 && sample.species !== SPECIES_NONE) {
+              if (!suppressWarmSapling && varT > 0.90 && slopeDeg < 24 && sample.species !== SPECIES_NONE) {
                 pushGround('sapling', 1.85 + varS * 1.95, 1.15 + varS * 0.95, sample.species);
               } else if (varT > 0.72 || (edgeClump > 0.68 && varT > 0.56)) {
                 pushGround('bush', 0.96 + varS * 1.12, 1.45 + varS * 1.22);

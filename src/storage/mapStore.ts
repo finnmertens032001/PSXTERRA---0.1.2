@@ -3,6 +3,7 @@
  * Backward-compatible reading of v2/v3/v4 saved maps (flags old saves for automatic regeneration).
  */
 
+import type { ClimateKind } from '../world/climate';
 import {
   MAP_DATA_VERSION,
   type BakedSunnyGladeSite,
@@ -478,6 +479,7 @@ interface SerializedOuterLandscape {
   impostorSites: string;
   minElev: number;
   maxElev: number;
+  climateKind?: ClimateKind;
 }
 
 function serializeOuterLandscape(o?: OuterLandscapeData): SerializedOuterLandscape | undefined {
@@ -497,6 +499,7 @@ function serializeOuterLandscape(o?: OuterLandscapeData): SerializedOuterLandsca
     impostorSites: f32ToB64(o.impostorSites),
     minElev: o.minElev,
     maxElev: o.maxElev,
+    ...(o.climateKind ? { climateKind: o.climateKind } : {}),
   };
 }
 
@@ -517,6 +520,7 @@ function deserializeOuterLandscape(s?: SerializedOuterLandscape): OuterLandscape
     impostorSites: s.impostorSites ? b64ToF32(s.impostorSites) : new Float32Array(0),
     minElev: s.minElev,
     maxElev: s.maxElev,
+    ...(s.climateKind ? { climateKind: s.climateKind } : {}),
   };
 }
 

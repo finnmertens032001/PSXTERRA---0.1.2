@@ -51,13 +51,23 @@ import {
   parseOrchardOverpassResponse,
   rasterizeOrchardsToMask,
 } from '../data/orchardFetcher';
-import { bakeTreesForMap, type BakeTreesInput } from '../terrain/bakedTrees';
+import { buildAllImpostorBlocks, bakeTreesForMap, type BakeTreesInput } from '../terrain/bakedTrees';
 import { buildForestFieldFromBiomeMaskPure } from '../terrain/bakedForestBuilder';
 import { buildBiomeAndColorTemplate } from '../terrain/biomeMask';
 import { createCenteredOrigin } from '../terrain/heightfield';
-import { BIOME_FOREST, BIOME_GRASS, BIOME_ROCK, BIOME_SAND, BIOME_SOIL } from '../terrain/mapTypes';
+import {
+  BIOME_FOREST,
+  BIOME_GRASS,
+  BIOME_ROCK,
+  BIOME_SAND,
+  BIOME_SOIL,
+  DEFAULT_MAP_SLIDERS,
+} from '../terrain/mapTypes';
+import type { FlowAnalysis } from '../terrain/flowHydrology';
+import { buildOuterLandscape, generateOuterTreeCell } from '../terrain/outerLandscapeBuilder';
 import { computeMapEcology as runComputeMapEcology } from '../world/biomeEcology';
 import { dominantClimateKind, estimateClimateWeights } from '../world/climate';
+import { removeDetachedAlphaIslands } from '../textures/foliage';
 import {
   computeLocalSnowBlend,
   isWarmLowlandClimate,
@@ -68,9 +78,23 @@ import {
   CROSSED_PLANE_TRIANGLES,
   CROSSED_PLANE_VERTICES,
 } from '../world/treeGeometry';
-import { FOREST_TYPE_MEDITERRANEAN } from '../world/mediterraneanData';
+import { FOREST_TYPE_MEDITERRANEAN, MEDITERRANEAN_SPECIES_LIST } from '../world/mediterraneanData';
 import { SPECIES_ORANGE_TREE } from '../world/warmBiomeData';
-import type { ForestField } from '../world/forestField';
+import {
+  generateCellInstances,
+  SPECIES_CONIFER,
+  SPECIES_DWARF_PINE,
+  SPECIES_LARCH,
+  SPECIES_MTN_DEAD_CONIFER,
+  SPECIES_MTN_FIR,
+  SPECIES_MTN_PINE,
+  SPECIES_MTN_SAPLING,
+  SPECIES_MTN_SPRUCE_FULL,
+  SPECIES_MTN_SPRUCE_NARROW,
+  SPECIES_PINE,
+  type ForestField,
+  type ForestSpeciesCode,
+} from '../world/forestField';
 
 const NEW_WARM_TYPES = [
   FOREST_TYPE_OLIVE_GROVE,
@@ -799,5 +823,279 @@ describe('warm-belt biomes: orchards, rows, oasis desert, savanna, rainforest', 
     expect(ffOsm.forestType?.[osmCenterIdx]).toBe(FOREST_TYPE_PALM_COAST);
     expect(ffOsm.density[osmCenterIdx]).toBeGreaterThan(100);
     expect(ffOsm.density[0]).toBe(0);
+  });
+
+  it('strictly eliminates northern conifers/spruce/dwarf-pine from baked trees, impostors, and outer landscape across Skoura, Erg Chebbi, and Rome while preserving Med pines in Rome', () => {
+    const northernConiferSpecies = new Set<number>([
+      SPECIES_CONIFER,
+      SPECIES_PINE,
+      SPECIES_DWARF_PINE,
+      SPECIES_LARCH,
+      SPECIES_MTN_SPRUCE_NARROW,
+      SPECIES_MTN_SPRUCE_FULL,
+      SPECIES_MTN_FIR,
+      SPECIES_MTN_PINE,
+      SPECIES_MTN_SAPLING,
+      SPECIES_MTN_DEAD_CONIFER,
+    ]);
+
+    const cases: Array<{
+      name: string;
+      lat: number;
+      lon: number;
+      baseElev: number;
+      treeLineM: number;
+      expectMedAll: boolean;
+    }> = [
+      { name: 'Skoura oasis plateau 1180m', lat: 31.05, lon: -6.56, baseElev: 1180, treeLineM: 3200, expectMedAll: false },
+      { name: 'Skoura oasis high plateau 1950m', lat: 31.05, lon: -6.56, baseElev: 1950, treeLineM: 3200, expectMedAll: false },
+      { name: 'Erg Chebbi desert', lat: 31.15, lon: -3.97, baseElev: 720, treeLineM: 3200, expectMedAll: false },
+      { name: 'Rome Mediterranean', lat: 41.90, lon: 12.50, baseElev: 85, treeLineM: 1800, expectMedAll: true },
+    ];
+
+    for (const c of cases) {
+      const grid = 64;
+      const sizeM = 1024;
+      const halfM = sizeM * 0.5;
+      const heights = new Float32Array(grid * grid).fill(c.baseElev);
+      const biomeMask = new Uint8Array(grid * grid);
+      const bankMask = new Uint8Array(grid * grid);
+      const bankWeight = new Uint8Array(grid * grid);
+      const activeWater = new Float32Array(grid * grid).fill(NaN);
+      const waterSdf = new Float32Array(grid * grid).fill(500);
+
+      for (let z = 0; z < grid; z++) {
+        for (let x = 0; x < grid; x++) {
+          const i = z * grid + x;
+          const dx = x - grid * 0.5;
+          const dz = z - grid * 0.5;
+          if (dx * dx + dz * dz <= 10 * 10) {
+            biomeMask[i] = BIOME_FOREST;
+          } else if (x < 16) {
+            biomeMask[i] = BIOME_ROCK;
+          } else if (x < 32) {
+            biomeMask[i] = BIOME_GRASS;
+          } else {
+            biomeMask[i] = BIOME_SAND;
+          }
+        }
+      }
+
+      const eco = runComputeMapEcology({
+        heights,
+        gridSize: grid,
+        sizeM,
+        biomeMask,
+        bankMask,
+        bankWeight,
+        activeWaterSurface: activeWater,
+        waterSdf,
+        waterSdfSize: grid,
+        lat: c.lat,
+        lon: c.lon,
+        treeLineM: c.treeLineM,
+        outSize: 64,
+      });
+
+      const ff = buildForestFieldFromBiomeMaskPure({
+        lat: c.lat,
+        lon: c.lon,
+        sizeM,
+        halfM,
+        gridSize: grid,
+        spacingM: sizeM / (grid - 1),
+        heights,
+        activeWaterSurface: activeWater,
+        waterSdfSize: grid,
+        waterSdf,
+        biomeMask,
+        bankMask,
+        bankWeight,
+        treeLineM: c.treeLineM,
+        ecology: eco,
+      });
+
+      const baked = bakeTreesForMap({
+        seed: Math.round(Math.abs(c.lat * 1000 + c.lon * 100)),
+        heights,
+        gridSize: grid,
+        sizeM,
+        halfM,
+        activeWaterSurface: activeWater,
+        waterSdfSize: grid,
+        waterSdf,
+        bankWeight,
+        forestField: ff,
+        treeLineM: c.treeLineM,
+        sunnyGlades: [{ id: 1, cx: 0, cz: 0, radiusM: 110, aspect: 1.1, angle: 0, organic: true }],
+        mountainConiferGlades: [{ id: 2, cx: 140, cz: 40, radiusM: 90, aspect: 1.0, angle: 0.4, organic: true }],
+      });
+
+      const seenBaked = new Set<number>();
+      for (const cell of baked.cells) {
+        for (let i = 0; i < cell.count; i++) {
+          const sp = cell.species[i];
+          expect(northernConiferSpecies.has(sp), `${c.name} leaked northern species ${sp}`).toBe(false);
+          seenBaked.add(sp);
+        }
+      }
+
+      if (c.expectMedAll) {
+        for (const medSp of MEDITERRANEAN_SPECIES_LIST) {
+          expect(seenBaked.has(medSp)).toBe(true);
+        }
+      }
+
+      const blocks = buildAllImpostorBlocks(baked, () => c.baseElev);
+      for (const blk of blocks) {
+        expect(northernConiferSpecies.has(blk.species), `${c.name} impostor leaked northern species ${blk.species}`).toBe(false);
+      }
+
+      // Check outer landscape border trees & horizon biomeRgba too
+      const flowSize = 32;
+      const spanM = 20000;
+      const flowDem = new Float32Array(flowSize * flowSize).fill(c.baseElev);
+      const flowAnalysis: FlowAnalysis = {
+        size: flowSize,
+        spanM,
+        cellSizeM: spanM / (flowSize - 1),
+        rawDem: flowDem,
+        filledDem: flowDem,
+        flowDir: new Int8Array(flowSize * flowSize).fill(-1),
+        slope: new Float32Array(flowSize * flowSize),
+        accumCells: new Float32Array(flowSize * flowSize).fill(1),
+        cellAreaKm2: 1,
+      };
+      const outer = buildOuterLandscape({
+        flowAnalysis,
+        sizeM,
+        halfM,
+        gridSize: grid,
+        heights,
+        activeWaterSurface: activeWater,
+        biomeMask,
+        colorTintSize: 16,
+        colorTintRgb: new Uint8Array(16 * 16 * 3).fill(128),
+        ecology: eco,
+        rivers: [],
+        seaLevelY: null,
+        minElev: c.baseElev,
+        maxElev: c.baseElev + 80,
+        sliders: DEFAULT_MAP_SLIDERS,
+        lat: c.lat,
+        lon: c.lon,
+        treeLineM: c.treeLineM,
+      });
+
+      for (let i = 5; i < outer.impostorSites.length; i += 6) {
+        const sp = outer.impostorSites[i];
+        expect(northernConiferSpecies.has(sp), `${c.name} outer impostor leaked species ${sp}`).toBe(false);
+      }
+      for (let cz = -9; cz <= 9; cz++) {
+        for (let cx = -9; cx <= 9; cx++) {
+          const trees = generateOuterTreeCell(outer, cx, cz, 3105);
+          for (const t of trees) {
+            expect(northernConiferSpecies.has(t.species), `${c.name} outer billboard leaked species ${t.species}`).toBe(false);
+          }
+        }
+      }
+      if (c.name.startsWith('Erg Chebbi')) {
+        // Outer horizon outside border blend must remain arid sand (not green, forestA = 0)
+        expect(outer.biomeRgba[3]).toBe(0);
+        expect(outer.biomeRgba[0]).toBeGreaterThan(outer.biomeRgba[2]);
+      }
+    }
+  });
+
+  it('never emits sapling ground flora across warm-belt forest types or low-latitude BIOME_ROCK / BIOME_GRASS', () => {
+    const warmSamples: Array<{
+      label: string;
+      forestType: ForestTypeCode;
+      biomeCode: number;
+      density: number;
+      species: ForestSpeciesCode;
+      absLat: number;
+      tempNorm: number;
+      altRatio: number;
+    }> = [
+      { label: 'palmCoast', forestType: FOREST_TYPE_PALM_COAST, biomeCode: BIOME_FOREST, density: 0.30, species: SPECIES_OLIVE_TREE, absLat: 31.05, tempNorm: 0.85, altRatio: 0.36 },
+      { label: 'hotDesert', forestType: FOREST_TYPE_HOT_DESERT, biomeCode: BIOME_SAND, density: 0.25, species: SPECIES_ORANGE_TREE, absLat: 31.15, tempNorm: 0.90, altRatio: 0.22 },
+      { label: 'mediterranean', forestType: FOREST_TYPE_MEDITERRANEAN, biomeCode: BIOME_FOREST, density: 0.30, species: SPECIES_CONIFER, absLat: 41.90, tempNorm: 0.68, altRatio: 0.15 },
+      { label: 'oliveGrove', forestType: FOREST_TYPE_OLIVE_GROVE, biomeCode: BIOME_SOIL, density: 0.30, species: SPECIES_OLIVE_TREE, absLat: 37.88, tempNorm: 0.72, altRatio: 0.20 },
+      { label: 'orangeGrove', forestType: FOREST_TYPE_ORANGE_GROVE, biomeCode: BIOME_GRASS, density: 0.30, species: SPECIES_ORANGE_TREE, absLat: 39.46, tempNorm: 0.70, altRatio: 0.12 },
+      { label: 'savanna', forestType: FOREST_TYPE_SAVANNA, biomeCode: BIOME_GRASS, density: 0.25, species: SPECIES_BAOBAB, absLat: 2.33, tempNorm: 0.88, altRatio: 0.38 },
+      { label: 'rainforest', forestType: FOREST_TYPE_RAINFOREST, biomeCode: BIOME_FOREST, density: 0.32, species: SPECIES_CANOPY_TREE, absLat: 3.46, tempNorm: 0.92, altRatio: 0.08 },
+      { label: 'warm rock/grass', forestType: 0, biomeCode: BIOME_GRASS, density: 0.28, species: SPECIES_MTN_SAPLING, absLat: 31.05, tempNorm: 0.78, altRatio: 0.38 },
+    ];
+
+    for (const s of warmSamples) {
+      const instances = generateCellInstances({
+        cellX: 0,
+        cellZ: 0,
+        cellSizeM: 32,
+        band: 'near',
+        densityScale: 1,
+        maxInstances: 600,
+        seed: 7777,
+        sampleAt: () => ({
+          density: s.density,
+          species: s.species,
+          heightM: 12,
+          shrubDensity: 0.72,
+          forestType: s.forestType,
+          biomeCode: s.biomeCode,
+          moisture: 0.45,
+          slopeDeg: 4,
+          altRatio: s.altRatio,
+          absLat: s.absLat,
+          tempNorm: s.tempNorm,
+          snowCoverage: 0,
+          snowDeep: 0,
+        }),
+      });
+      for (const inst of instances) {
+        expect(inst.groundKind, `${s.label} emitted sapling flora`).not.toBe('sapling');
+      }
+    }
+  });
+
+  it('preserves bottom-anchored palm bark trunks via keepBottomAnchored in removeDetachedAlphaIslands', () => {
+    const w = 16;
+    const h = 32;
+    const makePalmSprite = (): Uint8ClampedArray => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      // Large disconnected fan crown near top (rows 2..11 -> 10x10 = 100 opaque pixels)
+      for (let y = 2; y <= 11; y++) {
+        for (let x = 3; x <= 12; x++) {
+          const o = (y * w + x) * 4;
+          buf[o] = 60;
+          buf[o + 1] = 120;
+          buf[o + 2] = 50;
+          buf[o + 3] = 255;
+        }
+      }
+      // Narrower bark trunk anchored down to bottom edge (rows 15..31 -> 2x17 = 34 opaque pixels)
+      for (let y = 15; y < h; y++) {
+        for (let x = 7; x <= 8; x++) {
+          const o = (y * w + x) * 4;
+          buf[o] = 120;
+          buf[o + 1] = 90;
+          buf[o + 2] = 65;
+          buf[o + 3] = 255;
+        }
+      }
+      return buf;
+    };
+
+    // Without keepBottomAnchored, the disconnected trunk island gets stripped (leaving a floating crown!)
+    const stripped = makePalmSprite();
+    removeDetachedAlphaIslands(stripped, w, h, false);
+    expect(stripped[((h - 1) * w + 7) * 4 + 3]).toBe(0);
+
+    // With keepBottomAnchored=true, both the crown AND the bottom-anchored bark trunk survive
+    const kept = makePalmSprite();
+    removeDetachedAlphaIslands(kept, w, h, true);
+    expect(kept[(5 * w + 7) * 4 + 3]).toBe(255);
+    expect(kept[((h - 1) * w + 7) * 4 + 3]).toBe(255);
   });
 });
