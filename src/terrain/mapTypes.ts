@@ -30,6 +30,7 @@ export const BANK_SAND = 2;
 export const BANK_MUD = 3;
 export const BANK_ROCK = 4;
 export const BANK_REEDS = 5;
+export const BANK_SANDY_MUD = 6;
 
 export type BankCode =
   | typeof BANK_NONE
@@ -37,7 +38,8 @@ export type BankCode =
   | typeof BANK_SAND
   | typeof BANK_MUD
   | typeof BANK_ROCK
-  | typeof BANK_REEDS;
+  | typeof BANK_REEDS
+  | typeof BANK_SANDY_MUD;
 
 export const BIOME_FLAT_COLORS: Readonly<Record<BiomeCode, readonly [number, number, number]>> = {
   [BIOME_UNKNOWN]: [110, 108, 96],
@@ -56,6 +58,7 @@ export const BANK_FLAT_COLORS: Readonly<Record<BankCode, readonly [number, numbe
   [BANK_MUD]: [98, 82, 60],
   [BANK_ROCK]: [96, 94, 92],
   [BANK_REEDS]: [112, 126, 68],
+  [BANK_SANDY_MUD]: [196, 190, 168],
 };
 
 export const HEIGHTFIELD_SPACING_M = 4;
@@ -96,13 +99,21 @@ export interface MapSliderParams {
   snowLineM: number;
 }
 
+export interface SuggestedSeaLevel {
+  enabled: boolean;
+  offsetM: number;
+  levelM: number;
+  kind: 'ocean' | 'lake';
+  coverage: number;
+}
+
 export const DEFAULT_MAP_SLIDERS: MapSliderParams = {
   seaLevelEnabled: false,
   seaLevelOffsetM: 12,
-  autoOcean: true,
+  autoOcean: false,
   heightScale: 1.0,
   mountainHeight: 1.0,
-  autoRivers: true,
+  autoRivers: false,
   riverDensity: 1.0,
   riverWidth: 1.0,
   mainRiverWidthM: 400,

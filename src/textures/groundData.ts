@@ -18,11 +18,11 @@ export interface GroundBiomePreset {
 export const GROUND_BIOME_PRESETS: Record<GroundBiomeId, GroundBiomePreset> = {
   grass: { baseRgb: [46, 108, 42], accentRgb: [132, 194, 58], seed: 11, speckleChance: 0.94 },
   dirt: { baseRgb: [58, 46, 32], accentRgb: [96, 78, 52], seed: 31, speckleChance: 0.9 },
-  mud: { baseRgb: [44, 38, 28], accentRgb: [78, 66, 46], seed: 77, speckleChance: 0.92 },
+  mud: { baseRgb: [108, 102, 90], accentRgb: [176, 170, 154], seed: 77, speckleChance: 0.88 },
   gravel: { baseRgb: [108, 110, 108], accentRgb: [176, 174, 166], seed: 103, speckleChance: 0.72, useStonePalette: true },
   snow: { baseRgb: [158, 172, 190], accentRgb: [200, 206, 212], seed: 137, speckleChance: 0.94, useStonePalette: true },
   rock: { baseRgb: [96, 98, 98], accentRgb: [168, 166, 158], seed: 163, speckleChance: 0.82, useStonePalette: true },
-  sand: { baseRgb: [96, 82, 56], accentRgb: [136, 118, 82], seed: 191, speckleChance: 0.9 },
+  sand: { baseRgb: [168, 158, 134], accentRgb: [208, 198, 172], seed: 191, speckleChance: 0.86 },
 };
 
 /**
@@ -323,6 +323,121 @@ function sampleCoastalGravelPixel(
   return [r, g, b];
 }
 
+/** Sun-bleached pale ivory/beige/buff PS1 beach sand with gentle wind/wave ripples and fine shell grit. */
+function sampleSandyBeachPixel(
+  x: number,
+  y: number,
+  size: number,
+  offsetX: number,
+  offsetY: number,
+): [number, number, number] {
+  const wx = x + offsetX;
+  const wy = y + offsetY;
+  const u = wx / size;
+  const v = wy / size;
+
+  const macro = tileableNoise2D(u * 4, v * 4, 4, 4, 191);
+  const med = tileableNoise2D(u * 9 + 0.23, v * 9 + 0.41, 9, 9, 223);
+  const warp = (tileableNoise2D(u * 3 + 0.61, v * 3 + 0.17, 3, 3, 241) - 0.5) * 1.15;
+  const ripple = Math.sin((v * 11 + u * 2 + warp) * Math.PI * 2) * 0.5 + 0.5;
+  const fine = hash2D(wx | 0, wy | 0, 263);
+  const fleck = hash2D((wx | 0) >> 0, (wy | 0) >> 0, 281);
+
+  const shadeT = Math.max(0, Math.min(1, macro * 0.46 + ripple * 0.28 + med * 0.26));
+  let r = 166 + (206 - 166) * shadeT;
+  let g = 158 + (196 - 158) * shadeT;
+  let b = 136 + (170 - 136) * shadeT;
+
+  // Crisp PS1 sand grain & subtle darker trough stipple
+  const grain = (fine - 0.5) * 14;
+  r += grain;
+  g += grain * 0.96;
+  b += grain * 0.86;
+
+  // Tiny pale shell fragments & occasional muted ochre/grey sand pebbles
+  if (fleck > 0.986) {
+    r = 208;
+    g = 202;
+    b = 186;
+  } else if (fleck < 0.022 && med < 0.65) {
+    r -= 24;
+    g -= 22;
+    b -= 18;
+  }
+
+  return [
+    Math.max(118, Math.min(210, Math.round(r))),
+    Math.max(110, Math.min(204, Math.round(g))),
+    Math.max(92, Math.min(182, Math.round(b))),
+  ];
+}
+
+/** Tileable Voronoi-cracked pale-grey/taupe dried lakebed mudflat texture inspired by Tihany shores. */
+function sampleCrackedMudPixel(
+  x: number,
+  y: number,
+  size: number,
+  offsetX: number,
+  offsetY: number,
+): [number, number, number] {
+  const wx = x + offsetX;
+  const wy = y + offsetY;
+  const u = wx / size;
+  const v = wy / size;
+
+  const warpX = (tileableNoise2D(u * 4, v * 4, 4, 4, 521) - 0.5) * 0.12;
+  const warpY = (tileableNoise2D(u * 4 + 0.43, v * 4 + 0.29, 4, 4, 547) - 0.5) * 0.12;
+  const wu = (((u + warpX) % 1) + 1) % 1;
+  const wv = (((v + warpY) % 1) + 1) % 1;
+
+  // Polygonal dried mud-crack plates (7x7 tileable Voronoi)
+  const cells = 7;
+  const gx = wu * cells;
+  const gy = wv * cells;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  let d1 = 99;
+  let d2 = 99;
+  let bestId = 0.5;
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const cx = (ix + ox + cells) % cells;
+      const cy = (iy + oy + cells) % cells;
+      const px = ix + ox + 0.16 + hash2D(cx, cy, 577) * 0.68;
+      const py = iy + oy + 0.16 + hash2D(cx, cy, 599) * 0.68;
+      const d = Math.hypot(gx - px, gy - py);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+        bestId = hash2D(cx, cy, 619);
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+  }
+
+  const edgeDist = d2 - d1;
+  const isCrack = edgeDist < 0.068;
+  const isCurledRim = !isCrack && edgeDist < 0.145;
+  const macro = tileableNoise2D(u * 5, v * 5, 5, 5, 77);
+  const grit = tileableNoise2D(u * 18, v * 18, 18, 18, 97);
+  const speck = (hash2D(wx | 0, wy | 0, 643) - 0.5) * 16;
+
+  // Chalky sun-baked grey-taupe/ochre plates with dark silt crevices and curled pale rims
+  let lum = 140 + (bestId - 0.5) * 28 + (macro - 0.5) * 24 + (grit - 0.5) * 18 + speck;
+  if (isCrack) {
+    lum = 66 + grit * 26;
+  } else if (isCurledRim) {
+    lum += 16;
+  }
+
+  const warm = (bestId - 0.45) * 8 + (macro - 0.5) * 6;
+  const r = Math.max(54, Math.min(198, Math.round(lum + warm * 0.65)));
+  const g = Math.max(52, Math.min(192, Math.round(lum + warm * 0.35)));
+  const b = Math.max(46, Math.min(176, Math.round(lum - warm * 0.55)));
+  return [r, g, b];
+}
+
 /** Samples a single pixel from a procedural ground preset (tileable over `size`). */
 export function sampleGroundBiomePixel(
   biome: GroundBiomeId,
@@ -336,6 +451,8 @@ export function sampleGroundBiomePixel(
   if (biome === 'snow') return sampleSnowPixel(x, y, size, offsetX, offsetY);
   if (biome === 'rock') return sampleRockSlabPixel(x, y, size, offsetX, offsetY);
   if (biome === 'gravel') return sampleCoastalGravelPixel(x, y, size, offsetX, offsetY);
+  if (biome === 'sand') return sampleSandyBeachPixel(x, y, size, offsetX, offsetY);
+  if (biome === 'mud') return sampleCrackedMudPixel(x, y, size, offsetX, offsetY);
   const p = GROUND_BIOME_PRESETS[biome];
   const wx = x + offsetX;
   const wy = y + offsetY;
@@ -357,7 +474,14 @@ export function fillGroundBiomeBuffer(
   offsetX = 0,
   offsetY = 0,
 ): void {
-  if (biome === 'grass' || biome === 'snow' || biome === 'rock' || biome === 'gravel') {
+  if (
+    biome === 'grass' ||
+    biome === 'snow' ||
+    biome === 'rock' ||
+    biome === 'gravel' ||
+    biome === 'sand' ||
+    biome === 'mud'
+  ) {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const idx = (y * size + x) * 4;
@@ -368,7 +492,11 @@ export function fillGroundBiomeBuffer(
               ? sampleSnowPixel(x, y, size, offsetX, offsetY)
               : biome === 'rock'
                 ? sampleRockSlabPixel(x, y, size, offsetX, offsetY)
-                : sampleCoastalGravelPixel(x, y, size, offsetX, offsetY);
+                : biome === 'gravel'
+                  ? sampleCoastalGravelPixel(x, y, size, offsetX, offsetY)
+                  : biome === 'sand'
+                    ? sampleSandyBeachPixel(x, y, size, offsetX, offsetY)
+                    : sampleCrackedMudPixel(x, y, size, offsetX, offsetY);
         d[idx] = r;
         d[idx + 1] = g;
         d[idx + 2] = b;

@@ -113,19 +113,39 @@ function buildBoulder(size = 128): THREE.CanvasTexture {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const idx = (y * size + x) * 4;
-      const strata = tileableNoise2D((x / size) * 4, (y / size) * 10, 4, 10, 1201);
-      const pit = tileableNoise2D((x / size) * 16, (y / size) * 16, 16, 16, 1213);
-      const lichen = strata > 0.68 && y < size * 0.55 ? 20 : 0;
-      const base = 54 + strata * 52 + (pit - 0.5) * 32;
-      d[idx] = Math.max(0, Math.min(255, base - lichen * 0.3));
-      d[idx + 1] = Math.max(0, Math.min(255, base - 4 + lichen));
-      d[idx + 2] = Math.max(0, Math.min(255, base - 10 - lichen * 0.3));
+      const u = x / size;
+      const v = y / size;
+      const strata = tileableNoise2D(u * 4, v * 8, 4, 8, 1201);
+      const block = tileableNoise2D(u * 6 + strata * 0.25, v * 6, 6, 6, 1207);
+      const pit = tileableNoise2D(u * 16, v * 16, 16, 16, 1213);
+      const grit = hash2D(x, y, 1229) - 0.5;
+      // Crisp dark fracture veins & facet seams for authentic PS1 stone readability
+      const crackWave = tileableNoise2D(u * 5 + 0.17, v * 5 + strata * 0.35, 5, 5, 1217);
+      const crack = Math.abs(crackWave - 0.5) < 0.032 ? 1.0 : 0.0;
+      const subCrack = Math.abs(block - 0.48) < 0.022 && pit > 0.38 ? 0.65 : 0.0;
+      const fissure = Math.max(crack, subCrack);
+      // Subtle weathered olive lichen pockets on upper rock crown (canvas top maps to UV v > 0.45)
+      const lichenNoise = tileableNoise2D(u * 10, v * 10, 10, 10, 1231);
+      const lichen = v < 0.52 && strata > 0.58 && lichenNoise > 0.54 ? (lichenNoise - 0.54) * 2.2 : 0.0;
+      const speck = grit > 0.42 ? 22 : grit < -0.42 ? -18 : 0;
+      let base = 74 + strata * 44 + (block - 0.5) * 32 + (pit - 0.5) * 36 + speck;
+      // Slight bottom-skirt darkening so boulder seats naturally into grass/soil
+      const bottomAO = v > 0.72 ? 1.0 - (v - 0.72) * 0.78 : 1.0;
+      base *= bottomAO;
+      if (fissure > 0) base *= 1.0 - fissure * 0.56;
+      const lAmt = Math.min(1.0, lichen) * 0.85;
+      const r = base - lAmt * 22;
+      const g = base + 2 + lAmt * 12;
+      const b = base + 4 - lAmt * 24;
+      d[idx] = Math.max(0, Math.min(200, r));
+      d[idx + 1] = Math.max(0, Math.min(200, g));
+      d[idx + 2] = Math.max(0, Math.min(200, b));
       d[idx + 3] = 255;
     }
   }
-  applyGrime(d, size, size, 1223, 0.35);
+  applyGrime(d, size, size, 1223, 0.28);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.48, 42, true);
+  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.36, 42, true);
 }
 
 export function createPropTextures(): PropTextureSet {

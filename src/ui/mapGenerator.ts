@@ -23,6 +23,7 @@ import {
   type MapSliderParams,
   type RiverClass,
   type RiverClassOverride,
+  type SuggestedSeaLevel,
   type UserEditMeta,
   type UserWaterEdit,
 } from '../terrain/mapTypes';
@@ -351,21 +352,23 @@ export class MapGeneratorScreen {
       return `${v}×${v} km`;
     }, 'Applied on Load Area');
 
-    // Auto Ocean & Sea detection toggle (default ON)
+    // Auto Ocean & Sea detection toggle (default OFF)
     const autoOceanRow = document.createElement('div');
     autoOceanRow.className = 'flex items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
     const autoOceanLeft = document.createElement('label');
     autoOceanLeft.className = 'flex cursor-pointer items-center gap-1.5';
     this.autoOceanToggle = document.createElement('input');
     this.autoOceanToggle.type = 'checkbox';
-    this.autoOceanToggle.checked = this.sliders.autoOcean !== false;
+    this.autoOceanToggle.checked = this.sliders.autoOcean === true;
     this.autoOceanToggle.className = 'cursor-pointer accent-[#5aa9dc]';
     const autoOceanTitle = document.createElement('span');
     autoOceanTitle.textContent = 'Auto Ocean & Sea';
     autoOceanLeft.append(this.autoOceanToggle, autoOceanTitle);
     this.autoOceanValEl = document.createElement('span');
-    this.autoOceanValEl.className = 'font-mono text-[#7dd3fc] tabular-nums';
-    this.autoOceanValEl.textContent = 'AUTO';
+    this.autoOceanValEl.className = this.autoOceanToggle.checked
+      ? 'font-mono text-[#7dd3fc] tabular-nums'
+      : 'font-mono text-[#7c7566] tabular-nums';
+    this.autoOceanValEl.textContent = this.autoOceanToggle.checked ? 'AUTO' : 'OFF';
     autoOceanRow.append(autoOceanLeft, this.autoOceanValEl);
     this.autoOceanToggle.addEventListener('change', () => {
       this.sliders.autoOcean = this.autoOceanToggle.checked;
@@ -396,20 +399,21 @@ export class MapGeneratorScreen {
     seaInput.type = 'range';
     seaInput.min = '0';
     seaInput.max = '400';
-    seaInput.step = '1';
+    seaInput.step = '0.5';
     seaInput.value = String(this.sliders.seaLevelOffsetM);
     seaInput.disabled = !this.sliders.seaLevelEnabled;
     seaInput.className = 'w-full cursor-pointer accent-[#d8a760] disabled:opacity-40';
     this.seaCtrl = { input: seaInput, valEl: seaVal };
+    const formatSeaVal = (v: number): string => `+${Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1)} m`;
     this.seaToggle.addEventListener('change', () => {
       this.sliders.seaLevelEnabled = this.seaToggle.checked;
       seaInput.disabled = !this.sliders.seaLevelEnabled;
-      seaVal.textContent = this.sliders.seaLevelEnabled ? `+${Math.round(this.sliders.seaLevelOffsetM)} m` : 'OFF';
+      seaVal.textContent = this.sliders.seaLevelEnabled ? formatSeaVal(this.sliders.seaLevelOffsetM) : 'OFF';
       this.requestLivePreview();
     });
     seaInput.addEventListener('input', () => {
       this.sliders.seaLevelOffsetM = Number(seaInput.value);
-      seaVal.textContent = this.sliders.seaLevelEnabled ? `+${Math.round(this.sliders.seaLevelOffsetM)} m` : 'OFF';
+      seaVal.textContent = this.sliders.seaLevelEnabled ? formatSeaVal(this.sliders.seaLevelOffsetM) : 'OFF';
       this.requestLivePreview();
     });
     seaGroup.append(seaHead, seaInput);
@@ -426,7 +430,7 @@ export class MapGeneratorScreen {
       return `${v.toFixed(2)}×`;
     });
 
-    // Rivers, lakes & banks divider + Natural Water toggle (default ON)
+    // Rivers, lakes & banks divider + Natural Water toggle (default OFF)
     const rHeadRow = document.createElement('div');
     rHeadRow.className = 'mt-1 flex items-center justify-between border-t border-[#3b362b] pt-2';
     const rHead = document.createElement('span');
@@ -1119,7 +1123,7 @@ export class MapGeneratorScreen {
   }
 
   private syncOceanStatus(): void {
-    const enabled = this.sliders.autoOcean !== false;
+    const enabled = this.sliders.autoOcean === true;
     const p = this.lastPreview;
     if (!p) {
       this.autoOceanValEl.textContent = enabled ? 'AUTO' : 'OFF';
@@ -1302,6 +1306,7 @@ export class MapGeneratorScreen {
         minElev: number;
         maxElev: number;
         coarseRelief?: CoarseReliefData;
+        suggestedSeaLevel?: SuggestedSeaLevel | null;
       }>(
         (resolve, reject) => {
           const onMsg = (ev: MessageEvent<MapWorkerResponse>) => {
@@ -1311,7 +1316,13 @@ export class MapGeneratorScreen {
               this.setProgress(true, 0.45 + m.frac * 0.55, m.stage);
             } else if (m.type === 'preview') {
               cleanup();
-              resolve({ preview: m.preview, minElev: m.minElev, maxElev: m.maxElev, coarseRelief: m.coarseRelief });
+              resolve({
+                preview: m.preview,
+                minElev: m.minElev,
+                maxElev: m.maxElev,
+                coarseRelief: m.coarseRelief,
+                suggestedSeaLevel: m.suggestedSeaLevel,
+              });
             } else if (m.type === 'error') {
               cleanup();
               reject(new Error(m.error));
@@ -1364,6 +1375,22 @@ export class MapGeneratorScreen {
 
       const elevSpan = Math.max(50, Math.round(res.maxElev - res.minElev));
       this.seaCtrl.input.max = String(Math.min(2000, Math.max(200, elevSpan)));
+      // Apply minimal auto-detected sea/lake level when auto toggles are off, or reset to OFF on dry inland maps
+      if (res.suggestedSeaLevel && this.sliders.autoOcean !== true) {
+        const lv = res.suggestedSeaLevel.offsetM;
+        const tag = res.suggestedSeaLevel.kind === 'ocean' ? 'SEA' : 'LAKE';
+        this.sliders.seaLevelEnabled = true;
+        this.sliders.seaLevelOffsetM = lv;
+        this.seaToggle.checked = true;
+        this.seaCtrl.input.disabled = false;
+        this.seaCtrl.input.value = String(lv);
+        this.seaCtrl.valEl.textContent = `+${Number.isInteger(lv) ? lv.toFixed(0) : lv.toFixed(1)} m · ${tag}`;
+      } else if (!res.suggestedSeaLevel) {
+        this.sliders.seaLevelEnabled = false;
+        this.seaToggle.checked = false;
+        this.seaCtrl.input.disabled = true;
+        this.seaCtrl.valEl.textContent = 'OFF';
+      }
       this.sizeCtrl.valEl.textContent = `${this.mapSizeKm}×${this.mapSizeKm} km`;
       this.emptyHint.classList.add('hidden');
       const treeLineM = estimateTreeLineM(this.currentLat);

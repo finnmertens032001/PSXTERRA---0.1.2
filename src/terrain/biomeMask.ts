@@ -40,6 +40,8 @@ export interface BiomeTemplateResult {
   coastalShallowMask: Uint8Array;
   /** Coherent inland water bodies (lakes/wide rivers) not touching map boundary (256 x 256). */
   inlandWaterMask: Uint8Array;
+  /** Real-life satellite-detected sandy, chalky, silty, or muddy flat beach & shallow marsh shores (256 x 256). */
+  sandyMudBeachMask: Uint8Array;
 }
 
 interface AreaImageStats {
@@ -976,9 +978,24 @@ export function buildBiomeAndColorTemplate(
         Math.abs(rawLum - tplRawLum[zn * tplSize + x]) +
         Math.abs(rawLum - tplRawLum[zs * tplSize + x]);
 
-      // Reject steep terrain & obvious chlorophyll-dominant forest shadows immediately
+      // Reject steep terrain immediately
       if (slopeDeg >= 9.5) continue;
-      const isChlorophyllShadow = rawExg > 0.08 && rawB < rawG * 0.90;
+
+      // 4b) Shallow olive-green/silty inland lakes (e.g. Lake Balaton / Tihany Inner Lake: very smooth, flat, muted green-olive)
+      const isOliveLakeWater =
+        rawLum > 58 &&
+        rawLum < 168 &&
+        rawStd < 5.5 &&
+        localVar * 0.5 < 8.5 &&
+        slopeDeg < 2.2 &&
+        rawG >= rawR + 4 &&
+        rawG >= rawB * 0.92 &&
+        rawSat < 0.46 &&
+        rawExg > 0.01 &&
+        rawExg < 0.24;
+
+      // Reject obvious chlorophyll-dominant forest/meadow shadows (unless strictly flat, ultra-smooth olive lake water)
+      const isChlorophyllShadow = !isOliveLakeWater && rawExg > 0.08 && rawB < rawG * 0.90;
       if (isChlorophyllShadow) continue;
 
       // 1) Deep navy / dark Mediterranean sea (very smooth, blue >= red, low slope)
@@ -1045,7 +1062,7 @@ export function buildBiomeAndColorTemplate(
       if (isFlatSeaDem) {
         rawDemFlatSeaFlag[idx] = 1;
       }
-      if (isDeepSea || isBlueWater || isTurquoiseWater || isMurkyRiver || isSlateWater || isFlatSeaDem) {
+      if (isDeepSea || isBlueWater || isTurquoiseWater || isMurkyRiver || isSlateWater || isOliveLakeWater || isFlatSeaDem) {
         rawWaterCand[idx] = 1;
       }
     }
@@ -1321,6 +1338,156 @@ export function buildBiomeAndColorTemplate(
     }
   }
 
+  // 5d-2. Real-life sandy / chalky / silty / muddy beach & shallow marsh shore detection
+  //       around BOTH open ocean AND inland water bodies (e.g. Lake Balaton, Tihany Inner Lake).
+  //       Strictly distinguishes smooth sandy/muddy/silty shores from crisp fractured rocky limestone coasts.
+  const sandyMudBeachMask = new Uint8Array(tplTotal);
+  const maxSandyReachCells = Math.max(6, Math.min(28, Math.round(190 / Math.max(1, tplSpacingM))));
+  {
+    const anyDist = new Uint8Array(tplTotal);
+    const inDist = new Uint8Array(tplTotal);
+    anyDist.fill(255);
+    inDist.fill(255);
+    const aq = new Int32Array(tplTotal);
+    const iq = new Int32Array(tplTotal);
+    let ah = 0;
+    let at = 0;
+    let ih = 0;
+    let it = 0;
+    for (let i = 0; i < tplTotal; i++) {
+      if (oceanMask[i] === 1 || inlandWaterMask[i] === 1) {
+        anyDist[i] = 0;
+        aq[at++] = i;
+      }
+      if (inlandWaterMask[i] === 1) {
+        inDist[i] = 0;
+        iq[it++] = i;
+      }
+    }
+    while (ah < at) {
+      const idx = aq[ah++];
+      const d = anyDist[idx];
+      if (d >= maxSandyReachCells) continue;
+      const x = idx % tplSize;
+      const z = (idx / tplSize) | 0;
+      const nd = d + 1;
+      if (x > 0 && anyDist[idx - 1] > nd) { anyDist[idx - 1] = nd; aq[at++] = idx - 1; }
+      if (x + 1 < tplSize && anyDist[idx + 1] > nd) { anyDist[idx + 1] = nd; aq[at++] = idx + 1; }
+      if (z > 0 && anyDist[idx - tplSize] > nd) { anyDist[idx - tplSize] = nd; aq[at++] = idx - tplSize; }
+      if (z + 1 < tplSize && anyDist[idx + tplSize] > nd) { anyDist[idx + tplSize] = nd; aq[at++] = idx + tplSize; }
+    }
+    while (ih < it) {
+      const idx = iq[ih++];
+      const d = inDist[idx];
+      if (d >= maxSandyReachCells) continue;
+      const x = idx % tplSize;
+      const z = (idx / tplSize) | 0;
+      const nd = d + 1;
+      if (x > 0 && inDist[idx - 1] > nd) { inDist[idx - 1] = nd; iq[it++] = idx - 1; }
+      if (x + 1 < tplSize && inDist[idx + 1] > nd) { inDist[idx + 1] = nd; iq[it++] = idx + 1; }
+      if (z > 0 && inDist[idx - tplSize] > nd) { inDist[idx - tplSize] = nd; iq[it++] = idx - tplSize; }
+      if (z + 1 < tplSize && inDist[idx + tplSize] > nd) { inDist[idx + tplSize] = nd; iq[it++] = idx + tplSize; }
+    }
+
+    const isWarmLat = Math.abs(origin.lat) <= 50;
+    for (let z = 0; z < tplSize; z++) {
+      const row = z * tplSize;
+      const zn = Math.max(0, z - 1);
+      const zs = Math.min(tplSize - 1, z + 1);
+      for (let x = 0; x < tplSize; x++) {
+        const idx = row + x;
+        if (!tplValid[idx]) continue;
+        if (oceanMask[idx] === 1 || inlandWaterMask[idx] === 1) continue;
+        const dAny = anyDist[idx];
+        if (dAny > maxSandyReachCells) continue;
+        const nearInland = inDist[idx] <= maxSandyReachCells;
+
+        const slopeDeg = tplSlope[idx];
+        if (slopeDeg >= 8.5) continue;
+        const rawLum = tplRawLum[idx];
+        const rawR = tplRawRgb[idx * 3];
+        const rawG = tplRawRgb[idx * 3 + 1];
+        const rawB = tplRawRgb[idx * 3 + 2];
+        const sat = tplSat[idx];
+        const nExg = tplNExg[idx];
+        const nGB = tplNGB[idx];
+        const rawStd = tplRawStd[idx];
+        const xw = Math.max(0, x - 1);
+        const xe = Math.min(tplSize - 1, x + 1);
+        const localVar =
+          Math.abs(rawLum - tplRawLum[row + xw]) +
+          Math.abs(rawLum - tplRawLum[row + xe]) +
+          Math.abs(rawLum - tplRawLum[zn * tplSize + x]) +
+          Math.abs(rawLum - tplRawLum[zs * tplSize + x]);
+
+        // 1) Warm golden/tan sandy beach (relaxed slightly vs desert rule so real coastal beaches match)
+        const isWarmSand =
+          rawLum > 128 &&
+          rawR > rawG + 5 &&
+          rawG > rawB + 9 &&
+          sat > 0.12 &&
+          nExg < 0.055 &&
+          slopeDeg < 8.0;
+
+        // 2) Smooth pale chalky/beige sand or dried lakebed mudflat (NOT fractured high-contrast limestone)
+        const xw2 = Math.max(0, x - 2);
+        const xe2 = Math.min(tplSize - 1, x + 2);
+        const zn2 = Math.max(0, z - 2);
+        const zs2 = Math.min(tplSize - 1, z + 2);
+        const localVar2 = Math.max(
+          Math.abs(rawLum - tplRawLum[row + xw2]),
+          Math.abs(rawLum - tplRawLum[row + xe2]),
+          Math.abs(rawLum - tplRawLum[zn2 * tplSize + x]),
+          Math.abs(rawLum - tplRawLum[zs2 * tplSize + x]),
+        );
+        const isSmoothChalkySandOrSilt =
+          slopeDeg < 7.0 &&
+          nExg < 0.05 &&
+          nGB < 0.095 &&
+          sat < 0.25 &&
+          rawLum >= 108 &&
+          rawLum <= 228 &&
+          rawR >= rawB - 4 &&
+          rawG >= rawB - 2 &&
+          rawStd < 8.5 &&
+          localVar * 0.5 < 10.5 &&
+          localVar2 < 18;
+
+        // 3) Inland warm-lake wet silt / dark dried mudflat / shallow shoreline sandbar
+        const isInlandLakeSilt =
+          nearInland &&
+          isWarmLat &&
+          slopeDeg < 6.5 &&
+          nExg >= -0.05 &&
+          nExg < 0.075 &&
+          rawLum >= 64 &&
+          rawLum <= 226 &&
+          sat < 0.30 &&
+          rawStd < 14.5;
+
+        // 4) Real-life marsh/reed fringe hugging a flat warm lake or lagoon shoreline
+        const adjTurquoise =
+          rawTurquoiseFlag[row + xw] === 1 ||
+          rawTurquoiseFlag[row + xe] === 1 ||
+          rawTurquoiseFlag[zn * tplSize + x] === 1 ||
+          rawTurquoiseFlag[zs * tplSize + x] === 1;
+        const isWarmMarshEdge =
+          isWarmLat &&
+          dAny <= 4 &&
+          slopeDeg < 5.0 &&
+          nExg > 0.055 &&
+          rawLum >= 52 &&
+          rawLum <= 134 &&
+          rawStd < 12.0 &&
+          (nearInland || adjTurquoise);
+
+        if (isWarmSand || isSmoothChalkySandOrSilt || isInlandLakeSilt || isWarmMarshEdge) {
+          sandyMudBeachMask[idx] = 1;
+        }
+      }
+    }
+  }
+
   // 5e. Classify pixels: confirmed ocean -> BIOME_WATER, isolated inland water -> UNKNOWN
   //     (matching existing hydrology-owned inland water contract), roads/buildings -> UNKNOWN, else land.
   for (let z = 0; z < tplSize; z++) {
@@ -1468,5 +1635,6 @@ export function buildBiomeAndColorTemplate(
     oceanMask,
     coastalShallowMask,
     inlandWaterMask,
+    sandyMudBeachMask,
   };
 }

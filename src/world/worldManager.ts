@@ -81,7 +81,7 @@ export class WorldManager {
     this.clock = new GameClock(cfg.DEFAULT_START_HOUR, new Date(), cfg.DEFAULT_TIME_SCALE_INDEX);
     this.weather = new WeatherSystem(cfg.CLOUD_COVERAGE);
     this.sky = new SkySystem(scene, tex.sky);
-    this.vegetation = new VegetationSystem(scene, tex.foliage, tex.bark, sampler, cfg);
+    this.vegetation = new VegetationSystem(scene, tex.foliage, tex.bark, sampler, cfg, tex.props.boulder);
     this.bakedTrees = new BakedTreeRenderer(scene, tex.foliage, tex.bark, sampler);
     this.vegetation.setTreeObstacleProvider((px, pz, rad, out) => {
       if (this.bakedTrees.hasBakedMap()) {

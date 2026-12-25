@@ -16,6 +16,7 @@ import {
   BANK_REEDS,
   BANK_ROCK,
   BANK_SAND,
+  BANK_SANDY_MUD,
   BIOME_FOREST,
   BIOME_GRASS,
   BIOME_ROCK,
@@ -934,6 +935,7 @@ export function getBiomeViewColor(
   }
   if (bankWeight01 > 0.34) {
     if (bank === BANK_SAND) return [192, 178, 132];
+    if (bank === BANK_SANDY_MUD) return [196, 190, 168];
     if (bank === BANK_ROCK) return [178, 178, 170];
     if (bank === BANK_GRAVEL) return [158, 160, 154];
     if (bank === BANK_MUD) return [96, 92, 72];
@@ -1586,7 +1588,7 @@ export function computeMapEcology(opts: {
         wDist[i] >= 6 * scale &&
         bankWArr[i] <= 42 &&
         !(
-          (bankArr[i] === BANK_ROCK || bankArr[i] === BANK_GRAVEL || bankArr[i] === BANK_SAND) &&
+          (bankArr[i] === BANK_ROCK || bankArr[i] === BANK_GRAVEL || bankArr[i] === BANK_SAND || bankArr[i] === BANK_SANDY_MUD) &&
           wDist[i] < 105
         ) &&
         elevArr[i] < localTl &&

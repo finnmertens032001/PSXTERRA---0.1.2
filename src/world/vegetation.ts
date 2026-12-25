@@ -524,6 +524,7 @@ export function buildMossCushionGeometry(): THREE.BufferGeometry {
 export function buildLowPolyBoulderGeometry(): THREE.BufferGeometry {
   const segs = 7;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const colors: number[] = [];
   const basePts: Array<[number, number, number]> = [];
   const midPts: Array<[number, number, number]> = [];
@@ -543,33 +544,43 @@ export function buildLowPolyBoulderGeometry(): THREE.BufferGeometry {
     p0: [number, number, number],
     p1: [number, number, number],
     p2: [number, number, number],
+    uv0: [number, number],
+    uv1: [number, number],
+    uv2: [number, number],
     c0: [number, number, number],
     c1: [number, number, number],
     c2: [number, number, number],
   ) => {
     positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    uvs.push(uv0[0], uv0[1], uv1[0], uv1[1], uv2[0], uv2[1]);
     colors.push(c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], c2[0], c2[1], c2[2]);
   };
 
-  // Cool muted grey-lavender rock tones inspired by ref clearing boulders with darker grounded base
-  const cTop: [number, number, number] = [0.64, 0.60, 0.65];
-  const cMid: [number, number, number] = [0.50, 0.48, 0.53];
-  const cBase: [number, number, number] = [0.28, 0.30, 0.27];
+  // Subtle AO & per-face stone tint (keeps PS1 boulder texture crisp without crushing brightness)
+  const cTop: [number, number, number] = [1.0, 0.99, 0.97];
+  const cMid: [number, number, number] = [0.92, 0.91, 0.90];
+  const cBase: [number, number, number] = [0.56, 0.58, 0.54];
+  const topCapUv = (p: [number, number, number]): [number, number] => [0.5 + p[0] * 1.05, 0.74 + p[2] * 0.65];
 
   for (let i = 0; i < segs; i++) {
     const j = (i + 1) % segs;
-    const shade = 0.90 + Math.sin(i * 2.1 + 0.5) * 0.10;
+    const u0 = i / segs;
+    const u1 = (i + 1) / segs;
+    const vMid0 = 0.56 + (midPts[i][1] - 0.44) * 0.45;
+    const vMid1 = 0.56 + (midPts[j][1] - 0.44) * 0.45;
+    const shade = 0.92 + Math.sin(i * 2.1 + 0.5) * 0.08;
     const cm0: [number, number, number] = [cMid[0] * shade, cMid[1] * shade, cMid[2] * shade];
     const cm1: [number, number, number] = [cMid[0] * (shade * 0.96), cMid[1] * (shade * 0.96), cMid[2] * (shade * 0.96)];
-    // Cap fan (CCW from above)
-    pushTri(topPt, midPts[j], midPts[i], cTop, cm1, cm0);
-    // Side skirt (deep into ground)
-    pushTri(midPts[i], midPts[j], basePts[j], cm0, cm1, cBase);
-    pushTri(midPts[i], basePts[j], basePts[i], cm0, cBase, cBase);
+    // Cap fan (CCW from above) with planar crown UV into mossy/weathered upper stone region
+    pushTri(topPt, midPts[j], midPts[i], topCapUv(topPt), topCapUv(midPts[j]), topCapUv(midPts[i]), cTop, cm1, cm0);
+    // Side skirt (deep into ground) with seamless cylindrical UV around perimeter
+    pushTri(midPts[i], midPts[j], basePts[j], [u0, vMid0], [u1, vMid1], [u1, 0.04], cm0, cm1, cBase);
+    pushTri(midPts[i], basePts[j], basePts[i], [u0, vMid0], [u1, 0.04], [u0, 0.04], cm0, cBase, cBase);
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
@@ -801,25 +812,13 @@ export function buildTallSnagStumpGeometry(): THREE.BufferGeometry {
 
 const BAYER_GLSL = `
 float bayer4Threshold(vec2 fragCoord) {
-  int x = int(mod(fragCoord.x, 4.0));
-  int y = int(mod(fragCoord.y, 4.0));
-  int idx = x + y * 4;
-  if (idx == 0) return 0.0 / 16.0;
-  if (idx == 1) return 8.0 / 16.0;
-  if (idx == 2) return 2.0 / 16.0;
-  if (idx == 3) return 10.0 / 16.0;
-  if (idx == 4) return 12.0 / 16.0;
-  if (idx == 5) return 4.0 / 16.0;
-  if (idx == 6) return 14.0 / 16.0;
-  if (idx == 7) return 6.0 / 16.0;
-  if (idx == 8) return 3.0 / 16.0;
-  if (idx == 9) return 11.0 / 16.0;
-  if (idx == 10) return 1.0 / 16.0;
-  if (idx == 11) return 9.0 / 16.0;
-  if (idx == 12) return 15.0 / 16.0;
-  if (idx == 13) return 7.0 / 16.0;
-  if (idx == 14) return 13.0 / 16.0;
-  return 5.0 / 16.0;
+  vec2 c = floor(mod(fragCoord, 4.0));
+  float x0 = mod(c.x, 2.0);
+  float x1 = floor(c.x * 0.5);
+  float y0 = mod(c.y, 2.0);
+  float y1 = floor(c.y * 0.5);
+  float b = abs(x0 - y0) * 8.0 + y0 * 4.0 + abs(x1 - y1) * 2.0 + y1;
+  return b * 0.0625;
 }
 `;
 
@@ -841,7 +840,7 @@ function makeFoliageBandMaterial(
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
-    `psx-veg-v10-${fadeMode}-${swayAmp.toFixed(3)}-${leafFlutterAmp.toFixed(3)}-${isDeciduous ? 'd' : 'e'}`;
+    `psx-veg-v11-${fadeMode}-${swayAmp.toFixed(3)}-${leafFlutterAmp.toFixed(3)}-${isDeciduous ? 'd' : 'e'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -876,8 +875,13 @@ function makeFoliageBandMaterial(
         uniform vec2 uWindDir;
         uniform float uWindStrength;
         uniform float uSwayAmp;
+        uniform vec3 uCameraPos;
+        uniform float uNearRadius;
+        uniform float uGroundRadius;
+        uniform float uMicroRadius;
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
+        varying float vCamDist;
         ${isGroundCard ? 'varying float vVegLocalV;' : ''}
         ${hasLeafFlutter ? 'varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}`,
       )
@@ -885,23 +889,40 @@ function makeFoliageBandMaterial(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vInstJitter = 0.0;
+        vCamDist = 0.0;
+        bool _vgCulled = false;
         ${isGroundCard ? 'vVegLocalV = uv.y;' : ''}
         ${hasLeafFlutter ? 'vVegQuadUv = uv; vVegInstXZ = vec2(0.0);' : ''}
         #ifdef USE_INSTANCING
-          vInstJitter = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
-          ${hasLeafFlutter ? 'vVegInstXZ = instanceMatrix[3].xz;' : ''}
+          vec2 _vgInstXZ = instanceMatrix[3].xz;
+          vInstJitter = fract(sin(dot(_vgInstXZ, vec2(12.9898, 78.233))) * 43758.5453);
+          vCamDist = length(_vgInstXZ - uCameraPos.xz);
+          ${
+            fadeMode === 'micro'
+              ? `_vgCulled = vCamDist > uMicroRadius * (0.86 + vInstJitter * 0.18) + 2.0;`
+              : fadeMode === 'shrub'
+                ? `_vgCulled = vCamDist > uGroundRadius * (0.64 + vInstJitter * 0.40) + 2.5;`
+                : `_vgCulled = vCamDist > uNearRadius * 1.04 + 12.0;`
+          }
+          ${hasLeafFlutter ? 'vVegInstXZ = _vgInstXZ;' : ''}
         #endif`,
       )
       .replace(
         '#include <project_vertex>',
         `vec4 wPos4 = vec4(transformed, 1.0);
+        vec4 mvPosition = vec4(0.0, 0.0, 0.0, 1.0);
+        if (_vgCulled) {
+          vVegWorldPos = vec3(0.0);
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        } else {
         #ifdef USE_INSTANCING
           wPos4 = instanceMatrix * wPos4;
         #endif
         ${
           swayAmp > 0
             ? `
-        float _vwWeight = pow(clamp(uv.y, 0.0, 1.0), 1.45);
+        float _vy = clamp(uv.y, 0.0, 1.0);
+        float _vwWeight = _vy * sqrt(_vy);
         if (_vwWeight > 0.001 && uSwayAmp > 0.0001) {
           vec2 _vwInstXZ = wPos4.xz;
           float _vwScaleY = 1.0;
@@ -926,8 +947,9 @@ function makeFoliageBandMaterial(
             : ''
         }
         vVegWorldPos = (modelMatrix * wPos4).xyz;
-        vec4 mvPosition = modelViewMatrix * wPos4;
-        gl_Position = projectionMatrix * mvPosition;`,
+        mvPosition = modelViewMatrix * wPos4;
+        gl_Position = projectionMatrix * mvPosition;
+        }`,
       );
     if (!isTrunk) {
       // Transform rounded crown normals by unit rotation only so tall skinny pines don't squash normal.y
@@ -952,14 +974,14 @@ function makeFoliageBandMaterial(
         `
         : fadeMode === 'micro'
           ? `
-          float camD = length(vVegWorldPos.xz - uCameraPos.xz);
+          float camD = vCamDist;
           float fadeStart = uMicroRadius * (0.62 + vInstJitter * 0.18);
           float fadeEnd = uMicroRadius * (0.86 + vInstJitter * 0.18);
           float fadeVis = 1.0 - smoothstep(fadeStart, fadeEnd, camD);
           if (fadeVis <= bayer4Threshold(gl_FragCoord.xy) + 0.02) discard;
         `
           : `
-          float camD = length(vVegWorldPos.xz - uCameraPos.xz);
+          float camD = vCamDist;
           float fadeStart = uGroundRadius * (0.40 + vInstJitter * 0.36);
           float fadeEnd = uGroundRadius * (0.64 + vInstJitter * 0.40);
           float fadeVis = 1.0 - smoothstep(fadeStart, fadeEnd, camD);
@@ -989,6 +1011,7 @@ function makeFoliageBandMaterial(
         ${hasLeafFlutter ? 'uniform float uWindTime; uniform float uWindStrength; uniform float uLeafFlutterAmp; varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
+        varying float vCamDist;
         ${BAYER_GLSL}`,
       )
       .replace(
@@ -1001,7 +1024,7 @@ function makeFoliageBandMaterial(
               float _vOuterW = smoothstep(0.03, 0.14, abs(vVegQuadUv.x - 0.5)) * smoothstep(0.06, 0.22, vVegQuadUv.y);
               float _vTopW = smoothstep(0.36, 0.88, vVegQuadUv.y);
               float _vLeafReg = (1.0 - _vTrunkCore) * clamp(max(_vOuterW, _vTopW * 0.70), 0.0, 1.0);
-              if (_vLeafReg > 0.02 && uWindStrength > 0.05) {
+              if (_vLeafReg > 0.02 && uWindStrength > 0.05 && vCamDist < 95.0) {
                 float _vwSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.42);
                 float _vlPhase = vVegInstXZ.x * 0.13 + vVegInstXZ.y * 0.17;
                 float _vlWave = sin(vVegInstXZ.x * 0.07 + vVegInstXZ.y * 0.05 - uWindTime * (1.25 + _vwSoft * 0.52));
@@ -1053,8 +1076,8 @@ function makeFoliageBandMaterial(
         ${
           isGroundCard
             ? `
-        // Ground-contact AO at blade base & sunlit lift toward blade tips
-        diffuseColor.rgb *= mix(0.68, 1.12, smoothstep(0.0, 0.85, vVegLocalV));
+        // Ground-contact AO at blade base & muted natural lift toward blade tips (matches ground turf)
+        diffuseColor.rgb *= mix(0.58, 0.96, smoothstep(0.0, 0.85, vVegLocalV));
         // Snowline frosting on grass, wildflowers, ferns & shrubs (heavier on blade tips)
         if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 105.0) {
           float _sElev = smoothstep(uSnowLineM - 95.0, uSnowLineM + 85.0, vVegWorldPos.y);
@@ -1204,7 +1227,8 @@ function makeVegSwayDepthMaterial(
         ${
           swayAmp > 0
             ? `
-        float _vwWeight = pow(clamp(uv.y, 0.0, 1.0), 1.45);
+        float _vy = clamp(uv.y, 0.0, 1.0);
+        float _vwWeight = _vy * sqrt(_vy);
         if (_vwWeight > 0.001 && uSwayAmp > 0.0001) {
           vec2 _vwInstXZ = wPos4.xz;
           float _vwScaleY = 1.0;
@@ -1449,6 +1473,7 @@ export class VegetationSystem {
   private lastPackYaw = Infinity;
   private lastPackPitch = Infinity;
   private packDirty = true;
+  private lastPackedCellSig = '';
   private activeCounts: VegetationCounts = { nearTrees: 0, midClumps: 0, undergrowth: 0 };
 
   constructor(
@@ -1457,6 +1482,7 @@ export class VegetationSystem {
     bark: THREE.Texture,
     sampler: HeightSampler,
     cfg: AppConfig,
+    boulderTex?: THREE.Texture,
   ) {
     this.sampler = sampler;
     this.cfg = cfg;
@@ -1495,7 +1521,8 @@ export class VegetationSystem {
     this.wildflowerMat = makeFoliageBandMaterial(foliage.wildflower, this.uniforms, 0.115, 'micro');
     this.wildflowerCoolMat = makeFoliageBandMaterial(foliage.wildflowerCool, this.uniforms, 0.105, 'micro');
     this.stoneMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
+      color: 0xefefef,
+      map: boulderTex ?? null,
       vertexColors: true,
       flatShading: true,
     });
@@ -1852,6 +1879,7 @@ export class VegetationSystem {
     this.buildQueue.length = 0;
     this.buildQueuedKeys.clear();
     this.lastScanX = Infinity;
+    this.lastPackedCellSig = '';
     this.packDirty = true;
   }
 
@@ -2207,29 +2235,29 @@ export class VegetationSystem {
 
     const pushTint = (arr: number[], inst: ForestInstance, warmShift = 0): void => {
       const n = hash2D(Math.round(inst.wx * 3), Math.round(inst.wz * 3), 9923);
-      const b = 0.88 + n * 0.24;
-      let r = b + warmShift * 0.08 + (n - 0.5) * 0.06;
-      let g = b + (0.5 - n) * 0.05;
+      const b = 0.86 + n * 0.20;
+      let r = b + warmShift * 0.08 + (n - 0.5) * 0.05;
+      let g = b + (0.5 - n) * 0.04;
       let bl = b - warmShift * 0.06;
 
       // Environment, biome, canopy shade, moisture, altitude & snow frosting per instance
       const shade = inst.shade ?? 0;
       if (shade > 0.12) {
-        const s = clamp((shade - 0.12) / 0.72, 0, 1);
+        const s = clamp((shade - 0.12) / 0.70, 0, 1);
         r *= lerp(1.0, 0.58, s);
-        g *= lerp(1.0, 0.76, s);
-        bl *= lerp(1.0, 0.68, s);
+        g *= lerp(1.0, 0.56, s);
+        bl *= lerp(1.0, 0.52, s);
       }
       const moist = inst.moisture ?? 0.52;
       if (moist > 0.62) {
         const w = clamp((moist - 0.62) / 0.34, 0, 1);
         r *= lerp(1.0, 0.84, w);
-        g *= lerp(1.0, 0.98, w);
-        bl *= lerp(1.0, 1.08, w);
+        g *= lerp(1.0, 0.96, w);
+        bl *= lerp(1.0, 1.06, w);
       } else if (moist < 0.42) {
         const d = clamp((0.42 - moist) / 0.30, 0, 1);
-        r *= lerp(1.0, 1.12, d);
-        g *= lerp(1.0, 1.00, d);
+        r *= lerp(1.0, 1.10, d);
+        g *= lerp(1.0, 0.98, d);
         bl *= lerp(1.0, 0.78, d);
       }
       const altR = inst.altRatio ?? 0.25;
@@ -2246,7 +2274,7 @@ export class VegetationSystem {
         g = lerp(g, 0.97, f);
         bl = lerp(bl, 1.08, f);
       }
-      arr.push(clamp(r, 0.42, 1.22), clamp(g, 0.48, 1.22), clamp(bl, 0.44, 1.18));
+      arr.push(clamp(r, 0.36, 1.14), clamp(g, 0.36, 1.12), clamp(bl, 0.34, 1.12));
     };
 
     for (let i = 0; i < instances.length; i++) {
@@ -2847,7 +2875,37 @@ export class VegetationSystem {
     }
   }
 
-  private packVisibleInstances(camera: THREE.Camera, px: number, pz: number): void {
+  private packVisibleInstances(camera: THREE.Camera, px: number, pz: number, forcePack = false): void {
+    camera.updateMatrixWorld();
+    _projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    _frustum.setFromProjectionMatrix(_projScreen);
+
+    const streamR = this.undergrowthOnly ? this.getEffectiveGroundRadius() + 8 : this.getEffectiveNearRadius();
+    const maxNearTrees = this.cfg.MAX_NEAR_TREES;
+
+    // Order near cells nearest-first so instance cap keeps the closest canopy & ground cover crisp
+    const visibleNear: Array<{ cell: CachedCell; distSq: number }> = [];
+    for (const c of this.nearCells.values()) {
+      const dx = c.cx - px;
+      const dz = c.cz - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > (streamR + NEAR_CELL_M * 0.85) ** 2) continue;
+      if (dSq > 64 * 64) {
+        _sphere.set(_pos.set(c.cx, c.cy, c.cz), c.radius);
+        if (!_frustum.intersectsSphere(_sphere)) continue;
+      }
+      visibleNear.push({ cell: c, distSq: dSq });
+    }
+    visibleNear.sort((a, b) => a.distSq - b.distSq);
+
+    // Skip copying/re-uploading tens of thousands of instance matrices when the visible cell set is unchanged
+    let cellSig = `${visibleNear.length}`;
+    for (let i = 0; i < visibleNear.length; i++) {
+      cellSig += `|${visibleNear[i].cell.key}`;
+    }
+    if (!forcePack && cellSig === this.lastPackedCellSig) return;
+    this.lastPackedCellSig = cellSig;
+
     this.resetBucket(this.nearConifers);
     this.resetBucket(this.nearBroads);
     this.resetBucket(this.nearBirches);
@@ -2903,28 +2961,6 @@ export class VegetationSystem {
     this.resetBucket(this.nearHardyWhiteFlowers);
     this.resetBucket(this.nearSnowStones);
     this.resetBucket(this.nearSnowJunipers);
-
-    camera.updateMatrixWorld();
-    _projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    _frustum.setFromProjectionMatrix(_projScreen);
-
-    const streamR = this.undergrowthOnly ? this.getEffectiveGroundRadius() + 8 : this.getEffectiveNearRadius();
-    const maxNearTrees = this.cfg.MAX_NEAR_TREES;
-
-    // Order near cells nearest-first so instance cap keeps the closest canopy & ground cover crisp
-    const visibleNear: Array<{ cell: CachedCell; distSq: number }> = [];
-    for (const c of this.nearCells.values()) {
-      const dx = c.cx - px;
-      const dz = c.cz - pz;
-      const dSq = dx * dx + dz * dz;
-      if (dSq > (streamR + NEAR_CELL_M * 0.85) ** 2) continue;
-      if (dSq > 64 * 64) {
-        _sphere.set(_pos.set(c.cx, c.cy, c.cz), c.radius);
-        if (!_frustum.intersectsSphere(_sphere)) continue;
-      }
-      visibleNear.push({ cell: c, distSq: dSq });
-    }
-    visibleNear.sort((a, b) => a.distSq - b.distSq);
 
     let nearUsed = 0;
     let undergrowthUsed = 0;
@@ -3104,7 +3140,7 @@ export class VegetationSystem {
     const camMoved = !Number.isFinite(this.lastPackX) ? Infinity : Math.hypot(px - this.lastPackX, pz - this.lastPackZ);
     const camTurned = Math.abs(yaw - this.lastPackYaw) + Math.abs(pitch - this.lastPackPitch);
     if (this.packDirty || camMoved > 1.5 || camTurned > 0.03) {
-      this.packVisibleInstances(camera, px, pz);
+      this.packVisibleInstances(camera, px, pz, this.packDirty);
       this.packDirty = false;
       this.lastPackX = px;
       this.lastPackZ = pz;

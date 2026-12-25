@@ -40,7 +40,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v23-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}`;
+    `psx-biome-terrain-v26-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -396,6 +396,15 @@ export function createBiomeTerrainMaterial(
             vec3 m = sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.0);
             return mix(m, g * vec3(0.95, 1.06, 0.72), 0.62);
           }
+          if (k == 6) {
+            // Wide pale bleached sand & Voronoi-cracked dried lakebed mudflat (warm/Balaton-style shore)
+            vec3 sA = sampleExtraGround(vec2(0.0, 0.5), tileUv * 1.05);
+            vec3 sB = sampleExtraGround(vec2(0.0, 0.5), rotUv * 1.35);
+            vec3 mA = sampleExtraGround(vec2(0.0, 0.0), tileUv * 0.92);
+            float patchM = sin(wp.x * 0.036 + cos(wp.y * 0.031)) * 0.5 + 0.5;
+            vec3 sandBase = mix(sA, sB, 0.42);
+            return mix(sandBase, mA, smoothstep(0.42, 0.82, patchM) * 0.44);
+          }
           return sampleExtraGround(vec2(0.0, 0.5), tileUv);
         }`,
       )
@@ -418,10 +427,11 @@ export function createBiomeTerrainMaterial(
         vec2 bk10 = texture2D(uBiomeBankMap, buv10).gb;
         vec2 bk01 = texture2D(uBiomeBankMap, buv01).gb;
         vec2 bk11 = texture2D(uBiomeBankMap, buv11).gb;
-        float w00 = (1.0 - bf.x) * (1.0 - bf.y) * bk00.g;
-        float w10 = bf.x * (1.0 - bf.y) * bk10.g;
-        float w01 = (1.0 - bf.x) * bf.y * bk01.g;
-        float w11 = bf.x * bf.y * bk11.g;
+        vec2 bfs = bf * bf * (3.0 - 2.0 * bf);
+        float w00 = (1.0 - bfs.x) * (1.0 - bfs.y) * bk00.g;
+        float w10 = bfs.x * (1.0 - bfs.y) * bk10.g;
+        float w01 = (1.0 - bfs.x) * bfs.y * bk01.g;
+        float w11 = bfs.x * bfs.y * bk11.g;
         float bW = w00 + w10 + w01 + w11;
 
         // Gentle organic domain warp ONLY away from water banks (eliminates the old 95 m shift
@@ -574,59 +584,111 @@ export function createBiomeTerrainMaterial(
 
         // Distance-based organic shoreline transition:
         // - Stony/rocky coasts: dark wet waterline limestone -> bleached pale fractured rock & pebbles -> Bayer-dithered scrub edge (no brown mud!)
+        // - Sandy/muddy warm coasts & lakes: wet silt waterline -> pale bleached sand -> cracked dried mudflat -> damp marsh-grass rim
         // - River/wetland banks: water -> wet mud/sand -> damp soil/reeds -> wet grass -> meadow
         if (bW > 0.005) {
           vec3 bSum = vec3(0.0);
           float wStony = 0.0;
+          float wSandyMud = 0.0;
           if (w00 > 0.002) {
             bSum += sampleBankColor(bk00.r, tileUv, wp) * w00;
             int k00 = int(floor(bk00.r * 255.0 + 0.5));
             if (k00 == 1 || k00 == 4) wStony += w00;
+            if (k00 == 6) wSandyMud += w00;
           }
           if (w10 > 0.002) {
             bSum += sampleBankColor(bk10.r, tileUv, wp) * w10;
             int k10 = int(floor(bk10.r * 255.0 + 0.5));
             if (k10 == 1 || k10 == 4) wStony += w10;
+            if (k10 == 6) wSandyMud += w10;
           }
           if (w01 > 0.002) {
             bSum += sampleBankColor(bk01.r, tileUv, wp) * w01;
             int k01 = int(floor(bk01.r * 255.0 + 0.5));
             if (k01 == 1 || k01 == 4) wStony += w01;
+            if (k01 == 6) wSandyMud += w01;
           }
           if (w11 > 0.002) {
             bSum += sampleBankColor(bk11.r, tileUv, wp) * w11;
             int k11 = int(floor(bk11.r * 255.0 + 0.5));
             if (k11 == 1 || k11 == 4) wStony += w11;
+            if (k11 == 6) wSandyMud += w11;
           }
           vec3 bCol = bSum / max(0.001, bW);
-          float stonyShare = clamp(wStony / max(0.001, bW), 0.0, 1.0);
+          float wRawS = clamp(wSandyMud / max(0.001, bW), 0.0, 1.0);
+          float wRawR = clamp(wStony / max(0.001, bW), 0.0, 1.0);
+          float wRawO = max(0.0, 1.0 - wRawS - wRawR);
+          // Organic transition wobble strictly inside mixed zones (0 at pure boundaries) so bank types never meet along a straight line
+          float shareNoise = (sPatchA - 0.5) * 0.16 + (sPatchB - 0.5) * 0.10;
+          float sW = wRawS > 0.001 ? clamp(wRawS + shareNoise * wRawS * (1.0 - wRawS) * 2.4, 0.0, 1.0) : 0.0;
+          float rW = wRawR > 0.001 ? clamp(wRawR - shareNoise * wRawR * (1.0 - wRawR) * 2.4, 0.0, 1.0) : 0.0;
+          float oW = wRawO;
+          float wNorm = max(0.001, sW + rW + oW);
+          float sandyMudShare = sW / wNorm;
+          float stonyShare = rW / wNorm;
+          float otherShare = oW / wNorm;
+
           // Organic transition width variation along shoreline so edges are never uniform ruler-lines
           float widthVar = mix(0.76, 1.32, sPatchA * 0.65 + sPatchB * 0.35);
           float bShaped = clamp(bW * widthVar, 0.0, 1.0);
-          float dampHalo = smoothstep(0.02, 0.42, bShaped);
           float wetEdge = smoothstep(0.68, 1.0, bW);
+          float dithShore = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.14 * (1.0 - smoothstep(90.0, 230.0, camDist));
+          float bankEnv = smoothstep(0.005, 0.075, bW);
 
-          if (stonyShare > 0.35) {
-            float dithShore = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.14 * (1.0 - smoothstep(90.0, 220.0, camDist));
-            float stonyCore = smoothstep(0.08, 0.56, bShaped + (sPatchB - 0.5) * 0.16 + dithShore);
-            float dryScrubHalo = smoothstep(0.02, 0.34, bShaped + dithShore * 0.6);
-            // Dry weathered olive-grey scrub & stone transition (never dark brown mud)
-            vec3 scrubStoneTint = mix(col * vec3(0.86, 0.89, 0.78), bCol * vec3(0.96, 0.95, 0.90), 0.58);
-            col = mix(col, scrubStoneTint, dryScrubHalo * 0.72 * stonyShare);
+          vec3 baseCol = col;
+          vec3 blendedCol = vec3(0.0);
+
+          if (sandyMudShare > 0.004) {
+            // 4-zone sandy/muddy lake & coastal flat (Tihany / Balaton style) with PS1 Bayer dithering
+            float zNoise = (sPatchB - 0.5) * 0.18 + (sPatchA - 0.5) * 0.12 + dithShore;
+            vec3 sandPale = sampleExtraGround(vec2(0.0, 0.5), tileUv * 1.02) * vec3(1.04, 1.02, 0.96);
+            vec3 sandRot = sampleExtraGround(vec2(0.0, 0.5), rotSurf * 0.058 + vec2(0.27, 0.61));
+            sandPale = mix(sandPale, sandRot, 0.38);
+            vec3 crackedMud = sampleExtraGround(vec2(0.0, 0.0), tileUv * 0.94);
+            // Zone 1: Wet darker greyish-ochre silt/sand hugging waterline
+            float wetSiltW = smoothstep(0.70, 0.96, bW + zNoise * 0.35);
+            vec3 wetSiltCol = mix(sandPale, crackedMud, 0.45) * vec3(0.66, 0.66, 0.60);
+            // Zone 2: Pale bleached sandy/silty lower flat
+            vec3 shoreFlat = mix(sandPale, crackedMud * vec3(1.02, 1.00, 0.94), smoothstep(0.32, 0.74, sPatchA) * 0.28);
+            // Zone 3: Cracked pale-grey dried mudflat patches mixed with bleached sand
+            float mudPatchW = smoothstep(0.58, 0.34, bShaped + zNoise * 0.4) * smoothstep(0.12, 0.30, bShaped + zNoise * 0.4);
+            float mudBreak = smoothstep(0.28, 0.76, sPatchA * 0.6 + sPatchB * 0.4);
+            shoreFlat = mix(shoreFlat, crackedMud, mudPatchW * mix(0.35, 0.88, mudBreak));
+            // Combine wet waterline over lower/upper sand-mud flat
+            shoreFlat = mix(shoreFlat, wetSiltCol, wetSiltW);
+            // Zone 4: Blend sand/mudflat directly into natural underlying terrain (no synthetic green rim stripe or mound rings)
+            float edgeNoise = (sPatchB - 0.5) * 0.34 + (sPatchA - 0.5) * 0.26 + dithShore * 0.9;
+            float sandCover = smoothstep(0.04, 0.42, bShaped + edgeNoise * 0.55);
+            vec3 colSandy = mix(baseCol, shoreFlat, sandCover);
+            blendedCol += colSandy * sandyMudShare;
+          }
+
+          if (stonyShare > 0.004) {
+            float stonyCore = smoothstep(0.06, 0.58, bShaped + (sPatchB - 0.5) * 0.18 + dithShore);
+            float dryScrubHalo = smoothstep(0.02, 0.36, bShaped + (sPatchA - 0.5) * 0.10 + dithShore * 0.6);
+            // Neutral weathered grey-tan stone transition (never injects green stripes across rock/sand)
+            vec3 scrubStoneTint = mix(baseCol * vec3(0.92, 0.91, 0.88), bCol * vec3(0.98, 0.97, 0.93), 0.58);
+            vec3 colStony = mix(baseCol, scrubStoneTint, dryScrubHalo * 0.72);
             // Keep inland dry rock bright sun-bleached limestone; darken only right at wet waterline
             float rockShelfVar = 0.90 + sPatchA * 0.20;
             vec3 stonyCol = bCol * rockShelfVar * mix(vec3(1.06, 1.05, 1.02), vec3(0.64, 0.68, 0.70), wetEdge);
-            // Blend rocky edge crisply with subtle organic PS1 pixel grit
-            col = mix(col, stonyCol, stonyCore);
-          } else {
-            float shoreCore = smoothstep(0.18, 0.78, bShaped);
-            // Outer lush wet-grass / damp soil rim bridging seamlessly into meadow or forest
-            vec3 dampSoilTint = mix(col * vec3(0.76, 0.88, 0.68), bCol * vec3(0.92, 0.90, 0.82), 0.34);
-            col = mix(col, dampSoilTint, dampHalo * 0.68);
-            // Inner wet sand / mud / reed shoreline
-            bCol *= mix(1.0, 0.86, wetEdge);
-            col = mix(col, bCol, shoreCore);
+            colStony = mix(colStony, stonyCol, stonyCore);
+            blendedCol += colStony * stonyShare;
           }
+
+          if (otherShare > 0.004) {
+            float dampHalo = smoothstep(0.02, 0.44, bShaped + (sPatchA - 0.5) * 0.14 + dithShore * 0.55);
+            float shoreCore = smoothstep(0.14, 0.78, bShaped + (sPatchB - 0.5) * 0.18 + dithShore * 0.85);
+            // Neutral damp earth transition (no green contour tint across bare sand/soil)
+            vec3 dampSoilTint = mix(baseCol * 0.86, bCol * 0.94, 0.38);
+            vec3 colOther = mix(baseCol, dampSoilTint, dampHalo * 0.62);
+            // Inner wet sand / mud / reed shoreline
+            vec3 bColWet = bCol * mix(1.0, 0.86, wetEdge);
+            colOther = mix(colOther, bColWet, shoreCore);
+            blendedCol += colOther * otherShare;
+          }
+
+          col = mix(baseCol, blendedCol, bankEnv);
         }
 
         // Side-projected cracked cliff rock on steep slopes (suppressed on gentle natural riverbanks)
@@ -670,8 +732,9 @@ export function createBiomeTerrainMaterial(
           vec4 wd = texture2D(uWaterDepthMap, worldUv);
           float seaDepthM = wd.r * 40.0;
           float isOceanBed = wd.g;
-          if (seaDepthM > 0.05) {
-            float wetBlend = smoothstep(0.05, 0.75, seaDepthM);
+          float isSandyMudBed = wd.b;
+          if (seaDepthM > 0.04) {
+            float wetBlend = smoothstep(0.04, 0.90, seaDepthM + (sPatchB - 0.5) * 0.18);
             float midSandW = smoothstep(2.2, 5.4, seaDepthM) * (1.0 - smoothstep(8.2, 13.5, seaDepthM));
             float deepMudW = smoothstep(7.2, 14.5, seaDepthM);
             float rockOutcrop = smoothstep(0.14, 0.34, slope) + smoothstep(0.68, 0.92, sPatchA * 0.65 + sPatchB * 0.35) * 0.65;
@@ -692,6 +755,13 @@ export function createBiomeTerrainMaterial(
             vec3 bedCol = mix(shallowBed, bedSand, midSandW * mix(0.82, 0.55, isOceanBed * 0.3));
             bedCol = mix(bedCol, bedMud, deepMudW);
             bedCol = mix(bedCol, bedRock * 0.78, rockOutcrop * (0.45 + 0.35 * (1.0 - deepMudW)));
+
+            if (isSandyMudBed > 0.08) {
+              // Pale sunlit rippled sand/silt bar across shallow warm lake & coastal beds (Balaton look)
+              float barMask = smoothstep(0.08, 0.72, isSandyMudBed + (sPatchA - 0.5) * 0.14) * (1.0 - smoothstep(2.4, 4.8, seaDepthM));
+              vec3 paleBar = mix(bedSand * vec3(1.10, 1.08, 0.98), bedMud * vec3(1.12, 1.12, 1.00), smoothstep(0.5, 0.9, sPatchA) * 0.25);
+              bedCol = mix(bedCol, paleBar, barMask * 0.88);
+            }
 
             col = mix(col, bedCol, wetBlend);
 

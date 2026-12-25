@@ -50,7 +50,7 @@ function makeValleyWithBasins(
 }
 
 describe('Automatic natural hydrology & water generation', () => {
-  it('generates natural rivers by default (DEFAULT_MAP_SLIDERS) without manual edits', () => {
+  it('generates natural rivers when autoRivers is enabled without manual edits', () => {
     const aSize = 48;
     const aSpan = 20000;
     const rawDem = makeValleyWithBasins(aSize, aSpan, {
@@ -80,7 +80,7 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       180,
       620,
-      { ...DEFAULT_MAP_SLIDERS },
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true },
     );
 
     expect(res.rivers.length).toBeGreaterThan(0);
@@ -136,7 +136,7 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       250,
       360,
-      { ...DEFAULT_MAP_SLIDERS },
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true },
     );
     expect(res.rivers.length + res.lakes.length).toBeGreaterThan(0);
     expect(res.waterTiles?.length ?? 0).toBeGreaterThan(0);
@@ -208,7 +208,7 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       410,
       430,
-      { ...DEFAULT_MAP_SLIDERS },
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true },
     );
 
     expect(res.lakes.length).toBeGreaterThanOrEqual(2);
@@ -284,7 +284,7 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       minElev: 485,
       maxElev: 515,
-      sliders: { ...DEFAULT_MAP_SLIDERS },
+      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true },
       rivers: [],
       existingLakes: [],
     });

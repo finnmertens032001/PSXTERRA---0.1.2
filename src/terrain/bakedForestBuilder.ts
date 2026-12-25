@@ -53,6 +53,7 @@ import {
   BANK_REEDS,
   BANK_ROCK,
   BANK_SAND,
+  BANK_SANDY_MUD,
   BIOME_FOREST,
   BIOME_GRASS,
   BIOME_SOIL,
@@ -288,22 +289,26 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
       const shoreWobble =
         (fbm2D(wx * 0.013, wz * 0.013, 2, seed + 6143) - 0.5) * 8.0 +
         (fbm2D(wx * 0.031, wz * 0.031, 2, seed + 7919) - 0.5) * 4.0;
-      const isMoistBank = bank === BANK_MUD || bank === BANK_REEDS || bank === BANK_SAND;
+      const isSandyMudShore = bank === BANK_SANDY_MUD;
+      const isMoistBank = bank === BANK_MUD || bank === BANK_REEDS || bank === BANK_SAND || isSandyMudShore;
       const isRiparianForest = fType === FOREST_TYPE_WETLAND || fType === FOREST_TYPE_RIPARIAN;
 
       // Sparse riparian willow/alder/birch fringe along moist river/lake/pond banks
+      // (pushed well behind the wide open sand/mudflat & reed belt on BANK_SANDY_MUD)
+      const ripMinSdf = (isSandyMudShore ? 26.0 : 4.2) + shoreWobble * 0.25;
+      const ripMaxSdf = (isSandyMudShore ? 56.0 : 24.0) + shoreWobble * 0.5;
       if (
         Number.isFinite(sdfD) &&
-        sdfD >= 4.2 + shoreWobble * 0.25 &&
-        sdfD <= 24.0 + shoreWobble * 0.5 &&
+        sdfD >= ripMinSdf &&
+        sdfD <= ripMaxSdf &&
         bw > 0 &&
         elev < treeLineM * 0.72 &&
         isMoistBank &&
         ecoEdge < 0.34
       ) {
         const rn = fbm2D(wx * 0.011, wz * 0.011, 2, seed + 6143);
-        const shoreFade = clamp((sdfD - (4.0 + shoreWobble * 0.2)) / 5.5, 0, 1);
-        const outerFade = clamp((25.0 + shoreWobble * 0.5 - sdfD) / 9.0, 0, 1);
+        const shoreFade = clamp((sdfD - (ripMinSdf - 0.2)) / (isSandyMudShore ? 10.0 : 5.5), 0, 1);
+        const outerFade = clamp((ripMaxSdf + 1.0 - sdfD) / (isSandyMudShore ? 14.0 : 9.0), 0, 1);
         const ripGate = shoreFade * outerFade;
         if (rn > 0.44 && ripGate > 0.08) {
           const rd = clamp((rn - 0.44) * 0.82 * ripGate, 0.05, 0.30);
@@ -319,22 +324,24 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
       }
 
       // Smooth organic water-proximity density ramp (replaces hard knife-edge wall around ponds/lakes/rivers)
-      const nearClearM = (isRiparianForest ? 4.2 : 6.2) + shoreWobble * 0.32;
-      const fullForestM = (isRiparianForest ? 13.5 : 22.0) + shoreWobble * 0.65;
+      const nearClearM = (isSandyMudShore ? 28.0 : isRiparianForest ? 4.2 : 6.2) + shoreWobble * (isSandyMudShore ? 0.65 : 0.32);
+      const fullForestM = (isSandyMudShore ? 58.0 : isRiparianForest ? 13.5 : 22.0) + shoreWobble * (isSandyMudShore ? 1.1 : 0.65);
       const sdfRampT = Number.isFinite(sdfD)
         ? clamp((sdfD - nearClearM) / Math.max(4.0, fullForestM - nearClearM), 0, 1)
         : 1.0;
       const sdfDensityMult = sdfRampT * sdfRampT * (3 - 2 * sdfRampT);
       const isStonyShore = bank === BANK_ROCK || bank === BANK_GRAVEL;
-      const bankSoftLimit = isStonyShore ? 82 : isRiparianForest ? 175 : 135;
-      const bankFullLimit = isStonyShore ? 18 : isRiparianForest ? 80 : 48;
+      const bankSoftLimit = isSandyMudShore ? 58 : isStonyShore ? 82 : isRiparianForest ? 175 : 135;
+      const bankFullLimit = isSandyMudShore ? 14 : isStonyShore ? 18 : isRiparianForest ? 80 : 48;
       const bankRampT = clamp((bankSoftLimit - bw) / Math.max(16, bankSoftLimit - bankFullLimit), 0, 1);
       const bankDensityMult = bankRampT * bankRampT * (3 - 2 * bankRampT);
       const waterEdgeMult = Math.min(sdfDensityMult, bankDensityMult);
       if (waterEdgeMult <= 0.01) {
-        // Keep stony/rocky beaches bare; keep reeds/shrubs alive on moist river/marsh aprons
+        // Keep stony/rocky beaches bare; keep reeds/shrubs behind bare sand/mudflat aprons
         if (isStonyShore) {
           shrubDensity[idx] = bw > 95 ? 0 : Math.round(clamp((95 - bw) / 95, 0, 0.22) * 255);
+        } else if (isSandyMudShore) {
+          shrubDensity[idx] = bw > 88 ? 0 : Math.round(clamp((88 - bw) / 88, 0.0, 0.52) * 255);
         } else {
           shrubDensity[idx] = Math.round(clamp(Math.max(0.32, ecoShrub * 0.85), 0.22, 0.82) * 255);
         }

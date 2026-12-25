@@ -700,8 +700,8 @@ function buildGrassTuftTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  // Dense dark emerald base cushion so tufts never look wispy or disconnected from ground
-  ctx.fillStyle = 'rgb(40,92,32)';
+  // Dense dark mossy base cushion so tufts blend cleanly into ground turf
+  ctx.fillStyle = 'rgb(30,54,24)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.80), Math.round(w * 0.84), Math.round(h * 0.20));
   for (let i = 0; i < 38; i++) {
     const r1 = hash1D(i * 19, 1511);
@@ -712,10 +712,10 @@ function buildGrassTuftTexture(): THREE.CanvasTexture {
     const bw = 5 + r1 * 3;
     ctx.fillStyle =
       r1 > 0.72
-        ? 'rgb(138,196,62)'
+        ? 'rgb(84,122,50)'
         : r1 > 0.34
-          ? 'rgb(76,148,48)'
-          : 'rgb(42,98,34)';
+          ? 'rgb(56,94,38)'
+          : 'rgb(34,62,28)';
     ctx.beginPath();
     ctx.moveTo(x0 - bw, h);
     ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.58, x0 + lean, tipY);
@@ -1404,7 +1404,7 @@ function buildTallGrassTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  ctx.fillStyle = 'rgb(38,88,32)';
+  ctx.fillStyle = 'rgb(28,52,24)';
   ctx.fillRect(Math.round(w * 0.06), Math.round(h * 0.74), Math.round(w * 0.88), Math.round(h * 0.26));
   for (let i = 0; i < 42; i++) {
     const r1 = hash1D(i * 23, 2819);
@@ -1415,10 +1415,10 @@ function buildTallGrassTexture(): THREE.CanvasTexture {
     const bw = 4.5 + r1 * 2.8;
     ctx.fillStyle =
       r1 > 0.68
-        ? 'rgb(144,200,66)'
+        ? 'rgb(88,126,52)'
         : r1 > 0.30
-          ? 'rgb(78,150,48)'
-          : 'rgb(42,98,36)';
+          ? 'rgb(58,96,40)'
+          : 'rgb(34,62,28)';
     ctx.beginPath();
     ctx.moveTo(x0 - bw, h);
     ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.46, x0 + lean, tipY);
@@ -1435,8 +1435,8 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  // Soft sunlit emerald/lime grass stems backing the blossoms
-  ctx.fillStyle = 'rgb(40,94,32)';
+  // Muted natural meadow grass stems backing the blossoms
+  ctx.fillStyle = 'rgb(30,56,24)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
   for (let i = 0; i < 30; i++) {
     const r1 = hash1D(i * 19, 3109);
@@ -1444,7 +1444,7 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
     const x0 = w * (0.06 + (i / 29) * 0.88);
     const lean = (r2 - 0.5) * w * 0.32;
     const tipY = h * (0.26 + (1 - r2) * 0.34);
-    ctx.fillStyle = r1 > 0.68 ? 'rgb(138,196,62)' : r1 > 0.30 ? 'rgb(76,144,46)' : 'rgb(42,96,34)';
+    ctx.fillStyle = r1 > 0.68 ? 'rgb(80,116,48)' : r1 > 0.30 ? 'rgb(54,90,38)' : 'rgb(34,60,28)';
     ctx.beginPath();
     ctx.moveTo(x0 - 4.5, h);
     ctx.quadraticCurveTo(x0 + lean * 0.4, h * 0.62, x0 + lean, tipY);
@@ -1461,7 +1461,7 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
     const x0 = w * (0.14 + r1 * 0.72);
     const fx = x0 + (r2 - 0.5) * 16;
     const fy = h * (0.16 + r3 * 0.44);
-    ctx.strokeStyle = 'rgb(78,136,42)';
+    ctx.strokeStyle = 'rgb(52,84,34)';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x0, h);
@@ -1516,7 +1516,7 @@ function buildWildflowerCoolTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  ctx.fillStyle = 'rgb(40,92,34)';
+  ctx.fillStyle = 'rgb(30,54,24)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
   for (let i = 0; i < 28; i++) {
     const r1 = hash1D(i * 23, 3301);
@@ -1524,7 +1524,7 @@ function buildWildflowerCoolTexture(): THREE.CanvasTexture {
     const x0 = w * (0.06 + (i / 27) * 0.88);
     const lean = (r2 - 0.5) * w * 0.30;
     const tipY = h * (0.28 + (1 - r2) * 0.34);
-    ctx.fillStyle = r1 > 0.68 ? 'rgb(130,186,58)' : r1 > 0.30 ? 'rgb(72,138,44)' : 'rgb(40,94,34)';
+    ctx.fillStyle = r1 > 0.68 ? 'rgb(76,112,46)' : r1 > 0.30 ? 'rgb(52,86,36)' : 'rgb(32,58,28)';
     ctx.beginPath();
     ctx.moveTo(x0 - 4.2, h);
     ctx.quadraticCurveTo(x0 + lean * 0.4, h * 0.64, x0 + lean, tipY);
@@ -1539,7 +1539,7 @@ function buildWildflowerCoolTexture(): THREE.CanvasTexture {
     const x0 = w * (0.14 + r1 * 0.72);
     const fx = x0 + (r2 - 0.5) * 15;
     const fy = h * (0.18 + r3 * 0.44);
-    ctx.strokeStyle = 'rgb(72,130,44)';
+    ctx.strokeStyle = 'rgb(50,82,34)';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x0, h);
@@ -1588,7 +1588,7 @@ function buildDryTuftTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  ctx.fillStyle = 'rgb(64,104,38)';
+  ctx.fillStyle = 'rgb(44,64,30)';
   ctx.fillRect(Math.round(w * 0.12), Math.round(h * 0.82), Math.round(w * 0.76), Math.round(h * 0.18));
   for (let i = 0; i < 30; i++) {
     const r1 = hash1D(i * 17, 3511);
@@ -1599,10 +1599,10 @@ function buildDryTuftTexture(): THREE.CanvasTexture {
     const bw = 4.5 + r1 * 2.5;
     ctx.fillStyle =
       r1 > 0.70
-        ? 'rgb(148,186,66)'
+        ? 'rgb(96,120,52)'
         : r1 > 0.36
-          ? 'rgb(106,146,52)'
-          : 'rgb(68,112,40)';
+          ? 'rgb(72,94,40)'
+          : 'rgb(48,68,32)';
     ctx.beginPath();
     ctx.moveTo(x0 - bw, h);
     ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.58, x0 + lean, tipY);
@@ -3520,7 +3520,7 @@ function buildBroadGrassTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  ctx.fillStyle = 'rgb(38,88,32)';
+  ctx.fillStyle = 'rgb(30,54,24)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
   for (let i = 0; i < 24; i++) {
     const r1 = hash1D(i * 19, 6311);
@@ -3534,10 +3534,10 @@ function buildBroadGrassTexture(): THREE.CanvasTexture {
     const bw = 7 + r1 * 3.5;
     ctx.fillStyle =
       r2 > 0.68
-        ? 'rgb(134,190,58)'
+        ? 'rgb(82,118,48)'
         : r2 > 0.32
-          ? 'rgb(72,138,44)'
-          : 'rgb(40,92,34)';
+          ? 'rgb(54,90,38)'
+          : 'rgb(34,60,28)';
     ctx.beginPath();
     ctx.moveTo(bx - bw * 0.5, h);
     ctx.quadraticCurveTo(midX - bw * 0.22, midY, tipX, tipY);

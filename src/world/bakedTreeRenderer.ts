@@ -304,7 +304,7 @@ function makeBakedTierMaterial(
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
-    `psx-baked-tree-v12-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
+    `psx-baked-tree-v13-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -363,7 +363,11 @@ function makeBakedTierMaterial(
           '#include <common>',
           `#include <common>
           uniform vec3 uCameraPos;
-          ${isImpostor ? 'uniform float uBillboardEnd; uniform float uFadeHalf; uniform float uViewEnd;' : ''}
+          ${
+            isImpostor
+              ? 'uniform float uBillboardEnd; uniform float uFadeHalf; uniform float uViewEnd;'
+              : 'uniform float uNearEnd; uniform float uBillboardEnd; uniform float uFadeHalf;'
+          }
           attribute vec4 aTreeInfo;
           attribute float aSnowFrost;
           varying vec4 vTreeInfo;
@@ -435,7 +439,13 @@ function makeBakedTierMaterial(
                    } else {
                      gl_Position = projectionMatrix * mvPosition;
                    }`
-                : 'gl_Position = projectionMatrix * mvPosition;'
+                : `float _bbNear = max(uNearEnd - max(uFadeHalf, 24.0), 0.0);
+                   float _bbFar = uBillboardEnd + max(uFadeHalf, 45.0);
+                   if (toCamLen < _bbNear || toCamLen >= _bbFar) {
+                     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+                   } else {
+                     gl_Position = projectionMatrix * mvPosition;
+                   }`
             }
           #else
             #include <project_vertex>
@@ -451,6 +461,8 @@ function makeBakedTierMaterial(
           uniform vec2 uWindDir;
           uniform float uWindStrength;
           uniform float uSwayAmp;
+          uniform float uNearEnd;
+          uniform float uFadeHalf;
           attribute vec4 aTreeInfo;
           ${!isTrunk ? 'attribute float aSnowFrost; varying float vSnowFrost;' : ''}
           varying vec4 vTreeInfo;
@@ -496,15 +508,21 @@ function makeBakedTierMaterial(
         )
         .replace(
           '#include <project_vertex>',
-          `#include <project_vertex>
-          vec4 bwPos4 = vec4(transformed, 1.0);
+          `vec4 bwPos4 = vec4(transformed, 1.0);
+          vec4 mvPosition = vec4(0.0, 0.0, 0.0, 1.0);
           #ifdef USE_INSTANCING
             bwPos4 = instanceMatrix * bwPos4;
             vAnchorDist = length(instanceMatrix[3].xz - uCameraPos.xz);
           #else
             vAnchorDist = length((modelMatrix * bwPos4).xz - uCameraPos.xz);
           #endif
-          vBakedWorldPos = (modelMatrix * bwPos4).xyz;`,
+          vBakedWorldPos = (modelMatrix * bwPos4).xyz;
+          if (vAnchorDist >= uNearEnd + max(uFadeHalf, 24.0)) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          } else {
+            mvPosition = modelViewMatrix * bwPos4;
+            gl_Position = projectionMatrix * mvPosition;
+          }`,
         );
       if (!isTrunk) {
         // Transform rounded crown normals by unit rotation only so tall skinny pines don't squash normal.y
@@ -674,7 +692,7 @@ function makeBakedTierMaterial(
               float _topW = smoothstep(0.36, 0.88, vQuadUv.y);
               float _leafRegion = (1.0 - _trunkCore) * clamp(max(_outerW, _topW * 0.70), 0.0, 1.0);
               float _bareMask = ${isDeciduous ? '1.0 - smoothstep(0.22, 0.70, vSnowFrost * uSnowEnabled)' : '1.0'};
-              if (_leafRegion > 0.02 && _bareMask > 0.02 && uWindStrength > 0.05) {
+              if (_leafRegion > 0.02 && _bareMask > 0.02 && uWindStrength > 0.05 && vAnchorDist < 95.0) {
                 float _wSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.42);
                 float _lPhase = vInstXZ.x * 0.13 + vInstXZ.y * 0.17;
                 float _lWave = sin(vInstXZ.x * 0.07 + vInstXZ.y * 0.05 - uWindTime * (1.25 + _wSoft * 0.52));
@@ -1004,6 +1022,7 @@ export class BakedTreeRenderer {
   private lastPackYaw = Infinity;
   private lastPackPitch = Infinity;
   private packDirty = true;
+  private lastPackedCellSig = '';
   private activeCounts: BakedTreeCounts = { fullTrees: 0, billboards: 0, impostorBlocks: 0 };
 
   constructor(
@@ -1938,30 +1957,7 @@ export class BakedTreeRenderer {
     this.packDirty = true;
   }
 
-  private packVisible(camera: THREE.Camera, px: number, pz: number): void {
-    this.resetBucket(this.t1Conifers);
-    this.resetBucket(this.t1Broads);
-    this.resetBucket(this.t1Birches);
-    this.resetBucket(this.t1Dwarves);
-    this.resetBucket(this.t1Pines);
-    this.resetBucket(this.t1Willows);
-    this.resetBucket(this.t1Autumns);
-    this.resetBucket(this.t1DeadTrees);
-    this.resetBucket(this.t1MtnSpruceNarrow);
-    this.resetBucket(this.t1MtnSpruceFull);
-    this.resetBucket(this.t1MtnFir);
-    this.resetBucket(this.t1MtnPine);
-    this.resetBucket(this.t1MtnSapling);
-    this.resetBucket(this.t1MtnDeadConifer);
-    this.resetBucket(this.t1Beeches);
-    this.resetBucket(this.t1Aspens);
-    this.resetBucket(this.t1Maples);
-    this.resetBucket(this.t1Larches);
-    this.resetBucket(this.t1Alders);
-    this.resetBucket(this.t1OldOaks);
-    this.resetBucket(this.t2Billboards);
-    this.resetBucket(this.t3Impostors);
-
+  private packVisible(camera: THREE.Camera, px: number, pz: number, forcePack = false): void {
     camera.updateMatrixWorld();
     _projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     _frustum.setFromProjectionMatrix(_projScreen);
@@ -1972,9 +1968,8 @@ export class BakedTreeRenderer {
     const halfDiag = TREE_CELL_M * 0.72;
     const crossPad = Math.max(TREE_FADE_HALF_M, 48) + TREE_HYSTERESIS_M + 4;
 
-    let fullTrees = 0;
-    let billboards = 0;
-    let impostorBlocks = 0;
+    const toPack: Array<{ cell: BuiltBakedCell; wantT1: boolean; wantT2: boolean; wantT3: boolean }> = [];
+    let cellSig = '';
 
     for (const c of this.builtCells.values()) {
       const dx = c.centerX - px;
@@ -2003,6 +1998,43 @@ export class BakedTreeRenderer {
       const wantT1 = minD <= nearEnd + crossPad;
       const wantT2 = maxD >= nearEnd - crossPad && minD <= billboardEnd + crossPad;
       const wantT3 = maxD >= billboardEnd - crossPad && minD <= viewEnd + crossPad;
+      if (!wantT1 && !wantT2 && !wantT3) continue;
+      toPack.push({ cell: c, wantT1, wantT2, wantT3 });
+      cellSig += `|${c.key}:${(wantT1 ? 1 : 0) | (wantT2 ? 2 : 0) | (wantT3 ? 4 : 0)}`;
+    }
+
+    if (!forcePack && cellSig === this.lastPackedCellSig) return;
+    this.lastPackedCellSig = cellSig;
+
+    this.resetBucket(this.t1Conifers);
+    this.resetBucket(this.t1Broads);
+    this.resetBucket(this.t1Birches);
+    this.resetBucket(this.t1Dwarves);
+    this.resetBucket(this.t1Pines);
+    this.resetBucket(this.t1Willows);
+    this.resetBucket(this.t1Autumns);
+    this.resetBucket(this.t1DeadTrees);
+    this.resetBucket(this.t1MtnSpruceNarrow);
+    this.resetBucket(this.t1MtnSpruceFull);
+    this.resetBucket(this.t1MtnFir);
+    this.resetBucket(this.t1MtnPine);
+    this.resetBucket(this.t1MtnSapling);
+    this.resetBucket(this.t1MtnDeadConifer);
+    this.resetBucket(this.t1Beeches);
+    this.resetBucket(this.t1Aspens);
+    this.resetBucket(this.t1Maples);
+    this.resetBucket(this.t1Larches);
+    this.resetBucket(this.t1Alders);
+    this.resetBucket(this.t1OldOaks);
+    this.resetBucket(this.t2Billboards);
+    this.resetBucket(this.t3Impostors);
+
+    let fullTrees = 0;
+    let billboards = 0;
+    let impostorBlocks = 0;
+
+    for (let i = 0; i < toPack.length; i++) {
+      const { cell: c, wantT1, wantT2, wantT3 } = toPack[i];
 
       if (wantT1) {
         this.appendBucketData(this.t1Conifers, c.conifers, c.coniferInfo, undefined, undefined, c.coniferSnow);
@@ -2108,7 +2140,7 @@ export class BakedTreeRenderer {
     const camMoved = !Number.isFinite(this.lastPackX) ? Infinity : Math.hypot(px - this.lastPackX, pz - this.lastPackZ);
     const camTurned = Math.abs(yaw - this.lastPackYaw) + Math.abs(pitch - this.lastPackPitch);
     if (this.packDirty || camMoved > 2.0 || camTurned > 0.03) {
-      this.packVisible(camera, px, pz);
+      this.packVisible(camera, px, pz, this.packDirty);
       this.packDirty = false;
       this.lastPackX = px;
       this.lastPackZ = pz;

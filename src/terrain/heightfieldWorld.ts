@@ -45,6 +45,7 @@ import {
   BANK_REEDS,
   BANK_ROCK,
   BANK_SAND,
+  BANK_SANDY_MUD,
   type GeneratedMapData,
   type WaterTile,
 } from './mapTypes';
@@ -65,7 +66,7 @@ interface ChunkEntry {
 
 const TARGET_CHUNK_M = 512;
 const LOD_SEGS: readonly [number, number, number] = [64, 32, 16];
-const MAX_REED_TUFTS = 1600;
+const MAX_REED_TUFTS = 3200;
 const FLOW_CELL_M = 128;
 
 export interface WaterSample {
@@ -199,17 +200,55 @@ export class HeightfieldWorld {
     const upsampleWarpM = ecoSrc && ecoSize < texSize ? Math.min(68, ecoCellM * 1.15) : 0;
     const warpFreq = 0.0095 * (55 / Math.max(16, ecoCellM));
     const warpSeed = ((Math.round(data.params.lat * 1000) * 73856093) ^ (Math.round(data.params.lon * 1000) * 19349663)) >>> 0;
+    const bankSrcN = data.gridSize;
+    const downsampleBanks = bankSrcN > texSize;
+    const bankFootprintWeights = new Float32Array(8);
     for (let z = 0; z < texSize; z++) {
       const vz = z / (texSize - 1);
       const wz = -data.halfM + vz * data.sizeM;
-      const sz = Math.min(data.gridSize - 1, Math.round(vz * (data.gridSize - 1)));
+      const sz = Math.min(bankSrcN - 1, Math.round(vz * (bankSrcN - 1)));
+      const sz0 = downsampleBanks ? Math.max(0, Math.floor((z / texSize) * bankSrcN)) : sz;
+      const sz1 = downsampleBanks ? Math.min(bankSrcN - 1, Math.max(sz0, Math.ceil(((z + 1) / texSize) * bankSrcN) - 1)) : sz;
       for (let x = 0; x < texSize; x++) {
         const ux = x / (texSize - 1);
         const wx = -data.halfM + ux * data.sizeM;
-        const sx = Math.min(data.gridSize - 1, Math.round(ux * (data.gridSize - 1)));
-        const srcIdx = sz * data.gridSize + sx;
+        const sx = Math.min(bankSrcN - 1, Math.round(ux * (bankSrcN - 1)));
+        const srcIdx = sz * bankSrcN + sx;
         const dstO = (z * texSize + x) * 4;
-        const bw = data.bankWeight[srcIdx];
+        let bw = data.bankWeight[srcIdx];
+        let bCode = data.bankMask[srcIdx];
+        if (downsampleBanks) {
+          const sx0 = Math.max(0, Math.floor((x / texSize) * bankSrcN));
+          const sx1 = Math.min(bankSrcN - 1, Math.max(sx0, Math.ceil(((x + 1) / texSize) * bankSrcN) - 1));
+          bankFootprintWeights.fill(0);
+          let sumW = 0;
+          let count = 0;
+          for (let fz = sz0; fz <= sz1; fz++) {
+            const fRow = fz * bankSrcN;
+            for (let fx = sx0; fx <= sx1; fx++) {
+              const fi = fRow + fx;
+              const fw = data.bankWeight[fi];
+              sumW += fw;
+              count++;
+              if (fw > 0) {
+                const fc = data.bankMask[fi];
+                if (fc >= 1 && fc < bankFootprintWeights.length) {
+                  bankFootprintWeights[fc] += fw;
+                }
+              }
+            }
+          }
+          bw = count > 0 ? Math.round(sumW / count) : 0;
+          let bestCode = 0;
+          let bestCW = 0;
+          for (let c = 1; c < bankFootprintWeights.length; c++) {
+            if (bankFootprintWeights[c] > bestCW) {
+              bestCW = bankFootprintWeights[c];
+              bestCode = c;
+            }
+          }
+          bCode = bestCW > 0 ? bestCode : 0;
+        }
         if (ecoSrc) {
           let uBiome = ux;
           let vBiome = vz;
@@ -225,7 +264,7 @@ export class HeightfieldWorld {
         } else {
           biomeBankBuf[dstO] = data.biomeMask[srcIdx];
         }
-        biomeBankBuf[dstO + 1] = data.bankMask[srcIdx];
+        biomeBankBuf[dstO + 1] = bCode;
         biomeBankBuf[dstO + 2] = bw;
         biomeBankBuf[dstO + 3] = 255;
       }
@@ -384,7 +423,7 @@ export class HeightfieldWorld {
     this.curvTex.wrapT = THREE.ClampToEdgeWrapping;
     this.curvTex.needsUpdate = true;
 
-    // Dedicated smooth LinearFilter water-depth & ocean mask texture (R=depth/40m, G=isOcean, B=0, A=1)
+    // Dedicated smooth LinearFilter water-depth & ocean mask texture (R=depth/40m, G=isOcean, B=isSandyMudBed, A=1)
     const wdSize = Math.min(256, data.gridSize);
     const wdBuf = new Uint8Array(wdSize * wdSize * 4);
     const oceanEcoSrc = data.ecology?.oceanMask ? data.ecology : data.preview.ecology;
@@ -418,10 +457,20 @@ export class HeightfieldWorld {
         if (!isSea && seaLvl !== null && Number.isFinite(wSurf) && Math.abs(wSurf - seaLvl) < 0.35) {
           isSea = true;
         }
+        let sandyHits = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          const nz = clamp(sz + dz, 0, data.gridSize - 1);
+          const nRow = nz * data.gridSize;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = clamp(sx + dx, 0, data.gridSize - 1);
+            if (data.bankMask[nRow + nx] === BANK_SANDY_MUD) sandyHits++;
+          }
+        }
+        const sandyBedByte = Math.round((sandyHits / 9) * 255);
         const o = (z * wdSize + x) * 4;
         wdBuf[o] = clamp(Math.round((depthM / 40) * 255), 0, 255);
         wdBuf[o + 1] = isSea ? 255 : 0;
-        wdBuf[o + 2] = 0;
+        wdBuf[o + 2] = data.bankMask[si] === BANK_SANDY_MUD ? Math.max(200, sandyBedByte) : sandyBedByte;
         wdBuf[o + 3] = 255;
       }
     }
@@ -584,7 +633,7 @@ export class HeightfieldWorld {
     });
     const depthTexForWater = this.waterDepthTex ?? this.tintTex;
     const hasDepthTex = this.waterDepthTex ? 1.0 : 0.0;
-    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v5';
+    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v6';
     this.waterMat.onBeforeCompile = (shader) => {
       shader.uniforms.uUnderwater = this.shared.uUnderwater;
       shader.uniforms.uUnderwaterTime = this.shared.uUnderwaterTime;
@@ -661,10 +710,12 @@ export class HeightfieldWorld {
             vec2 wUv = clamp((vHfWaterWorldPos.xz + uWorldSizeM * 0.5) / uWorldSizeM, 0.0, 1.0);
             float depthM = 6.0;
             float isSea = 0.0;
+            float isSandyBed = 0.0;
             if (uHasWaterDepthMap > 0.5) {
               vec4 wd = texture2D(uWaterDepthMap, wUv);
               depthM = wd.r * 40.0;
               isSea = wd.g;
+              isSandyBed = wd.b;
             }
             // Extract crisp scrolling PS1 ripple brightness modulation from the 64x64 surface texture
             float texLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
@@ -672,11 +723,13 @@ export class HeightfieldWorld {
             float waveSwirl = 0.5 + 0.5 * sin(vHfWaterWorldPos.x * 0.075 + uUnderwaterTime * 0.8 + cos(vHfWaterWorldPos.z * 0.068 - uUnderwaterTime * 0.6));
             ripMod *= mix(0.92, 1.08, waveSwirl);
 
-            // Depth-driven color ramp: clear turquoise shallows -> Mediterranean teal -> deep opaque navy-slate ocean
+            // Depth-driven color ramp: clear turquoise shallows (or milky pale turquoise-olive over sandy silt beds)
             float midT = smoothstep(0.9, 6.5, depthM);
             float deepT = smoothstep(5.5, 18.0, depthM);
             vec3 shallowCol = mix(vec3(0.16, 0.42, 0.42), vec3(0.15, 0.49, 0.50), isSea);
+            shallowCol = mix(shallowCol, vec3(0.21, 0.44, 0.36), smoothstep(0.15, 0.75, isSandyBed) * 0.78);
             vec3 midCol = mix(vec3(0.09, 0.25, 0.31), vec3(0.07, 0.26, 0.37), isSea);
+            midCol = mix(midCol, vec3(0.14, 0.32, 0.28), smoothstep(0.20, 0.80, isSandyBed) * 0.42);
             vec3 deepCol = mix(vec3(0.05, 0.13, 0.19), vec3(0.032, 0.105, 0.185), isSea);
             vec3 baseWater = mix(shallowCol, midCol, midT);
             baseWater = mix(baseWater, deepCol, deepT) * ripMod;
@@ -844,7 +897,7 @@ export class HeightfieldWorld {
     const shoreRockCandidates: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; rx: number; shade: number }> = [];
     const step = Math.max(2, Math.floor(data.gridSize / 190));
     const half = data.halfM;
-    const MAX_SEDGE = 1200;
+    const MAX_SEDGE = 2400;
     const MAX_DRIFT = 220;
     const MAX_SHORE_ROCKS = 680;
 
@@ -854,14 +907,85 @@ export class HeightfieldWorld {
       for (let ix = 1; ix < data.gridSize - 1; ix += step) {
         const idx = row + ix;
         const bW = data.bankWeight[idx];
-        if (bW < 110) continue;
         const bank = data.bankMask[idx];
+        if (bW < (bank === BANK_SANDY_MUD ? 24 : 110)) continue;
         const n = hash2D(ix, iz, 9137);
         const wx = -half + (ix / (data.gridSize - 1)) * data.sizeM + (n - 0.5) * 4.5;
         const wz = wzBase + (hash2D(ix + 7, iz + 3, 9151) - 0.5) * 4.5;
         const y = this.sampler.heightAt(wx, wz) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx, wz);
         const wSample = this.getWaterAt(wx, wz);
         const wSurf = wSample ? wSample.surfaceY : null;
+
+        if (bank === BANK_SANDY_MUD) {
+          // Organic sweeping marsh-lobe noise so reed beds form peninsulas/coves, not uniform hedges
+          const lobe = fbm2D(wx * 0.011, wz * 0.011, 2, 4129);
+          const subLobe = fbm2D(wx * 0.028 + 13.7, wz * 0.028 - 9.2, 2, 7351);
+          const inWaterMarsh =
+            wSurf !== null &&
+            y >= wSurf - 0.85 &&
+            y <= wSurf + 0.15 &&
+            lobe > 0.43;
+          if (inWaterMarsh) {
+            if (n > 0.18 && reedCandidates.length < MAX_REED_TUFTS) {
+              reedCandidates.push({
+                x: wx,
+                y: y - 0.06,
+                z: wz,
+                s: 1.05 + hash2D(ix, iz + 11, 9161) * 1.25,
+                r: hash2D(ix + 5, iz, 9173) * Math.PI * 2,
+              });
+            }
+            if (subLobe > 0.42 && n > 0.28 && sedgeCandidates.length < MAX_SEDGE) {
+              sedgeCandidates.push({
+                x: wx + (hash2D(ix + 3, iz + 9, 9187) - 0.5) * 2.2,
+                y: Math.max(y - 0.05, wSurf - 0.32),
+                z: wz + (hash2D(ix + 11, iz + 5, 9199) - 0.5) * 2.2,
+                s: 0.72 + hash2D(ix + 13, iz, 9203) * 0.85,
+                r: hash2D(ix, iz + 17, 9221) * Math.PI * 2,
+              });
+            }
+          } else if (wSample === null) {
+            const sdfD = this.getWaterSignedDistance(wx, wz);
+            const inRearReedBelt =
+              ((bW >= 26 && bW <= 115) || (sdfD >= 18 && sdfD <= 90)) &&
+              lobe > 0.32;
+            if (inRearReedBelt && n > 0.24 && reedCandidates.length < MAX_REED_TUFTS) {
+              reedCandidates.push({
+                x: wx,
+                y: y - 0.10,
+                z: wz,
+                s: 1.0 + hash2D(ix, iz + 11, 9161) * 1.15,
+                r: hash2D(ix + 5, iz, 9173) * Math.PI * 2,
+              });
+            } else if (
+              sdfD >= 2.2 &&
+              sdfD <= 54.0 &&
+              subLobe > 0.56 &&
+              n > 0.62 &&
+              sedgeCandidates.length < MAX_SEDGE
+            ) {
+              // Sparse low grass/sedge clumps on the upper cracked-mud/sand flat
+              sedgeCandidates.push({
+                x: wx,
+                y: y - 0.08,
+                z: wz,
+                s: 0.55 + hash2D(ix + 13, iz, 9203) * 0.65,
+                r: hash2D(ix, iz + 17, 9221) * Math.PI * 2,
+              });
+            }
+            if (sdfD >= 2.0 && sdfD <= 18.0 && n > 0.94 && driftCandidates.length < MAX_DRIFT) {
+              driftCandidates.push({
+                x: wx,
+                y,
+                z: wz,
+                len: 2.0 + hash2D(ix + 19, iz + 3, 9311) * 2.8,
+                rad: 0.11 + hash2D(ix, iz + 23, 9323) * 0.13,
+                r: hash2D(ix + 3, iz + 29, 9337) * Math.PI * 2,
+              });
+            }
+          }
+          continue;
+        }
 
         if (bank === BANK_REEDS && bW >= 135 && reedCandidates.length < MAX_REED_TUFTS) {
           // Only ground reeds right in shallow water or damp bank edge (never floating!)

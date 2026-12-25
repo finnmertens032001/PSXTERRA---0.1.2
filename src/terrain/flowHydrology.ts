@@ -23,6 +23,7 @@ import {
   BANK_REEDS,
   BANK_ROCK,
   BANK_SAND,
+  BANK_SANDY_MUD,
   BIOME_SAND,
   type ComputedLakeMesh,
   type MapRiverPath,
@@ -1077,7 +1078,13 @@ export function buildRiversAndCarve(
   precomputedLakes?: ComputedLakeMesh[],
   imageryWater?: ImageryWaterGrid,
   riverOverrides?: Record<number, RiverClassOverride>,
-  oceanOptions?: { oceanMask?: Uint8Array; oceanMaskSize?: number },
+  oceanOptions?: {
+    oceanMask?: Uint8Array;
+    oceanMaskSize?: number;
+    sandyMudBeachMask?: Uint8Array;
+    sandyMudBeachMaskSize?: number;
+    lat?: number;
+  },
 ): RiverCarveResult {
   const total = gridSize * gridSize;
   const half = sizeM * 0.5;
@@ -1752,114 +1759,135 @@ export function buildRiversAndCarve(
     }
   }
 
-  // Mark & carve confirmed auto/user ocean bed (Pass A) with smooth Euclidean shelf -> drop-off -> deep basin bathymetry
-  if (hasActiveOcean && activeOceanMask && oceanLevelY !== null) {
-    const maxShoreDistM = 420;
-    const shoreDistM = new Float32Array(total).fill(Infinity);
-    const inQ = new Uint8Array(total);
-    const q = new Int32Array(total);
-    let head = 0;
-    let tail = 0;
-    let qCount = 0;
-    const diagM = spacingM * 1.41421356;
-    const pushQ = (idx: number) => {
-      if (inQ[idx] || qCount >= total) return;
-      inQ[idx] = 1;
-      q[tail] = idx;
-      tail++;
-      if (tail === total) tail = 0;
-      qCount++;
-    };
-    for (let z = 0; z < gridSize; z++) {
-      const row = z * gridSize;
-      for (let x = 0; x < gridSize; x++) {
-        const idx = row + x;
-        if (activeOceanMask[idx] === 1) {
-          isWet[idx] = 1;
-          if (Number.isNaN(waterSurface[idx]) || oceanLevelY > waterSurface[idx]) {
-            waterSurface[idx] = oceanLevelY;
-            waterSpeed[idx] = 0.25;
-          }
+  // Mark & carve confirmed auto/user ocean bed and/or manual sea-level basin (Pass A)
+  // with smooth Euclidean shelf -> drop-off -> deep basin bathymetry.
+  const bathySeaY =
+    hasActiveOcean && oceanLevelY !== null
+      ? (seaLevelY !== null ? Math.max(seaLevelY, oceanLevelY) : oceanLevelY)
+      : seaLevelY;
+  if (bathySeaY !== null) {
+    const isSeaBathy = new Uint8Array(total);
+    let seaBathyCount = 0;
+    for (let i = 0; i < total; i++) {
+      const inOceanMask = hasActiveOcean && activeOceanMask && activeOceanMask[i] === 1;
+      const inManualSea =
+        seaLevelY !== null &&
+        isWet[i] === 1 &&
+        Number.isFinite(waterSurface[i]) &&
+        Math.abs(waterSurface[i] - seaLevelY) < 0.35;
+      if (inOceanMask || inManualSea) {
+        isSeaBathy[i] = 1;
+        seaBathyCount++;
+        isWet[i] = 1;
+        if (Number.isNaN(waterSurface[i]) || bathySeaY > waterSurface[i]) {
+          waterSurface[i] = bathySeaY;
+          waterSpeed[i] = 0.25;
+        }
+      }
+    }
+
+    if (seaBathyCount > 0) {
+      const maxShoreDistM = 420;
+      const shoreDistM = new Float32Array(total).fill(Infinity);
+      const inQ = new Uint8Array(total);
+      const q = new Int32Array(total);
+      let head = 0;
+      let tail = 0;
+      let qCount = 0;
+      const diagM = spacingM * 1.41421356;
+      const pushQ = (idx: number) => {
+        if (inQ[idx] || qCount >= total) return;
+        inQ[idx] = 1;
+        q[tail] = idx;
+        tail++;
+        if (tail === total) tail = 0;
+        qCount++;
+      };
+      for (let z = 0; z < gridSize; z++) {
+        const row = z * gridSize;
+        for (let x = 0; x < gridSize; x++) {
+          const idx = row + x;
+          if (isSeaBathy[idx] !== 1) continue;
           const nearOrtho =
-            (x > 0 && activeOceanMask[idx - 1] === 0) ||
-            (x + 1 < gridSize && activeOceanMask[idx + 1] === 0) ||
-            (z > 0 && activeOceanMask[idx - gridSize] === 0) ||
-            (z + 1 < gridSize && activeOceanMask[idx + gridSize] === 0);
+            (x > 0 && isSeaBathy[idx - 1] === 0) ||
+            (x + 1 < gridSize && isSeaBathy[idx + 1] === 0) ||
+            (z > 0 && isSeaBathy[idx - gridSize] === 0) ||
+            (z + 1 < gridSize && isSeaBathy[idx + gridSize] === 0);
           const nearDiag =
             !nearOrtho &&
-            ((x > 0 && z > 0 && activeOceanMask[idx - gridSize - 1] === 0) ||
-              (x + 1 < gridSize && z > 0 && activeOceanMask[idx - gridSize + 1] === 0) ||
-              (x > 0 && z + 1 < gridSize && activeOceanMask[idx + gridSize - 1] === 0) ||
-              (x + 1 < gridSize && z + 1 < gridSize && activeOceanMask[idx + gridSize + 1] === 0));
+            ((x > 0 && z > 0 && isSeaBathy[idx - gridSize - 1] === 0) ||
+              (x + 1 < gridSize && z > 0 && isSeaBathy[idx - gridSize + 1] === 0) ||
+              (x > 0 && z + 1 < gridSize && isSeaBathy[idx + gridSize - 1] === 0) ||
+              (x + 1 < gridSize && z + 1 < gridSize && isSeaBathy[idx + gridSize + 1] === 0));
           if (nearOrtho || nearDiag) {
             shoreDistM[idx] = nearOrtho ? spacingM * 0.5 : diagM * 0.5;
             pushQ(idx);
           }
         }
       }
-    }
-    while (qCount > 0) {
-      const u = q[head];
-      head++;
-      if (head === total) head = 0;
-      qCount--;
-      inQ[u] = 0;
-      const du = shoreDistM[u];
-      if (du >= maxShoreDistM) continue;
-      const ux = u % gridSize;
-      const uz = (u / gridSize) | 0;
-      const tryRelax = (v: number, stepM: number) => {
-        if (activeOceanMask![v] !== 1) return;
-        const nd = du + stepM;
-        if (nd < shoreDistM[v] && nd <= maxShoreDistM) {
-          shoreDistM[v] = nd;
-          pushQ(v);
+      while (qCount > 0) {
+        const u = q[head];
+        head++;
+        if (head === total) head = 0;
+        qCount--;
+        inQ[u] = 0;
+        const du = shoreDistM[u];
+        if (du >= maxShoreDistM) continue;
+        const ux = u % gridSize;
+        const uz = (u / gridSize) | 0;
+        const tryRelax = (v: number, stepM: number) => {
+          if (isSeaBathy[v] !== 1) return;
+          const nd = du + stepM;
+          if (nd < shoreDistM[v] && nd <= maxShoreDistM) {
+            shoreDistM[v] = nd;
+            pushQ(v);
+          }
+        };
+        if (ux > 0) tryRelax(u - 1, spacingM);
+        if (ux + 1 < gridSize) tryRelax(u + 1, spacingM);
+        if (uz > 0) tryRelax(u - gridSize, spacingM);
+        if (uz + 1 < gridSize) tryRelax(u + gridSize, spacingM);
+        if (ux > 0 && uz > 0) tryRelax(u - gridSize - 1, diagM);
+        if (ux + 1 < gridSize && uz > 0) tryRelax(u - gridSize + 1, diagM);
+        if (ux > 0 && uz + 1 < gridSize) tryRelax(u + gridSize - 1, diagM);
+        if (ux + 1 < gridSize && uz + 1 < gridSize) tryRelax(u + gridSize + 1, diagM);
+      }
+      for (let z = 0; z < gridSize; z++) {
+        const row = z * gridSize;
+        const wz = -half + (z / Math.max(1, gridSize - 1)) * sizeM;
+        for (let x = 0; x < gridSize; x++) {
+          const i = row + x;
+          if (isSeaBathy[i] !== 1) continue;
+          const wx = -half + (x / Math.max(1, gridSize - 1)) * sizeM;
+          const distM = Number.isFinite(shoreDistM[i]) ? shoreDistM[i] : maxShoreDistM;
+          let targetDepth: number;
+          if (distM <= 32) {
+            // Smooth walkable shallow shelf rolling gently off curved shorelines (0.28 m -> 4.2 m)
+            const t = smoothstep(0, 32, distM);
+            targetDepth = lerp(0.28, 4.2, t);
+          } else if (distM <= 165) {
+            // Coastal / lake drop-off (4.2 m -> 18.0 m)
+            const t = smoothstep(32, 165, distM);
+            targetDepth = lerp(4.2, 18.0, t);
+          } else {
+            // Deep open sea / basin (18.0 m -> 38.0 m)
+            const t = smoothstep(165, maxShoreDistM, distM);
+            targetDepth = lerp(18.0, 38.0, t);
+          }
+          // Subtle organic seabed ridges & hollows offshore (never raises shallow waterline)
+          const reliefMask = smoothstep(28, 120, distM);
+          const ridge =
+            (Math.sin(wx * 0.011 + Math.cos(wz * 0.009) * 1.4) * 0.6 +
+              Math.cos(wz * 0.023 - Math.sin(wx * 0.019) * 1.2) * 0.4) *
+            3.8 *
+            reliefMask;
+          targetDepth = Math.max(0.28, targetDepth + ridge);
+          const maxBedY = bathySeaY - targetDepth;
+          if (heights[i] > maxBedY) {
+            heights[i] = maxBedY;
+          }
+          waterDepth[i] = Math.max(waterDepth[i], bathySeaY - heights[i]);
         }
-      };
-      if (ux > 0) tryRelax(u - 1, spacingM);
-      if (ux + 1 < gridSize) tryRelax(u + 1, spacingM);
-      if (uz > 0) tryRelax(u - gridSize, spacingM);
-      if (uz + 1 < gridSize) tryRelax(u + gridSize, spacingM);
-      if (ux > 0 && uz > 0) tryRelax(u - gridSize - 1, diagM);
-      if (ux + 1 < gridSize && uz > 0) tryRelax(u - gridSize + 1, diagM);
-      if (ux > 0 && uz + 1 < gridSize) tryRelax(u + gridSize - 1, diagM);
-      if (ux + 1 < gridSize && uz + 1 < gridSize) tryRelax(u + gridSize + 1, diagM);
-    }
-    for (let z = 0; z < gridSize; z++) {
-      const row = z * gridSize;
-      const wz = -half + (z / Math.max(1, gridSize - 1)) * sizeM;
-      for (let x = 0; x < gridSize; x++) {
-        const i = row + x;
-        if (activeOceanMask[i] !== 1) continue;
-        const wx = -half + (x / Math.max(1, gridSize - 1)) * sizeM;
-        const distM = Number.isFinite(shoreDistM[i]) ? shoreDistM[i] : maxShoreDistM;
-        let targetDepth: number;
-        if (distM <= 32) {
-          // Smooth walkable shallow shelf rolling gently off curved shorelines (0.28 m -> 4.2 m)
-          const t = smoothstep(0, 32, distM);
-          targetDepth = lerp(0.28, 4.2, t);
-        } else if (distM <= 165) {
-          // Coastal drop-off (4.2 m -> 18.0 m)
-          const t = smoothstep(32, 165, distM);
-          targetDepth = lerp(4.2, 18.0, t);
-        } else {
-          // Deep open sea basin (18.0 m -> 38.0 m)
-          const t = smoothstep(165, maxShoreDistM, distM);
-          targetDepth = lerp(18.0, 38.0, t);
-        }
-        // Subtle organic seabed ridges & hollows offshore (never raises shallow waterline)
-        const reliefMask = smoothstep(28, 120, distM);
-        const ridge =
-          (Math.sin(wx * 0.011 + Math.cos(wz * 0.009) * 1.4) * 0.6 +
-            Math.cos(wz * 0.023 - Math.sin(wx * 0.019) * 1.2) * 0.4) *
-          3.8 *
-          reliefMask;
-        targetDepth = Math.max(0.28, targetDepth + ridge);
-        const maxBedY = oceanLevelY - targetDepth;
-        if (heights[i] > maxBedY) {
-          heights[i] = maxBedY;
-        }
-        waterDepth[i] = Math.max(waterDepth[i], oceanLevelY - heights[i]);
       }
     }
   }
@@ -2097,11 +2125,15 @@ export function buildRiversAndCarve(
       for (let x = 0; x < gridSize; x++) {
         const idx = row + x;
         if (isWet[idx]) continue;
+        const isSeaNb = (ni: number) =>
+          isWet[ni] === 1 &&
+          (activeOceanMask?.[ni] === 1 ||
+            (Number.isFinite(waterSurface[ni]) && Math.abs(waterSurface[ni] - bankSeaY) < 0.35));
         const adjSea =
-          (x > 0 && isWet[idx - 1] && (waterSurface[idx - 1] === seaLevelY || activeOceanMask?.[idx - 1] === 1)) ||
-          (x + 1 < gridSize && isWet[idx + 1] && (waterSurface[idx + 1] === seaLevelY || activeOceanMask?.[idx + 1] === 1)) ||
-          (z > 0 && isWet[idx - gridSize] && (waterSurface[idx - gridSize] === seaLevelY || activeOceanMask?.[idx - gridSize] === 1)) ||
-          (z + 1 < gridSize && isWet[idx + gridSize] && (waterSurface[idx + gridSize] === seaLevelY || activeOceanMask?.[idx + gridSize] === 1));
+          (x > 0 && isSeaNb(idx - 1)) ||
+          (x + 1 < gridSize && isSeaNb(idx + 1)) ||
+          (z > 0 && isSeaNb(idx - gridSize)) ||
+          (z + 1 < gridSize && isSeaNb(idx + gridSize));
         if (adjSea && bankSeaY + bankEdgeClearM > bankRaiseY[idx]) {
           bankRaiseY[idx] = bankSeaY + bankEdgeClearM;
           drySmoothMask[idx] = 1;
@@ -2167,21 +2199,43 @@ export function buildRiversAndCarve(
   }
   onProgress?.(0.8);
 
-  // 4. Beaches & Banks for ALL water types (rivers, streams, AND sea/ocean shorelines)
+  // 4. Beaches & Banks for ALL water types (rivers, streams, lakes, AND sea/ocean shorelines)
   const seaBandM = Math.max(spacingM * 1.4, 9.5 * beachMult);
   const seaVertBand = Math.max(2.2, 5.2 * beachMult);
   const seaVertBandRock = Math.max(6.5, 13.5 * beachMult);
+  const seaVertBandSandy = Math.max(3.2, 8.2 * beachMult);
   const baseOceanShoreM = Math.max(spacingM * 2.5, 24 * beachMult);
   const rockyOceanShoreM = Math.max(spacingM * 4.5, 68 * beachMult);
+  const sandyMudOceanShoreM = Math.max(spacingM * 5.5, 86 * beachMult);
+  const isWarmBiomeLat = oceanOptions?.lat !== undefined ? Math.abs(oceanOptions.lat) <= 50 : false;
 
-  // Precompute real BFS distance from wet ocean edges (in metres) & flag nearby coastal BIOME_ROCK
-  // so long rocky/limestone beaches & pebble shores form continuously around peninsulas and bays.
+  // Upsample optional real-life satellite sandy/muddy/silty beach mask onto heightfield grid
+  let realSandyMud: Uint8Array | null = null;
+  const srcSandy = oceanOptions?.sandyMudBeachMask;
+  const srcSandySize = oceanOptions?.sandyMudBeachMaskSize ?? 0;
+  if (srcSandy && srcSandySize >= 2 && srcSandy.length >= srcSandySize * srcSandySize) {
+    realSandyMud = new Uint8Array(total);
+    for (let z = 0; z < gridSize; z++) {
+      const sz = Math.min(srcSandySize - 1, Math.round((z / Math.max(1, gridSize - 1)) * (srcSandySize - 1)));
+      const srcRow = sz * srcSandySize;
+      const dstRow = z * gridSize;
+      for (let x = 0; x < gridSize; x++) {
+        const sx = Math.min(srcSandySize - 1, Math.round((x / Math.max(1, gridSize - 1)) * (srcSandySize - 1)));
+        realSandyMud[dstRow + x] = srcSandy[srcRow + sx];
+      }
+    }
+  }
+
+  // Precompute real BFS distance from wet sea/ocean edges (in metres) & flag nearby coastal BIOME_ROCK
+  // and real-life sandy/muddy beaches so both stony limestone capes AND long warm sandy flats form continuously.
   let oceanLandDistM: Float32Array | null = null;
   let oceanNearRock: Uint8Array | null = null;
-  if (bankSeaY !== null && beachMult > 0.02 && hasActiveOcean && activeOceanMask) {
+  let oceanNearSandyMud: Uint8Array | null = null;
+  if (bankSeaY !== null && beachMult > 0.02) {
     oceanLandDistM = new Float32Array(total).fill(Infinity);
     oceanNearRock = new Uint8Array(total);
-    const maxTrackM = rockyOceanShoreM * 1.38;
+    oceanNearSandyMud = new Uint8Array(total);
+    const maxTrackM = Math.max(rockyOceanShoreM, sandyMudOceanShoreM) * 1.38;
     const oq = new Int32Array(total);
     const inQ = new Uint8Array(total);
     let oh = 0;
@@ -2191,7 +2245,11 @@ export function buildRiversAndCarve(
       const row = z * gridSize;
       for (let x = 0; x < gridSize; x++) {
         const idx = row + x;
-        if (isWet[idx] && (activeOceanMask[idx] === 1 || waterSurface[idx] === bankSeaY)) {
+        const isSeaCell =
+          isWet[idx] === 1 &&
+          ((hasActiveOcean && activeOceanMask && activeOceanMask[idx] === 1) ||
+            (Number.isFinite(waterSurface[idx]) && Math.abs(waterSurface[idx] - bankSeaY) < 0.35));
+        if (isSeaCell) {
           oceanLandDistM[idx] = 0;
           oq[ot++] = idx;
           inQ[idx] = 1;
@@ -2226,7 +2284,7 @@ export function buildRiversAndCarve(
       if (ux + 1 < gridSize && uz + 1 < gridSize) tryRelax(u + gridSize + 1, diagM);
     }
 
-    // Spread coastal BIOME_ROCK signal laterally along the shore (~22 m) so stony capes bridge cleanly
+    // Spread coastal BIOME_ROCK signal laterally along the shore (~24 m) so stony capes bridge cleanly
     const rockSeedDist = new Float32Array(total).fill(Infinity);
     const rq = new Int32Array(total);
     let rh = 0;
@@ -2259,6 +2317,58 @@ export function buildRiversAndCarve(
       if (uz > 0) tryRock(u - gridSize);
       if (uz + 1 < gridSize) tryRock(u + gridSize);
     }
+
+    // Spread real-life sandy/muddy beach signal laterally (~38 m) along flat non-rocky shores
+    if (realSandyMud) {
+      const sandSeedDist = new Float32Array(total).fill(Infinity);
+      const sq = new Int32Array(total);
+      let sh = 0;
+      let st = 0;
+      const maxSandSpreadM = Math.max(spacingM * 3, 38);
+      for (let i = 0; i < total; i++) {
+        if (
+          oceanLandDistM[i] > 0 &&
+          oceanLandDistM[i] <= maxTrackM &&
+          realSandyMud[i] === 1 &&
+          biomeMask[i] !== 3
+        ) {
+          sandSeedDist[i] = 0;
+          oceanNearSandyMud[i] = 1;
+          sq[st++] = i;
+        }
+      }
+      while (sh < st) {
+        const u = sq[sh++];
+        const du = sandSeedDist[u];
+        if (du >= maxSandSpreadM) continue;
+        const ux = u % gridSize;
+        const uz = (u / gridSize) | 0;
+        const trySand = (v: number) => {
+          if (oceanLandDistM![v] <= 0 || oceanLandDistM![v] > maxTrackM || biomeMask[v] === 3) return;
+          const nd = du + spacingM;
+          if (nd < sandSeedDist[v] && nd <= maxSandSpreadM) {
+            sandSeedDist[v] = nd;
+            oceanNearSandyMud![v] = 1;
+            sq[st++] = v;
+          }
+        };
+        if (ux > 0) trySand(u - 1);
+        if (ux + 1 < gridSize) trySand(u + 1);
+        if (uz > 0) trySand(u - gridSize);
+        if (uz + 1 < gridSize) trySand(u + gridSize);
+      }
+    }
+  }
+
+  // Also precompute flat sandy/muddy lakebed extension around calm inland fillLakes when warm/real-life sandy
+  let lakeNearSandyMud: Uint8Array | null = null;
+  if (lakes.length > 0 && beachMult > 0.02 && (realSandyMud || isWarmBiomeLat)) {
+    lakeNearSandyMud = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (realSandyMud && realSandyMud[i] === 1 && biomeMask[i] !== 3) {
+        lakeNearSandyMud[i] = 1;
+      }
+    }
   }
 
   for (let z = 0; z < gridSize; z++) {
@@ -2272,6 +2382,10 @@ export function buildRiversAndCarve(
       const dhdx = (heights[row + xe] - heights[row + xw]) / Math.max(1, (xe - xw) * spacingM);
       const dhdz = (heights[zs * gridSize + x] - heights[zn * gridSize + x]) / Math.max(1, (zs - zn) * spacingM);
       const slopeDeg = (Math.atan(Math.hypot(dhdx, dhdz)) * 180) / Math.PI;
+      const bdx = (baseHeights[row + xe] - baseHeights[row + xw]) / Math.max(1, (xe - xw) * spacingM);
+      const bdz = (baseHeights[zs * gridSize + x] - baseHeights[zn * gridSize + x]) / Math.max(1, (zs - zn) * spacingM);
+      const baseSlopeDeg = (Math.atan(Math.hypot(bdx, bdz)) * 180) / Math.PI;
+      const shoreSlopeDeg = Math.min(slopeDeg, baseSlopeDeg);
       const altNorm = clamp((heights[idx] - minElev) / span, 0, 1);
 
       const b = biomeMask[idx];
@@ -2279,18 +2393,23 @@ export function buildRiversAndCarve(
       const wz = -half + (z / Math.max(1, gridSize - 1)) * sizeM;
       const shorePatch = Math.sin(wx * 0.043 + Math.cos(wz * 0.037)) * 0.5 + 0.5;
       const coastWobble =
-        0.72 +
-        0.58 *
-          (Math.sin(wx * 0.017 + Math.cos(wz * 0.019)) * 0.5 +
-            0.5 * (Math.cos(wz * 0.031 - Math.sin(wx * 0.027)) * 0.5 + 0.5));
+        0.78 +
+        0.44 *
+          ((Math.sin(wx * 0.017 + Math.cos(wz * 0.019)) * 0.5 + 0.5) * 0.62 +
+            (Math.cos(wz * 0.031 - Math.sin(wx * 0.027)) * 0.5 + 0.5) * 0.38);
 
       let bestW = 0;
       let spd = 0.3;
       let isOceanShore = false;
       let isRockyOceanShore = false;
+      let isSandyMudShore = false;
       let oceanShoreRatio = 1;
 
-      // River/stream bank weight
+      const hasRealSandyMud =
+        (realSandyMud !== null && realSandyMud[idx] === 1) ||
+        (oceanNearSandyMud !== null && oceanNearSandyMud[idx] === 1);
+
+      // River/stream/lake bank weight
       if (beachMult > 0.02 && bankDistBest[idx] < bankMaxWidth[idx] && bankMaxWidth[idx] > 0) {
         const w = 1 - smoothstep(0, bankMaxWidth[idx], bankDistBest[idx]);
         if (w > bestW) {
@@ -2299,53 +2418,65 @@ export function buildRiversAndCarve(
         }
       }
 
-      // Ocean & sea shoreline weight (real BFS distance band, wider on stony/rocky coasts)
+      // Ocean, sea & manual-sea-level shoreline weight (real BFS distance band)
       if (bankSeaY !== null && beachMult > 0.02) {
         const dh = heights[idx] - bankSeaY;
         if (oceanLandDistM && oceanNearRock) {
           const dSea = oceanLandDistM[idx];
-          const isCoastRock = b === 3 || oceanNearRock[idx] === 1 || (dSea <= baseOceanShoreM * 1.1 && slopeDeg >= 9.5);
           const isCoastSand = b === BIOME_SAND && slopeDeg < 13;
-          const targetShoreW = (isCoastRock ? rockyOceanShoreM : isCoastSand ? baseOceanShoreM * 1.35 : baseOceanShoreM) * coastWobble;
-          const maxVert = isCoastRock ? seaVertBandRock : seaVertBand;
-          if (dSea > 0 && dSea <= targetShoreW && dh >= -maxVert * 0.5 && dh <= maxVert) {
-            const distW = 1 - smoothstep(targetShoreW * 0.12, targetShoreW, dSea);
-            const vertW = 1 - smoothstep(maxVert * 0.52, maxVert, Math.max(0, dh));
-            // Keep rocky coasts solid even slightly uphill on sloped limestone ledges
+          const isCoastRock =
+            !isCoastSand &&
+            (b === 3 || oceanNearRock[idx] === 1 || (!hasRealSandyMud && dSea <= baseOceanShoreM * 1.1 && slopeDeg >= 9.5));
+          // Real-life sandy/muddy beach OR gentle warm-biome shore (never overrides coastal limestone cliffs/rocks!)
+          const realSandSlopeOk = hasRealSandyMud && shoreSlopeDeg < 11.5;
+          const warmSandSlopeOk = isWarmBiomeLat && b !== 3 && shoreSlopeDeg < 8.5 && dSea <= 68 * beachMult;
+          const isCoastSandyMud = !isCoastRock && (realSandSlopeOk || warmSandSlopeOk);
+          const sandySlopeFade = isCoastSandyMud
+            ? hasRealSandyMud
+              ? 1 - smoothstep(6.8, 11.5, shoreSlopeDeg)
+              : 1 - smoothstep(5.2, 8.5, shoreSlopeDeg)
+            : 0;
+          const targetShoreW =
+            (isCoastRock
+              ? rockyOceanShoreM
+              : isCoastSandyMud
+                ? lerp(baseOceanShoreM, sandyMudOceanShoreM, sandySlopeFade)
+                : isCoastSand
+                  ? baseOceanShoreM * 1.35
+                  : baseOceanShoreM) * coastWobble;
+          const maxVert = isCoastRock
+            ? seaVertBandRock
+            : isCoastSandyMud
+              ? lerp(seaVertBand, seaVertBandSandy, sandySlopeFade)
+              : seaVertBand;
+          const vertMin = -maxVert * 0.5;
+          const vertMax = isCoastSandyMud ? maxVert * 1.25 : maxVert;
+          if (dSea > 0 && dSea <= targetShoreW && dh >= vertMin && dh <= vertMax) {
+            const distW = 1 - smoothstep(targetShoreW * (isCoastSandyMud ? 0.16 : 0.12), targetShoreW, dSea);
+            // Fade continuously all the way to 0.0 at vertMax so small mounds/walls never snap from pale sand to bright green
+            const vertW =
+              dh >= 0
+                ? 1 - smoothstep(maxVert * 0.58, vertMax, dh)
+                : 1 - smoothstep(-maxVert * 0.25, vertMin, dh);
             const w = isCoastRock
-              ? clamp(distW * (0.35 + 0.65 * vertW) * 1.18, 0, 1)
-              : distW * vertW;
-            if (w >= bestW * 0.92 && w > 0.02) {
+              ? clamp(distW * Math.min(1, 0.35 + 0.65 * vertW) * vertW * 2.2, 0, 1)
+              : isCoastSandyMud
+                ? clamp(distW * lerp(0.55, 1.14, vertW) * smoothstep(0, 0.28, vertW), 0, 1)
+                : distW * vertW;
+            const beatsRiverBank =
+              w >= bestW * 0.92 ||
+              (isCoastSandyMud && dSea <= targetShoreW * 0.85 && bankDistBest[idx] > spacingM * 2 && w > 0.25);
+            if (beatsRiverBank && w > 0.02) {
               bestW = Math.max(bestW, w);
-              spd = isCoastRock ? 1.85 : 0.35;
+              spd = isCoastRock ? 1.85 : isCoastSandyMud ? 0.18 : 0.35;
               isOceanShore = true;
-              isRockyOceanShore = isCoastRock && !isCoastSand;
+              isRockyOceanShore = isCoastRock;
+              isSandyMudShore = isCoastSandyMud && (sandySlopeFade > 0.05 || (hasRealSandyMud && dSea <= baseOceanShoreM * 1.2));
               oceanShoreRatio = clamp(dSea / Math.max(1, targetShoreW), 0, 1);
             }
           }
-        } else {
-          // Manual seaLevelY fallback without oceanMask
-          const nearRetainedSea =
-            (x > 0 && isWet[idx - 1]) ||
-            (x + 1 < gridSize && isWet[idx + 1]) ||
-            (z > 0 && isWet[idx - gridSize]) ||
-            (z + 1 < gridSize && isWet[idx + gridSize]) ||
-            (x > 1 && isWet[idx - 2]) ||
-            (x + 2 < gridSize && isWet[idx + 2]) ||
-            (z > 1 && isWet[idx - gridSize * 2]) ||
-            (z + 2 < gridSize && isWet[idx + gridSize * 2]);
-          if (nearRetainedSea && dh >= -seaVertBand * 0.8 && dh <= seaVertBand) {
-            const w = 1 - smoothstep(0, seaVertBand, Math.abs(dh));
-            if (w > bestW) {
-              bestW = w;
-              spd = b === 3 || slopeDeg >= 10 ? 1.85 : 0.25;
-              isOceanShore = true;
-              isRockyOceanShore = b === 3 || slopeDeg >= 10;
-              oceanShoreRatio = 1 - w;
-            }
-          }
         }
-        // Guarantee direct water-edge contact never leaves dry green grass touching the sea
+        // Guarantee direct water-edge contact never leaves dry green grass touching the water
         if (bestW < 0.35 && dh > -0.8 && dh < seaBandM * 0.65) {
           if (
             (x > 0 && !Number.isNaN(waterSurface[idx - 1])) ||
@@ -2355,7 +2486,16 @@ export function buildRiversAndCarve(
           ) {
             bestW = Math.max(bestW, 0.82);
             isOceanShore = true;
-            if (b !== BIOME_SAND) isRockyOceanShore = true;
+            const wantsSandy =
+              (hasRealSandyMud || (isWarmBiomeLat && shoreSlopeDeg < 6.0)) &&
+              b !== 3 &&
+              !(oceanNearRock && oceanNearRock[idx] === 1);
+            if (wantsSandy) {
+              isSandyMudShore = true;
+              isRockyOceanShore = false;
+            } else if (b !== BIOME_SAND) {
+              isRockyOceanShore = true;
+            }
             oceanShoreRatio = Math.min(oceanShoreRatio, 0.15);
           }
         }
@@ -2363,16 +2503,35 @@ export function buildRiversAndCarve(
 
       // Wet channel beds & seabed under water also get matching bed material
       let isSubmergedOceanBed = false;
+      let isSubmergedSandyMudBed = false;
       let seaBedDepthM = 0;
       if (!Number.isNaN(waterSurface[idx])) {
         bestW = Math.max(bestW, 0.92);
         spd = waterSpeed[idx];
-        if (activeOceanMask?.[idx] === 1) {
+        const depthHere = Math.max(0, waterSurface[idx] - heights[idx]);
+        const isManualSeaCell =
+          bankSeaY !== null &&
+          Number.isFinite(waterSurface[idx]) &&
+          Math.abs(waterSurface[idx] - bankSeaY) < 0.35;
+        if (activeOceanMask?.[idx] === 1 || isManualSeaCell) {
           isSubmergedOceanBed = true;
-          seaBedDepthM = Math.max(0, waterSurface[idx] - heights[idx]);
+          seaBedDepthM = depthHere;
           isOceanShore = true;
-          isRockyOceanShore = b !== BIOME_SAND;
+          const sandyBed =
+            depthHere < 4.8 &&
+            b !== 3 &&
+            (hasRealSandyMud || (isWarmBiomeLat && shoreSlopeDeg < 5.5 && !(oceanNearRock && oceanNearRock[idx] === 1)));
+          isSandyMudShore = sandyBed;
+          isRockyOceanShore = b !== BIOME_SAND && !sandyBed;
           oceanShoreRatio = 0;
+        } else if (
+          lakes.length > 0 &&
+          waterSpeed[idx] <= 0.25 &&
+          depthHere < 3.6 &&
+          b !== 3 &&
+          ((lakeNearSandyMud && lakeNearSandyMud[idx] === 1) || (isWarmBiomeLat && shoreSlopeDeg < 5.0))
+        ) {
+          isSubmergedSandyMudBed = true;
         }
       }
 
@@ -2380,8 +2539,10 @@ export function buildRiversAndCarve(
 
       let bank: number;
       if (isSubmergedOceanBed) {
-        // Depth-zoned underwater seabed: rocky/cobble shallows -> sandy/stone mid shelf -> deep mud/silt & rock outcrops
-        if (seaBedDepthM < 3.2) {
+        if (isSandyMudShore && seaBedDepthM < 4.8) {
+          bank = BANK_SANDY_MUD;
+        } else if (seaBedDepthM < 3.2) {
+          // Depth-zoned underwater seabed: rocky/cobble shallows -> sandy/stone mid shelf -> deep mud/silt & rock outcrops
           if (b === BIOME_SAND && shorePatch > 0.35) bank = BANK_SAND;
           else bank = slopeDeg > 10 || shorePatch > 0.45 ? BANK_ROCK : BANK_GRAVEL;
         } else if (seaBedDepthM < 9.5) {
@@ -2393,8 +2554,12 @@ export function buildRiversAndCarve(
           else if (shorePatch > 0.62) bank = BANK_GRAVEL;
           else bank = BANK_MUD;
         }
+      } else if (isSubmergedSandyMudBed) {
+        bank = BANK_SANDY_MUD;
       } else if (isOceanShore) {
-        if (b === BIOME_SAND && slopeDeg < 13) {
+        if (isSandyMudShore) {
+          bank = BANK_SANDY_MUD;
+        } else if (b === BIOME_SAND && slopeDeg < 13) {
           bank = BANK_SAND;
         } else if (isRockyOceanShore) {
           // Pale fractured limestone slabs along waterline/ledges + stony pebble/cobble beach transition
@@ -2411,6 +2576,13 @@ export function buildRiversAndCarve(
         }
       } else if (slopeDeg > 23) {
         bank = BANK_ROCK;
+      } else if (
+        spd <= 0.30 &&
+        slopeDeg < 6.8 &&
+        b !== 3 &&
+        ((lakeNearSandyMud && lakeNearSandyMud[idx] === 1) || (isWarmBiomeLat && altNorm < 0.28 && bestW > 0.14))
+      ) {
+        bank = BANK_SANDY_MUD;
       } else if (spd > 1.75 || (altNorm > 0.48 && spd > 0.95)) {
         bank = BANK_GRAVEL;
       } else if (spd < 0.78 && slopeDeg < 10.5 && altNorm < 0.58 && bestW > (0.36 + shorePatch * 0.24)) {
@@ -2423,6 +2595,121 @@ export function buildRiversAndCarve(
 
       bankMask[idx] = bank;
       bankWeight[idx] = bestW;
+    }
+  }
+
+  // 4b. Close narrow enclosed grass/reed holes, stripes, L-shapes, and rectangular loops trapped
+  //     inside sandy/muddy beaches (e.g. from DEM seawalls, piers, berms, or tiny slope bumps).
+  //     Strictly requires BANK_SANDY_MUD on BOTH opposite sides of a dry cell along any cardinal
+  //     or diagonal axis, so the real inland forest/meadow edge is never pushed outward and rocky
+  //     limestone coasts stay completely untouched.
+  if (bankSeaY !== null && beachMult > 0.02 && oceanLandDistM && oceanNearRock) {
+    const maxFillM = 28;
+    const maxFillR = Math.max(3, Math.min(8, Math.round(maxFillM / Math.max(1, spacingM))));
+    const sandScanLimitM = sandyMudOceanShoreM * 1.1;
+    const axes: ReadonlyArray<readonly [number, number]> = [
+      [1, 0],
+      [0, 1],
+      [1, 1],
+      [1, -1],
+    ];
+    const nextMask = new Uint8Array(bankMask);
+    const nextWeight = new Float32Array(bankWeight);
+    for (let pass = 0; pass < 2; pass++) {
+      let changed = false;
+      for (let z = 1; z < gridSize - 1; z++) {
+        const row = z * gridSize;
+        for (let x = 1; x < gridSize - 1; x++) {
+          const idx = row + x;
+          if (isWet[idx] === 1) continue;
+          const dSea = oceanLandDistM[idx];
+          if (dSea <= 0 || dSea > sandScanLimitM) continue;
+          if (biomeMask[idx] === 3 || oceanNearRock[idx] === 1) continue;
+          const curBank = bankMask[idx];
+          const curW = bankWeight[idx];
+          if ((curBank === BANK_ROCK || curBank === BANK_GRAVEL) && !realSandyMud?.[idx] && !oceanNearSandyMud?.[idx]) continue;
+          if (curBank === BANK_SANDY_MUD && curW >= 0.58) continue;
+
+          let enclosedCount = 0;
+          let hitWeightSum = 0;
+          let hitPairs = 0;
+          for (let ai = 0; ai < axes.length; ai++) {
+            const dx = axes[ai][0];
+            const dz = axes[ai][1];
+            let posW = 0;
+            let negW = 0;
+            for (let step = 1; step <= maxFillR; step++) {
+              const px = x + dx * step;
+              const pz = z + dz * step;
+              if (px < 0 || px >= gridSize || pz < 0 || pz >= gridSize) break;
+              const pi = pz * gridSize + px;
+              if (bankMask[pi] === BANK_SANDY_MUD && bankWeight[pi] >= 0.22) {
+                posW = bankWeight[pi];
+                break;
+              }
+            }
+            if (posW === 0) continue;
+            for (let step = 1; step <= maxFillR; step++) {
+              const nx = x - dx * step;
+              const nz = z - dz * step;
+              if (nx < 0 || nx >= gridSize || nz < 0 || nz >= gridSize) break;
+              const ni = nz * gridSize + nx;
+              if (bankMask[ni] === BANK_SANDY_MUD && bankWeight[ni] >= 0.22) {
+                negW = bankWeight[ni];
+                break;
+              }
+            }
+            if (negW > 0) {
+              enclosedCount++;
+              hitWeightSum += (posW + negW) * 0.5;
+              hitPairs++;
+            }
+          }
+          if (enclosedCount > 0) {
+            const fillW = Math.max(curW, Math.min(0.95, hitWeightSum / hitPairs));
+            nextMask[idx] = BANK_SANDY_MUD;
+            nextWeight[idx] = fillW;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+      bankMask.set(nextMask);
+      bankWeight.set(nextWeight);
+    }
+
+    // Gentle 2-pass masked smoothing of bankWeight inside dry sandy/muddy beach interiors so
+    // any remaining single-cell dips soften naturally without expanding outside the shore band.
+    const smoothW = new Float32Array(bankWeight);
+    for (let pass = 0; pass < 2; pass++) {
+      let any = false;
+      for (let z = 1; z < gridSize - 1; z++) {
+        const row = z * gridSize;
+        for (let x = 1; x < gridSize - 1; x++) {
+          const idx = row + x;
+          if (isWet[idx] === 1) continue;
+          const dSea = oceanLandDistM[idx];
+          if (dSea <= 0 || dSea > sandScanLimitM) continue;
+          if (bankMask[idx] !== BANK_SANDY_MUD) continue;
+          let sum = bankWeight[idx] * 2.0;
+          let wt = 2.0;
+          const n0 = idx - 1;
+          const n1 = idx + 1;
+          const n2 = idx - gridSize;
+          const n3 = idx + gridSize;
+          if (bankMask[n0] === BANK_SANDY_MUD) { sum += bankWeight[n0]; wt += 1; }
+          if (bankMask[n1] === BANK_SANDY_MUD) { sum += bankWeight[n1]; wt += 1; }
+          if (bankMask[n2] === BANK_SANDY_MUD) { sum += bankWeight[n2]; wt += 1; }
+          if (bankMask[n3] === BANK_SANDY_MUD) { sum += bankWeight[n3]; wt += 1; }
+          const nextVal = Math.max(bankWeight[idx], sum / wt);
+          if (nextVal > bankWeight[idx] + 1e-4) {
+            smoothW[idx] = nextVal;
+            any = true;
+          }
+        }
+      }
+      if (!any) break;
+      bankWeight.set(smoothW);
     }
   }
 

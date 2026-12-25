@@ -19,6 +19,7 @@ import {
   computeMapTreeSeed,
   TREE_SPACING_M,
 } from './bakedTrees';
+import { computeSuggestedSeaLevel } from './autoSeaLevel';
 import { buildBiomeAndColorTemplate } from './biomeMask';
 import { buildFlowAnalysis, buildRiversAndCarve, reprofileRiversToGrid, type FlowAnalysis } from './flowHydrology';
 import { refineAutoLakesToGrid } from './naturalLakes';
@@ -47,6 +48,7 @@ import {
   type MapRiverPath,
   type MapSliderParams,
   type RiverClassOverride,
+  type SuggestedSeaLevel,
   type UserWaterEdit,
 } from './mapTypes';
 import type { ImageryWaterGrid } from './riverGeometry';
@@ -89,6 +91,7 @@ export type MapWorkerResponse =
       minElev: number;
       maxElev: number;
       coarseRelief?: CoarseReliefData;
+      suggestedSeaLevel?: SuggestedSeaLevel | null;
     }
   | { id: number; type: 'full'; data: GeneratedMapData }
   | { id: number; type: 'error'; error: string };
@@ -108,6 +111,7 @@ interface CachedArea {
   imageryWater: ImageryWaterGrid;
   oceanMask: Uint8Array;
   coastalShallowMask: Uint8Array;
+  sandyMudBeachMask: Uint8Array;
   previewOriginalHeights: Float32Array;
   previewBiomeMask: Uint8Array;
   flowAnalysis: FlowAnalysis;
@@ -175,7 +179,13 @@ function buildPreview(
     undefined,
     sliders.autoRivers && sliders.matchRealWidth ? area.imageryWater : undefined,
     riverOverrides,
-    { oceanMask: area.oceanMask, oceanMaskSize: area.colorTintSize },
+    {
+      oceanMask: area.oceanMask,
+      oceanMaskSize: area.colorTintSize,
+      sandyMudBeachMask: area.sandyMudBeachMask,
+      sandyMudBeachMaskSize: area.colorTintSize,
+      lat: area.params.lat,
+    },
   );
   area.lastRivers = res.rivers;
   area.lastLakes = res.lakes;
@@ -367,6 +377,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         },
         oceanMask: tpl.oceanMask,
         coastalShallowMask: tpl.coastalShallowMask,
+        sandyMudBeachMask: tpl.sandyMudBeachMask,
         previewOriginalHeights,
         previewBiomeMask,
         flowAnalysis,
@@ -374,8 +385,22 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         lastLakes: [],
       };
 
+      const suggestedSeaLevel = computeSuggestedSeaLevel({
+        heights: previewOriginalHeights,
+        gridSize: PREVIEW_GRID_SIZE,
+        minElev: cached.minElev,
+        maxElev: cached.maxElev,
+        oceanMask: tpl.oceanMask,
+        inlandWaterMask: tpl.inlandWaterMask,
+        maskSize: tpl.colorTintSize,
+      });
+      const initSliders: MapSliderParams =
+        suggestedSeaLevel && !params.seaLevelEnabled && params.autoOcean !== true
+          ? { ...params, seaLevelEnabled: true, seaLevelOffsetM: suggestedSeaLevel.offsetM }
+          : params;
+
       ctx.postMessage({ id, type: 'progress', frac: 0.92, stage: 'Carving rivers, erosion & banks...' });
-      const preview = buildPreview(cached, params, []);
+      const preview = buildPreview(cached, initSliders, []);
 
       let cMin = Infinity;
       let cMax = -Infinity;
@@ -393,7 +418,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
       };
 
       ctx.postMessage(
-        { id, type: 'preview', preview, minElev: cached.minElev, maxElev: cached.maxElev, coarseRelief },
+        { id, type: 'preview', preview, minElev: cached.minElev, maxElev: cached.maxElev, coarseRelief, suggestedSeaLevel },
         [
           preview.heights.buffer,
           preview.waterSurface.buffer,
@@ -491,7 +516,13 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         refinedLakes,
         sliders.autoRivers && sliders.matchRealWidth ? area.imageryWater : undefined,
         req.riverOverrides,
-        { oceanMask: area.oceanMask, oceanMaskSize: area.colorTintSize },
+        {
+          oceanMask: area.oceanMask,
+          oceanMaskSize: area.colorTintSize,
+          sandyMudBeachMask: area.sandyMudBeachMask,
+          sandyMudBeachMaskSize: area.colorTintSize,
+          lat: area.params.lat,
+        },
       );
 
       const bankWeightU8 = new Uint8Array(fullRes.bankWeight.length);
