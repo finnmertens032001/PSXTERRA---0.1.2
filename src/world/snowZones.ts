@@ -10,6 +10,7 @@ import { clamp, lerp, smoothstep } from '../core/math';
 import { fbm2D } from '../core/noise';
 import { computeLocalTreeLineM } from './alpineZones';
 import { estimateTreeLineM } from './biomeEcology';
+import { lookupTropicalParadiseWeight } from './tropicalParadiseBiome';
 
 export type SnowMode = 'auto' | 'off' | 'custom';
 
@@ -61,6 +62,7 @@ export function resolveMapSnowConfig(
   settings: SnowSettings | null | undefined,
   latDeg: number,
   treeLineM?: number,
+  lonDeg?: number,
 ): { enabled: boolean; baseSnowLineM: number; mode: SnowMode } {
   const mode: SnowMode = settings?.snowMode ?? 'auto';
   if (mode === 'off') {
@@ -70,6 +72,10 @@ export function resolveMapSnowConfig(
   if (mode === 'custom') {
     const raw = Number.isFinite(settings?.snowLineM) ? (settings!.snowLineM as number) : autoLine;
     return { enabled: true, baseSnowLineM: clamp(Math.round(raw), 0, 5500), mode };
+  }
+  // Tropical Palm Paradise suppresses auto snow line & alpine frost in lowlands and slopes.
+  if (Number.isFinite(lonDeg) && lookupTropicalParadiseWeight(latDeg, lonDeg as number) >= 0.45) {
+    return { enabled: false, baseSnowLineM: 99999, mode: 'auto' };
   }
   return { enabled: true, baseSnowLineM: autoLine, mode: 'auto' };
 }

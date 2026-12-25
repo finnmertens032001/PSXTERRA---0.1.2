@@ -377,6 +377,9 @@ export class WeatherSystem {
     } else if (kind === 'mediterranean') {
       this.autoKind = 'clear';
       this.autoTimerS = 210 + this.rand() * 120;
+    } else if (kind === 'tropicalParadise') {
+      this.autoKind = 'clear';
+      this.autoTimerS = 160 + this.rand() * 90;
     } else {
       // Preserve exact default temperate behavior
       if (seedInitial) {
@@ -533,6 +536,31 @@ export class WeatherSystem {
       } else {
         this.autoKind = r < 0.25 && this.autoKind === 'light_rain' ? 'rain' : 'clear';
         this.autoTimerS = this.autoKind === 'clear' ? 200 + this.rand() * 140 : 50 + this.rand() * 40;
+      }
+      this.state.activeKind = this.autoKind;
+      return;
+    }
+
+    if (this.climateKind === 'tropicalParadise') {
+      // Tropical Palm Paradise (Hawaii): bright sunny skies with short warm passing showers, zero snow
+      if (this.autoKind === 'clear') {
+        if (r < 0.68) {
+          this.autoKind = 'clear';
+          this.autoTimerS = 140 + this.rand() * 100;
+        } else if (r < 0.86) {
+          this.autoKind = 'light_rain';
+          this.autoTimerS = 22 + this.rand() * 20;
+        } else if (r < 0.94) {
+          this.autoKind = 'rain';
+          this.autoTimerS = 26 + this.rand() * 22;
+        } else {
+          this.autoKind = 'distant_thunder';
+          this.autoTimerS = 40 + this.rand() * 25;
+        }
+      } else {
+        // Passing showers clear rapidly back to sunshine
+        this.autoKind = r < 0.85 ? 'clear' : 'light_rain';
+        this.autoTimerS = this.autoKind === 'clear' ? 150 + this.rand() * 80 : 20 + this.rand() * 16;
       }
       this.state.activeKind = this.autoKind;
       return;

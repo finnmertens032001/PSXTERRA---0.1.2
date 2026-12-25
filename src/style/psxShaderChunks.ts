@@ -37,6 +37,8 @@ export interface PsxSharedUniforms {
   uWindDir: THREE.IUniform<THREE.Vector2>;
   uWindStrength: THREE.IUniform<number>;
   uSavannaWetness: THREE.IUniform<number>;
+  uTropicalParadise: THREE.IUniform<number>;
+  uTropicalVolcanic: THREE.IUniform<number>;
 }
 
 export function createPsxSharedUniforms(
@@ -87,6 +89,8 @@ export function createPsxSharedUniforms(
     uWindDir: { value: new THREE.Vector2(0.86, 0.51) },
     uWindStrength: { value: 0.65 },
     uSavannaWetness: { value: 0 },
+    uTropicalParadise: { value: 0 },
+    uTropicalVolcanic: { value: 0 },
   };
 }
 

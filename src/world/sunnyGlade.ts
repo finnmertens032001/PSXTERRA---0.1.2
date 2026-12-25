@@ -46,6 +46,15 @@ import {
 } from './warmBiomeData';
 import { computeCelestialState } from './celestial';
 import { estimateClimateWeights } from './climate';
+import {
+  TROPICAL_BACK_BEACH_MAX_M,
+  TROPICAL_LOWLAND_MAX_ELEV_M,
+} from './tropicalParadiseBiome';
+import {
+  PARADISE_BEACH_SWATCH_HEX,
+  PARADISE_GROVE_SWATCH_HEX,
+  RAINFOREST_VALLEY_SWATCH_HEX,
+} from './tropicalParadiseFlora';
 
 export const MAX_ACTIVE_GLADES = 4;
 
@@ -196,6 +205,10 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
   const searchHalf = Math.max(40, opts.halfM - margin);
   const sizeKm = (opts.halfM * 2) / 1000;
 
+  // Strictly forbid Sunny Glades on Tropical Palm Paradise maps (even on fallback)
+  const baseCw = estimateClimateWeights(opts.seedLat, opts.seedLon, 0.1);
+  if (baseCw.tropicalParadise > 0.25) return [];
+
   // Rarity gate scaled by map area so small maps often have 0 or 1, large maps rarely have >2
   const absLat = Math.abs(opts.seedLat);
   const isColdNorthRegion = absLat >= 58;
@@ -227,10 +240,16 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
       if (h === null || h >= opts.treeLineM * 0.84) continue;
 
       // Sunny Glades belong strictly in temperate forests & mountain/hill sides
-      // (plus very rarely cold/northern biomes). Never in deserts, savannas, rainforests, or Med lowlands.
+      // (plus very rarely cold/northern biomes). Never in deserts, savannas, rainforests, Med lowlands, or Tropical Palm Paradise.
       const altRatio = clamp(h / Math.max(120, opts.treeLineM), 0, 1.2);
       const cw = estimateClimateWeights(opts.seedLat, opts.seedLon, altRatio);
-      if (cw.hotDesert > 0.08 || cw.savanna > 0.10 || cw.tropicalRainforest > 0.10 || cw.mediterranean > 0.35) {
+      if (
+        cw.hotDesert > 0.08 ||
+        cw.savanna > 0.10 ||
+        cw.tropicalRainforest > 0.10 ||
+        cw.tropicalParadise > 0.10 ||
+        cw.mediterranean > 0.35
+      ) {
         continue;
       }
 
@@ -480,6 +499,9 @@ export type BiomeTeleportId =
   | 'savanna'
   | 'hotDesert'
   | 'rainforest'
+  | 'paradiseBeach'
+  | 'paradiseGrove'
+  | 'rainforestValley'
   | 'riparian'
   | 'shore'
   | 'rock';
@@ -512,6 +534,9 @@ export const BIOME_TELEPORT_OPTIONS: ReadonlyArray<BiomeTeleportOption> = [
   { id: 'savanna', label: 'African Savanna', subtitle: 'Acacia, rare baobab, golden grass & mounds', swatchHex: SAVANNA_SWATCH_HEX },
   { id: 'hotDesert', label: 'Hot Desert', subtitle: 'Dunes, gravel plains & oasis palms', swatchHex: HOT_DESERT_SWATCH_HEX },
   { id: 'rainforest', label: 'Tropical Rainforest', subtitle: 'Tall layered canopy, lianas, palms & ferns', swatchHex: RAINFOREST_SWATCH_HEX },
+  { id: 'paradiseBeach', label: 'Paradise Beach', subtitle: 'Golden/black sand, leaning palms & turquoise lagoon', swatchHex: PARADISE_BEACH_SWATCH_HEX },
+  { id: 'paradiseGrove', label: 'Paradise Grove', subtitle: 'Coconut groves, bananas, hibiscus & plumeria', swatchHex: PARADISE_GROVE_SWATCH_HEX },
+  { id: 'rainforestValley', label: 'Rainforest Valley', subtitle: 'Tree ferns, giant taro, vines & mossy basalt', swatchHex: RAINFOREST_VALLEY_SWATCH_HEX },
   { id: 'broadleaf', label: 'Broadleaf Forest', subtitle: 'Warm oak & birch woods', swatchHex: '#60762e' },
   { id: 'mixed', label: 'Mixed Woods', subtitle: 'Conifer & broadleaf canopy', swatchHex: '#406a34' },
   { id: 'pineHeath', label: 'Dry Pine Heath', subtitle: 'High-trunk sunlit pines', swatchHex: '#4c6638' },
@@ -549,6 +574,11 @@ export interface BiomeSearchEnv {
   getForestDensity?: (x: number, z: number) => number;
   /** Optional [wetland, dryGrassland, shrubland, mountainMeadow] 0..1 surface ecology weights */
   getSurfaceEcology?: (x: number, z: number) => readonly [number, number, number, number] | null;
+  /** Optional Tropical Palm Paradise sea-only distance/direction & weight helpers */
+  getSeaDistM?: (x: number, z: number) => number;
+  getSeaDir?: (x: number, z: number) => readonly [number, number];
+  getParadiseWeight?: () => number;
+  getSeaLvl?: () => number;
 }
 
 function matchesTeleportBiome(
@@ -605,6 +635,10 @@ function matchesTeleportBiome(
       return fType === FOREST_TYPE_HOT_DESERT && (b === undefined || b !== BIOME_WATER);
     case 'rainforest':
       return fType === FOREST_TYPE_RAINFOREST && (b === undefined || b !== BIOME_WATER);
+    case 'paradiseBeach':
+    case 'paradiseGrove':
+    case 'rainforestValley':
+      return false; // handled by specialized sea/elevation search below
     case 'riparian':
       return fType === FOREST_TYPE_RIPARIAN || (wDist >= 4 && wDist <= 18 && b !== BIOME_WATER);
     case 'shore':
@@ -649,6 +683,72 @@ export function findBiomeTeleportTarget(
       exactMatch: true,
       lookX: bestSite.cx,
       lookZ: bestSite.cz,
+    };
+  }
+
+  // Tropical Palm Paradise specialized sea-distance & elevation zone search
+  if (id === 'paradiseBeach' || id === 'paradiseGrove' || id === 'rainforestValley') {
+    const tpW = env.getParadiseWeight ? env.getParadiseWeight() : 0;
+    if (tpW <= 0.25) return null;
+    const seaLvl = env.getSeaLvl ? env.getSeaLvl() : 0;
+    const limitTp = Math.max(40, env.halfM - 28);
+    const stepTp = Math.max(18, Math.min(56, env.halfM / 28));
+    let bestTp: { x: number; z: number; y: number; dist: number; score: number; lookX?: number; lookZ?: number } | null = null;
+
+    for (let z = -limitTp; z <= limitTp; z += stepTp) {
+      for (let x = -limitTp; x <= limitTp; x += stepTp) {
+        if (env.isInWater(x, z)) continue;
+        const y = env.getHeight(x, z);
+        if (y === null || !Number.isFinite(y)) continue;
+        const elev = y - seaLvl;
+        const seaD = env.getSeaDistM ? env.getSeaDistM(x, z) : Infinity;
+
+        let match = false;
+        let idealPenalty = 0;
+        if (id === 'paradiseBeach') {
+          match = Number.isFinite(seaD) && seaD >= 4 && seaD <= 28 && elev >= 0.3 && elev <= 12;
+          idealPenalty = Math.abs(seaD - 12) * 8;
+        } else if (id === 'paradiseGrove') {
+          match =
+            (!Number.isFinite(seaD) || seaD >= TROPICAL_BACK_BEACH_MAX_M * 0.72) &&
+            elev >= 3 &&
+            elev <= TROPICAL_LOWLAND_MAX_ELEV_M - 10;
+          idealPenalty = Math.abs(elev - 38) * 3;
+        } else {
+          match = elev >= TROPICAL_LOWLAND_MAX_ELEV_M + 10;
+          idealPenalty = Math.abs(elev - 220) * 1.5;
+        }
+        if (!match) continue;
+
+        const dist = Math.hypot(x - env.playerX, z - env.playerZ);
+        const tooClosePenalty = dist < 18 ? 4000 : 0;
+        const score = dist + idealPenalty + tooClosePenalty;
+        if (!bestTp || score < bestTp.score) {
+          let lookX: number | undefined;
+          let lookZ: number | undefined;
+          if (id === 'paradiseBeach' && env.getSeaDir) {
+            const [dx, dz] = env.getSeaDir(x, z);
+            if (Math.hypot(dx, dz) > 0.1) {
+              lookX = x + dx * 45;
+              lookZ = z + dz * 45;
+            }
+          }
+          bestTp = { x, z, y, dist, score, lookX, lookZ };
+        }
+      }
+    }
+
+    if (!bestTp) return null;
+    return {
+      id,
+      label,
+      x: bestTp.x,
+      z: bestTp.z,
+      y: bestTp.y,
+      distanceM: bestTp.dist,
+      exactMatch: true,
+      lookX: bestTp.lookX,
+      lookZ: bestTp.lookZ,
     };
   }
 

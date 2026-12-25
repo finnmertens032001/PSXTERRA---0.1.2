@@ -415,6 +415,9 @@ export function generateOuterTreeCell(
         species = pickSavannaSpecies(varC);
       } else if (ck === 'tropicalRainforest') {
         species = pickRainforestSpecies(rv, varC);
+      } else if (ck === 'tropicalParadise') {
+        // Phase 1 suppresses temperate conifers/oaks/birches on paradise islands; Phase 2+ adds coconut & tropical canopy.
+        continue;
       } else {
         species = pickOuterSpecies(clamp(rv * 0.65 + varC * 0.35, 0, 1), varC, density);
       }
@@ -506,6 +509,8 @@ function collectOuterImpostorSites(
         species = pickSavannaSpecies(sizeR);
       } else if (climateKind === 'tropicalRainforest') {
         species = pickRainforestSpecies(rv, sizeR);
+      } else if (climateKind === 'tropicalParadise') {
+        continue;
       } else {
         species =
           slope >= 0.22
@@ -572,7 +577,7 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
   const bN = OUTER_BORDER_SAMPLES;
   const seed = computeBiomeSeed(lat, lon);
   const outerClimate: ClimateKind = dominantClimateKind(estimateClimateWeights(lat, lon, 0));
-  const snowCfg = resolveMapSnowConfig(sliders, lat, treeLineM);
+  const snowCfg = resolveMapSnowConfig(sliders, lat, treeLineM, lon);
 
   const borderHeightsNorth = new Float32Array(bN);
   const borderHeightsSouth = new Float32Array(bN);
@@ -1071,6 +1076,12 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
             r = lerp(138, 156, slateVar) * rockTone;
             g = lerp(112, 128, slateVar) * rockTone;
             b = lerp(82, 94, slateVar) * rockTone;
+          } else if (outerClimate === 'tropicalParadise') {
+            // Vertically fluted dark basalt cliffs with hanging green streaks (no cool grey alpine rock)
+            const greenStreak = smoothstep(0.45, 0.85, streakN);
+            r = lerp(38, 30, greenStreak) * rockTone;
+            g = lerp(40, 74, greenStreak) * rockTone;
+            b = lerp(44, 32, greenStreak) * rockTone;
           } else {
             r = lerp(84, 98, slateVar) * rockTone;
             g = lerp(88, 102, slateVar) * rockTone;
@@ -1101,6 +1112,13 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
           g = lerp(78, 62, fMix) * trfTone;
           b = lerp(42, 28, fMix) * trfTone;
           forestA = Math.round(clamp(0.45 + fMix * 0.55, 0, 1) * 255);
+        } else if (outerClimate === 'tropicalParadise') {
+          const trfTone = 0.88 + detailN * 0.22;
+          const fMix = smoothstep(0.18, 0.58, fPatch);
+          r = lerp(58, 30, fMix) * trfTone;
+          g = lerp(112, 82, fMix) * trfTone;
+          b = lerp(44, 34, fMix) * trfTone;
+          forestA = 0;
         } else if (outerClimate === 'mediterranean') {
           const altFade = 1 - smoothstep(localTl * 0.68, localTl * 0.99, h);
           const fScore = fPatch * altFade;

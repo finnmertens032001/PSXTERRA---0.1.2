@@ -68,7 +68,13 @@ import {
   type BiomeTeleportId,
   type SunnyGladeSite,
 } from './world/sunnyGlade';
-import { dominantClimateKind, estimateClimateWeights } from './world/climate';
+import { dominantClimateKind, estimateClimateWeights, lookupClimateWeights } from './world/climate';
+import {
+  isDryTropicalCoastBlocked,
+  lookupTropicalParadiseWeight,
+  lookupTropicalVolcanicFactor,
+} from './world/tropicalParadiseBiome';
+import { computeTropicalParadiseAtmosphereProfile } from './world/tropicalParadiseFlora';
 import { UnderwaterFx } from './world/underwaterFx';
 import { computeLocalSnowBlend, isWarmLowlandClimate } from './world/weather';
 import { WeatherFxSystem } from './world/weatherFx';
@@ -521,6 +527,13 @@ function buildBiomeSearchEnv(): BiomeSearchEnv {
             return [surf[o] / 255, surf[o + 1] / 255, surf[o + 2] / 255, surf[o + 3] / 255] as const;
           }
         : undefined,
+    getSeaDistM: (x, z) => heightfieldWorld.getSeaSignedDistanceAndDir(x, z).distM,
+    getSeaDir: (x, z) => {
+      const s = heightfieldWorld.getSeaSignedDistanceAndDir(x, z);
+      return [s.dirX, s.dirZ] as const;
+    },
+    getParadiseWeight: () => heightfieldWorld.getTropicalParadiseWeight(),
+    getSeaLvl: () => heightfieldWorld.getSeaLevelM(),
   };
 }
 
@@ -587,8 +600,13 @@ const biomePanel = new BiomeTeleportPanel(hudRoot, {
     if (!m) return;
     if (id === 'sunnyGlade' && world.getSunnyGlades().length === 0) {
       const { lat, lon } = getActiveCoords();
+      const baseCw = estimateClimateWeights(lat, lon, 0.1);
+      if (baseCw.tropicalParadise > 0.25) {
+        biomePanel.setStatus('No Sunny Glade biome found on this map.', true);
+        return;
+      }
       const treeLineM = estimateTreeLineM(lat);
-      const snowCfg = resolveMapSnowConfig(m.params, lat, treeLineM);
+      const snowCfg = resolveMapSnowConfig(m.params, lat, treeLineM, lon);
       const gladeSeed = computeMapTreeSeed(m.params.lat, m.params.lon);
       const fallbackSites = findSunnyGladeSites({
         halfM: m.halfM,
@@ -916,6 +934,8 @@ function unloadActiveWorld(): void {
   world.bakedTrees.setSnowConfig(false, 1800, 0);
   world.vegetation.setSnowConfig(false, 1800);
   sharedUniforms.uSnowEnabled.value = 0;
+  sharedUniforms.uTropicalParadise.value = 0;
+  sharedUniforms.uTropicalVolcanic.value = 0;
   sharedUniforms.uSnowLineM.value = 1800;
   sharedUniforms.uSnowSeed.value = 0;
   world.resetForOrigin();
@@ -996,10 +1016,17 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   world.setWaterSampleProvider(() => heightfieldWorld.getWaterSamples());
   const treeLineM = estimateTreeLineM(data.params.lat);
   const mapSeed = computeBiomeSeed(data.params.lat, data.params.lon);
-  const snowCfg = resolveMapSnowConfig(data.params, data.params.lat, treeLineM);
+  const snowCfg = resolveMapSnowConfig(data.params, data.params.lat, treeLineM, data.params.lon);
   sharedUniforms.uSnowEnabled.value = snowCfg.enabled ? 1 : 0;
   sharedUniforms.uSnowLineM.value = snowCfg.baseSnowLineM;
   sharedUniforms.uSnowSeed.value = mapSeed;
+  const loadClimate = lookupClimateWeights(data.params.lat, data.params.lon);
+  const tpActive = isDryTropicalCoastBlocked(loadClimate)
+    ? 0
+    : lookupTropicalParadiseWeight(data.params.lat, data.params.lon);
+  sharedUniforms.uTropicalParadise.value = tpActive;
+  sharedUniforms.uTropicalVolcanic.value =
+    tpActive > 0.01 ? lookupTropicalVolcanicFactor(data.params.lat, data.params.lon) : 0;
   world.vegetation.setSnowConfig(snowCfg.enabled, snowCfg.baseSnowLineM);
   const eco = data.ecology;
   const hasEcoMask = !!(eco && eco.warpedBiomeMask.length === eco.size * eco.size);
@@ -1113,7 +1140,12 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
     out.season = rawSeason === 'winter' && out.snowCoverage <= 0.08 && out.snowDeep <= 0.05 ? 'autumn' : rawSeason;
   });
 
-  if (data.sunnyGlades !== undefined) {
+  const mapParadiseCw = lookupClimateWeights(data.params.lat, data.params.lon);
+  const isParadiseMap =
+    mapParadiseCw.tropicalParadise > 0.25 && !isDryTropicalCoastBlocked(mapParadiseCw);
+  if (isParadiseMap) {
+    syncGladeUniforms([]);
+  } else if (data.sunnyGlades !== undefined) {
     syncGladeUniforms(data.sunnyGlades);
   } else {
     const organicGlades = findSunnyGladeSites({
@@ -1380,6 +1412,11 @@ const _savannaGoldenHazeColor = new THREE.Color(0xe6be78);
 const _savannaDryDustColor = new THREE.Color(0xd99e62);
 const _savannaOrangeSunsetColor = new THREE.Color(0xf27d32);
 const _savannaWarmSunColor = new THREE.Color(0xffe19e);
+const _tpHumidHazeColor = new THREE.Color(0xa6dce8);
+const _tpPinkOrangeSunsetColor = new THREE.Color(0xff8e6b);
+const _tpWarmSunColor = new THREE.Color(0xfff1cc);
+const _tpWarmNightFogColor = new THREE.Color(0x1c2840);
+const _tpWarmNightSkyColor = new THREE.Color(0x32466e);
 const _uwFogColor = new THREE.Color(CONFIG.UNDERWATER_FOG_COLOR);
 const _uwDeepColor = new THREE.Color(0x061b24);
 const _uwNightColor = new THREE.Color(0x02080e);
@@ -1687,6 +1724,27 @@ function renderWorldFrame(dtSim: number): void {
       sun.color.lerp(_savannaOrangeSunsetColor, savAtmo.orangeSunsetMix * 0.65);
     }
   }
+  let tpCloudFloor = 0;
+  if (playerClimate === 'tropicalParadise' && !camUnderwater) {
+    const tpAtmo = computeTropicalParadiseAtmosphereProfile(nf, stormAmt, wf.celestial.sunElevationDeg);
+    sun.color.lerp(_tpWarmSunColor, (1 - nf) * 0.25);
+    sun.intensity *= tpAtmo.sunIntensityMult;
+    hemi.intensity *= tpAtmo.ambientIntensityMult;
+    fog.near *= tpAtmo.fogDistMult;
+    fog.far *= tpAtmo.fogDistMult;
+    tpCloudFloor = tpAtmo.puffyCloudFloor;
+    if (tpAtmo.humidHazeMix > 0.01) {
+      fog.color.lerp(_tpHumidHazeColor, tpAtmo.humidHazeMix);
+    }
+    if (tpAtmo.pinkOrangeSunsetMix > 0.01) {
+      fog.color.lerp(_tpPinkOrangeSunsetColor, tpAtmo.pinkOrangeSunsetMix * 0.72);
+      sun.color.lerp(_tpPinkOrangeSunsetColor, tpAtmo.pinkOrangeSunsetMix * 0.68);
+    }
+    if (tpAtmo.warmNightMix > 0.01) {
+      fog.color.lerp(_tpWarmNightFogColor, tpAtmo.warmNightMix * 0.55);
+      hemi.color.lerp(_tpWarmNightSkyColor, tpAtmo.warmNightMix * 0.45);
+    }
+  }
   (scene.background as THREE.Color).copy(fog.color);
 
   if (camUnderwater) {
@@ -1774,7 +1832,7 @@ function renderWorldFrame(dtSim: number): void {
   worldBorder.update(_playerVec, elapsed);
 
   sharedUniforms.uCloudShadowOffset.value.copy(world.sky.getCloudShadowOffset());
-  sharedUniforms.uCloudCoverage.value = wf.weather.cloudCoverage;
+  sharedUniforms.uCloudCoverage.value = Math.max(wf.weather.cloudCoverage, tpCloudFloor);
   sharedUniforms.uCloudShadowsOn.value =
     CONFIG.ENABLE_CLOUDS && CONFIG.ENABLE_CLOUD_SHADOWS && world.sky.getCloudQualityConfig().shadowEnabled
       ? 1.0

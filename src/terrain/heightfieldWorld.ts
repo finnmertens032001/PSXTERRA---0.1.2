@@ -25,6 +25,21 @@ import {
 } from '../world/biomeEcology';
 import { lookupClimateWeights } from '../world/climate';
 import {
+  classifyTropicalZone,
+  computeSeaOnlyDistanceField,
+  computeTropicalSeaEdgeNoiseM,
+  computeTropicalVolcanicSandFactor,
+  encodeSeaBeachProxByte,
+  isDryTropicalCoastBlocked,
+  lookupTropicalParadiseWeight,
+  lookupTropicalVolcanicFactor,
+  pickTropicalBeachPropKind,
+  sampleSeaOnlyField,
+  type SeaOnlyDistanceField,
+} from '../world/tropicalParadiseBiome';
+import { TropicalParadiseRenderer } from '../world/tropicalParadiseRenderer';
+import { createBeachPropTextures } from '../textures/tropicalParadiseTextures';
+import {
   sampleForestFieldUV,
   type ForestField,
 } from '../world/forestField';
@@ -129,6 +144,17 @@ export class HeightfieldWorld {
   private sedgeMesh: THREE.InstancedMesh | null = null;
   private driftwoodMesh: THREE.InstancedMesh | null = null;
   private shoreRockMesh: THREE.InstancedMesh | null = null;
+  private tpShellMesh: THREE.InstancedMesh | null = null;
+  private tpCoralMesh: THREE.InstancedMesh | null = null;
+  private tpSeaweedMesh: THREE.InstancedMesh | null = null;
+  private tpCoconutMesh: THREE.InstancedMesh | null = null;
+  private tpLavaRockMesh: THREE.InstancedMesh | null = null;
+  private tpDriftwoodMesh: THREE.InstancedMesh | null = null;
+  private seaField: SeaOnlyDistanceField | null = null;
+  private tpRenderer: TropicalParadiseRenderer | null = null;
+  private tpBeachTex: ReturnType<typeof createBeachPropTextures> | null = null;
+  private tropicalParadiseWeight = 0;
+  private tropicalVolcanicFactor = 0;
   private violationMesh: THREE.InstancedMesh | null = null;
   private violationsVisible = false;
   private lastValidation: WaterValidationResult | null = null;
@@ -406,54 +432,104 @@ export class HeightfieldWorld {
       this.surfaceTex = null;
     }
 
+    // Resolve Tropical Palm Paradise weight (with dry-coast exclusion) and build sea-only distance/gradient field
+    // strictly from oceanMask (inland lakes & rivers never get sea beaches or leaning palms!).
+    const mapClimate = lookupClimateWeights(data.params.lat, data.params.lon);
+    const tpRawW = lookupTropicalParadiseWeight(data.params.lat, data.params.lon);
+    const tpActiveW = isDryTropicalCoastBlocked(mapClimate) ? 0 : tpRawW;
+    this.tropicalParadiseWeight = tpActiveW;
+    this.tropicalVolcanicFactor = tpActiveW > 0.01 ? lookupTropicalVolcanicFactor(data.params.lat, data.params.lon) : 0;
+    const tpSeed =
+      ((Math.round(data.params.lat * 1000) * 73856093) ^ (Math.round(data.params.lon * 1000) * 19349663)) >>> 0;
+    const oceanEcoSrcForSea = data.ecology?.oceanMask ? data.ecology : data.preview.ecology;
+    const oMaskForSea = oceanEcoSrcForSea?.oceanMask;
+    const oSizeForSea = oceanEcoSrcForSea?.size ?? 0;
+    this.seaField =
+      oMaskForSea && oSizeForSea >= 2
+        ? computeSeaOnlyDistanceField(oMaskForSea, oSizeForSea, data.sizeM)
+        : null;
+
     // Build warm-belt ground shading map (R=hotDesert, G=savanna, B=rainforest, A=med+groves)
-    // and optional palm oasis map (R=palmCoast/oasis) directly from existing ecology.typeWeights
-    // so cached maps work with zero MAP_DATA_VERSION bump.
+    // and optional palm oasis / tropical beach map (R=palmCoast/oasis, G=oasisProx or seaBeachProx, B=oasisFlag, A=paradiseWeight)
+    // directly from existing ecology.typeWeights so cached maps work with zero MAP_DATA_VERSION bump.
     const tw = ecoSrc?.typeWeights;
     const ecoCells = ecoSrc ? ecoSrc.size * ecoSrc.size : 0;
     const twChannels = tw && ecoCells > 0 ? Math.floor(tw.length / ecoCells) : 0;
-    if (ecoSrc && tw && twChannels >= 9 && ecoSrc.size >= 2) {
-      const wSize = ecoSrc.size;
+    const hasSeaField = Boolean(this.seaField?.hasOcean);
+    const needTpPalmTex = tpActiveW > 0.01;
+    if ((ecoSrc && tw && twChannels >= 9 && ecoSrc.size >= 2) || needTpPalmTex) {
+      const wSize = ecoSrc && ecoSrc.size >= 2 ? ecoSrc.size : Math.min(128, data.gridSize);
       const wBuf = new Uint8Array(wSize * wSize * 4);
       const pBuf = new Uint8Array(wSize * wSize * 4);
       let anyWarm = false;
-      let anyPalm = false;
+      let anyPalm = needTpPalmTex;
       const hasWaterSdf = Boolean(data.waterSdf && data.waterSdfSize >= 8);
-      const isHotDesertMap = lookupClimateWeights(data.params.lat, data.params.lon).hotDesert > 0.35;
+      const isHotDesertMap = mapClimate.hotDesert > 0.35;
+      const hasEcoTw = Boolean(ecoSrc && tw && twChannels >= 9 && ecoSrc.size === wSize);
+      const tpByte = clamp(Math.round(tpActiveW * 255), 0, 255);
       for (let i = 0; i < wSize * wSize; i++) {
-        const off = i * twChannels;
-        const medW = tw[off + 8] ?? 0;
-        const oliveW = twChannels > 9 ? (tw[off + 9] ?? 0) : 0;
-        const orangeW = twChannels > 10 ? (tw[off + 10] ?? 0) : 0;
-        const palmW = twChannels > 11 ? (tw[off + 11] ?? 0) : 0;
-        const savW = twChannels > 12 ? (tw[off + 12] ?? 0) : 0;
-        const desW = twChannels > 13 ? (tw[off + 13] ?? 0) : 0;
-        const trfW = twChannels > 14 ? (tw[off + 14] ?? 0) : 0;
-
-        const r = clamp(Math.round(desW), 0, 255);
-        const g = clamp(Math.round(savW), 0, 255);
-        const b = clamp(Math.round(trfW), 0, 255);
-        const a = clamp(Math.round(medW + oliveW + orangeW * 0.45), 0, 255);
-        const p = clamp(Math.round(palmW), 0, 255);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+        let p = 0;
         let oasisProx = 0;
         let oasisFlag = 0;
-        if (p > 0) {
-          anyPalm = true;
-          if (r > 12 || isHotDesertMap) oasisFlag = 255;
-          if (hasWaterSdf) {
+        if (hasEcoTw && tw) {
+          const off = i * twChannels;
+          const medW = tw[off + 8] ?? 0;
+          const oliveW = twChannels > 9 ? (tw[off + 9] ?? 0) : 0;
+          const orangeW = twChannels > 10 ? (tw[off + 10] ?? 0) : 0;
+          const palmW = twChannels > 11 ? (tw[off + 11] ?? 0) : 0;
+          const savW = twChannels > 12 ? (tw[off + 12] ?? 0) : 0;
+          const desW = twChannels > 13 ? (tw[off + 13] ?? 0) : 0;
+          const trfW = twChannels > 14 ? (tw[off + 14] ?? 0) : 0;
+
+          r = clamp(Math.round(desW), 0, 255);
+          g = clamp(Math.round(savW), 0, 255);
+          b = clamp(Math.round(trfW), 0, 255);
+          a = clamp(Math.round(medW + oliveW + orangeW * 0.45), 0, 255);
+          p = clamp(Math.round(palmW), 0, 255);
+          if (p > 0) {
+            anyPalm = true;
+            if (r > 12 || isHotDesertMap) oasisFlag = 255;
+            if (oasisFlag === 255 && hasWaterSdf) {
+              const gx = i % wSize;
+              const gz = (i - gx) / wSize;
+              const wx = (gx / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
+              const wz = (gz / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
+              const sd = sampleWaterSdfWorld(data.waterSdf!, data.waterSdfSize, data.sizeM, wx, wz);
+              if (Number.isFinite(sd) && sd < 150) {
+                oasisProx = clamp(Math.round((1 - Math.max(0, sd) / 150) * 255), 0, 255);
+              } else if (p > 24) {
+                oasisProx = clamp(Math.round(((p - 24) / 231) * 195), 48, 195);
+              }
+            } else if (oasisFlag === 255 && p > 24) {
+              oasisProx = clamp(Math.round(((p - 24) / 231) * 195), 48, 195);
+            } else if (oasisFlag === 0 && hasWaterSdf) {
+              const gx = i % wSize;
+              const gz = (i - gx) / wSize;
+              const wx = (gx / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
+              const wz = (gz / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
+              const sd = sampleWaterSdfWorld(data.waterSdf!, data.waterSdfSize, data.sizeM, wx, wz);
+              if (Number.isFinite(sd) && sd < 150) {
+                oasisProx = clamp(Math.round((1 - Math.max(0, sd) / 150) * 255), 0, 255);
+              }
+            }
+          }
+        }
+        let palmAlpha = 255;
+        if (tpActiveW > 0.01 && oasisFlag === 0) {
+          palmAlpha = tpByte;
+          if (hasSeaField) {
             const gx = i % wSize;
             const gz = (i - gx) / wSize;
             const wx = (gx / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
             const wz = (gz / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
-            const sd = sampleWaterSdfWorld(data.waterSdf!, data.waterSdfSize, data.sizeM, wx, wz);
-            if (Number.isFinite(sd) && sd < 150) {
-              oasisProx = clamp(Math.round((1 - Math.max(0, sd) / 150) * 255), 0, 255);
-            } else if (p > 24) {
-              // Satellite/OSM-mapped desert oasis without nearby river SDF tapers smoothly from innerGrove -> salt-crust outerMargin
-              oasisProx = clamp(Math.round(((p - 24) / 231) * 195), 48, 195);
-            }
-          } else if (p > 24) {
-            oasisProx = clamp(Math.round(((p - 24) / 231) * 195), 48, 195);
+            const sea = sampleSeaOnlyField(this.seaField, data.sizeM, data.halfM, wx, wz);
+            oasisProx = encodeSeaBeachProxByte(sea.distM);
+          } else {
+            oasisProx = 0;
           }
         }
         if (r > 0 || g > 0 || b > 0 || a > 0) anyWarm = true;
@@ -465,7 +541,7 @@ export class HeightfieldWorld {
         pBuf[dst] = p;
         pBuf[dst + 1] = oasisProx;
         pBuf[dst + 2] = oasisFlag;
-        pBuf[dst + 3] = 255;
+        pBuf[dst + 3] = palmAlpha;
       }
       if (anyWarm) {
         this.warmGroundTex = new THREE.DataTexture(wBuf, wSize, wSize, THREE.RGBAFormat);
@@ -578,11 +654,32 @@ export class HeightfieldWorld {
           }
         }
         const sandyBedByte = Math.round((sandyHits / 9) * 255);
+        let volcByte = 255;
+        if (tpActiveW > 0.01) {
+          const wx = -data.halfM + (x / Math.max(1, wdSize - 1)) * data.sizeM;
+          const wz = -data.halfM + (z / Math.max(1, wdSize - 1)) * data.sizeM;
+          const sxl = clamp(sx - 1, 0, data.gridSize - 1);
+          const sxr = clamp(sx + 1, 0, data.gridSize - 1);
+          const szu = clamp(sz - 1, 0, data.gridSize - 1);
+          const szd = clamp(sz + 1, 0, data.gridSize - 1);
+          const dhx = (data.heights[sRow + sxr] - data.heights[sRow + sxl]) / (2 * data.spacingM);
+          const dhz = (data.heights[szd * data.gridSize + sx] - data.heights[szu * data.gridSize + sx]) / (2 * data.spacingM);
+          const slDeg = (Math.atan(Math.hypot(dhx, dhz)) * 180) / Math.PI;
+          const vFac = computeTropicalVolcanicSandFactor(
+            data.params.lat,
+            data.params.lon,
+            wx,
+            wz,
+            slDeg,
+            tpSeed,
+          );
+          volcByte = clamp(Math.round(vFac * 255), 0, 255);
+        }
         const o = (z * wdSize + x) * 4;
         wdBuf[o] = clamp(Math.round((depthM / 40) * 255), 0, 255);
         wdBuf[o + 1] = isSea ? 255 : 0;
         wdBuf[o + 2] = data.bankMask[si] === BANK_SANDY_MUD ? Math.max(200, sandyBedByte) : sandyBedByte;
-        wdBuf[o + 3] = 255;
+        wdBuf[o + 3] = volcByte;
       }
     }
     this.waterDepthTex = new THREE.DataTexture(wdBuf, wdSize, wdSize, THREE.RGBAFormat);
@@ -663,6 +760,20 @@ export class HeightfieldWorld {
 
     this.buildWaterMeshes(data);
     this.buildReedTufts(data);
+    this.buildTropicalBeachProps(data);
+    if (this.tropicalParadiseWeight > 0.25) {
+      if (!this.tpRenderer) {
+        this.tpRenderer = new TropicalParadiseRenderer(this.shared);
+        this.reedGroup.add(this.tpRenderer.group);
+      }
+      this.tpRenderer.build({
+        data,
+        sampler: this.sampler,
+        seaField: this.seaField,
+        tropicalParadiseWeight: this.tropicalParadiseWeight,
+        isInWater: (wx, wz) => this.getWaterAt(wx, wz) !== null,
+      });
+    }
     this.buildBorderWalls(data);
     this.recountTris();
     this.lastLodX = Infinity;
@@ -746,7 +857,7 @@ export class HeightfieldWorld {
     });
     const depthTexForWater = this.waterDepthTex ?? this.tintTex;
     const hasDepthTex = this.waterDepthTex ? 1.0 : 0.0;
-    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v6';
+    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v7';
     this.waterMat.onBeforeCompile = (shader) => {
       shader.uniforms.uUnderwater = this.shared.uUnderwater;
       shader.uniforms.uUnderwaterTime = this.shared.uUnderwaterTime;
@@ -758,6 +869,8 @@ export class HeightfieldWorld {
       shader.uniforms.uHasWaterDepthMap = { value: hasDepthTex };
       shader.uniforms.uWaterDepthMap = { value: depthTexForWater };
       shader.uniforms.uWorldSizeM = { value: data.sizeM };
+      shader.uniforms.uTropicalParadise = this.shared.uTropicalParadise;
+      shader.uniforms.uTropicalVolcanic = this.shared.uTropicalVolcanic;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -783,6 +896,8 @@ export class HeightfieldWorld {
           uniform float uHasWaterDepthMap;
           uniform sampler2D uWaterDepthMap;
           uniform float uWorldSizeM;
+          uniform float uTropicalParadise;
+          uniform float uTropicalVolcanic;
           varying vec3 vHfWaterWorldPos;
           float waterHash21(vec2 p) {
             p = fract(p * vec2(123.34, 456.21));
@@ -868,13 +983,66 @@ export class HeightfieldWorld {
               baseWater = mix(baseWater, foamCol, fDith * 0.65 * mix(0.65, 1.0, isSea));
             }
 
+            // Tropical Palm Paradise real-bathymetry lagoon water (strictly sea-only, never inland lakes/rivers
+            // and never invented lagoons on deep open drop-off coastlines!)
+            float tpLagoonActive = clamp(uTropicalParadise, 0.0, 1.0) * smoothstep(0.35, 0.75, isSea);
+            if (tpLagoonActive > 0.01) {
+              float lagoonShallow = 1.0 - smoothstep(4.5, 11.5, depthM);
+              float reefZone = smoothstep(1.1, 2.5, depthM) * (1.0 - smoothstep(5.4, 8.6, depthM));
+              float nReefA = sin(vHfWaterWorldPos.x * 0.048 + cos(vHfWaterWorldPos.z * 0.041)) * cos(vHfWaterWorldPos.z * 0.052) * 0.5 + 0.5;
+              float nReefB = sin(vHfWaterWorldPos.x * 0.13 - vHfWaterWorldPos.z * 0.11) * 0.5 + 0.5;
+              float reefPatch = smoothstep(0.56, 0.84, nReefA * 0.65 + nReefB * 0.35) * reefZone;
+
+              vec3 lagShallow = vec3(0.14, 0.76, 0.74);  // vibrant clear Hawaiian turquoise
+              vec3 lagMid = vec3(0.06, 0.48, 0.62);      // luminous aquamarine lagoon
+              vec3 lagDeep = vec3(0.025, 0.14, 0.32);    // rich Pacific sapphire outside
+              vec3 lagCol = mix(lagShallow, lagMid, smoothstep(1.2, 6.2, depthM));
+              lagCol = mix(lagCol, lagDeep, smoothstep(6.2, 16.0, depthM));
+              // Subtle darker coral reef patches strictly inside real shallow bathymetry
+              lagCol = mix(lagCol, vec3(0.07, 0.24, 0.26), reefPatch * 0.68);
+              lagCol *= ripMod;
+
+              // Animated shallow caustic ripple light patterns (fade with depth, distance & night)
+              float cDistFade = 1.0 - smoothstep(26.0, 120.0, length(cameraPosition.xz - vHfWaterWorldPos.xz));
+              float cDepthFade = (1.0 - smoothstep(0.6, 6.8, depthM)) * lagoonShallow;
+              if (cDistFade > 0.01 && cDepthFade > 0.01) {
+                vec2 cp = vHfWaterWorldPos.xz * 0.48;
+                float ct = uUnderwaterTime;
+                float c1 = sin(cp.x * 1.8 + sin(cp.y * 1.5 + ct * 1.35) + ct * 0.75);
+                float c2 = sin(cp.y * 2.0 + cos(cp.x * 1.6 - ct * 1.15) - ct * 0.68);
+                float caustic = pow(clamp((c1 * c2 + 0.65) * 0.68, 0.0, 1.0), 3.2);
+                lagCol += vec3(0.30, 0.56, 0.54) * caustic * cDepthFade * cDistFade * (1.0 - uWaterNightFactor * 0.80) * 0.72;
+              }
+
+              // Re-apply subtle tropical Fresnel sky reflection
+              vec3 lagSkyRef = mix(vec3(0.28, 0.56, 0.76), uWaterSkyColor * 0.82, 0.45);
+              lagCol = mix(lagCol, mix(lagSkyRef, nightSkyRef, clamp(uWaterNightFactor, 0.0, 1.0)), clamp(0.06 + wFresnel * 0.34, 0.0, 0.40));
+
+              // Thin moving white surf foam line right at the wet sand edge (depthM < 0.85 m)
+              float surfEdge = 1.0 - smoothstep(0.06, 0.88, depthM);
+              if (surfEdge > 0.02) {
+                float surfWave = sin(vHfWaterWorldPos.x * 0.68 + vHfWaterWorldPos.z * 0.58 - uUnderwaterTime * 2.4) * 0.5 + 0.5;
+                float surfRing = smoothstep(0.26, 0.72, surfEdge * 0.82 + surfWave * 0.34);
+                float surfDith = step(bayer4Water(gl_FragCoord.xy), surfRing);
+                vec3 surfFoam = mix(vec3(0.90, 0.94, 0.95), uWaterSkyColor * 0.7, clamp(uWaterNightFactor, 0.0, 1.0));
+                lagCol = mix(lagCol, surfFoam, surfDith * surfEdge * 0.86);
+              }
+              baseWater = mix(baseWater, lagCol, tpLagoonActive);
+            }
+
             // Realistic opacity: shallow water shows rocky/sandy bottom; deep sea (> 10 m) is fully opaque!
             float shallowAlpha = mix(0.46, 0.78, smoothstep(0.1, 3.2, depthM));
             float midAlpha = mix(0.78, 0.95, smoothstep(3.2, 9.5, depthM));
             float waterAlpha = mix(shallowAlpha, midAlpha, step(3.2, depthM));
             waterAlpha = mix(waterAlpha, 1.0, smoothstep(8.5, 14.5, depthM));
+            if (tpLagoonActive > 0.01) {
+              // Extra crystal-clear lagoon shallows so pale coral sand clearly shines through
+              float clearLagoonAlpha = mix(0.26, 0.62, smoothstep(0.15, 4.2, depthM));
+              clearLagoonAlpha = mix(clearLagoonAlpha, 0.94, smoothstep(4.2, 11.5, depthM));
+              waterAlpha = mix(waterAlpha, clearLagoonAlpha, tpLagoonActive);
+            }
             // Grazing Fresnel angle also increases opacity like real water
-            waterAlpha = clamp(max(waterAlpha, 0.58 + wFresnel * 0.42), 0.42, 1.0);
+            waterAlpha = clamp(max(waterAlpha, mix(0.58, 0.34, tpLagoonActive) + wFresnel * 0.42), 0.24, 1.0);
 
             // Rain darkening + wind-chop contrast + expanding concentric raindrop ripples
             float rainAmt = clamp(uWaterRainIntensity, 0.0, 1.0);
@@ -1028,6 +1196,12 @@ export class HeightfieldWorld {
         const y = this.sampler.heightAt(wx, wz) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx, wz);
         const wSample = this.getWaterAt(wx, wz);
         const wSurf = wSample ? wSample.surfaceY : null;
+        // Skip temperate cattail reeds, sedges, and grey limestone boulders on Tropical Palm Paradise ocean beaches
+        // (inland lakes/rivers far from sea keep their natural riparian plants!).
+        if (this.tropicalParadiseWeight > 0.35 && this.seaField?.hasOcean) {
+          const seaCheck = sampleSeaOnlyField(this.seaField, data.sizeM, data.halfM, wx, wz);
+          if (seaCheck.distM < 56) continue;
+        }
 
         if (bank === BANK_SANDY_MUD) {
           // Organic sweeping marsh-lobe noise so reed beds form peninsulas/coves, not uniform hedges
@@ -1359,6 +1533,269 @@ export class HeightfieldWorld {
       if (this.shoreRockMesh.instanceColor) this.shoreRockMesh.instanceColor.needsUpdate = true;
       this.reedGroup.add(this.shoreRockMesh);
     }
+  }
+
+  /**
+   * Phase 1 static Tropical Palm Paradise beach props (strictly sea-only, zero wind sway, grounded firmly):
+   *  - Wet sand (0-3 m): shells, coral bits, seaweed wrack line
+   *  - Dry beach (3-20 m): driftwood, fallen coconuts, black lava rocks on volcanic coasts
+   *  - Back of beach (10-50 m): sparse fallen coconuts & lava rocks (open sightlines to the sea)
+   */
+  private buildTropicalBeachProps(data: GeneratedMapData): void {
+    if (this.tropicalParadiseWeight <= 0.25 || !this.seaField?.hasOcean) return;
+
+    const tpSeed =
+      ((Math.round(data.params.lat * 1000) * 73856093) ^ (Math.round(data.params.lon * 1000) * 19349663)) >>> 0;
+    const seaLvl =
+      data.preview.detectedOceanLevelM ??
+      (data.params.seaLevelEnabled ? data.minElev + data.params.seaLevelOffsetM : data.minElev);
+
+    const shells: Array<{ x: number; y: number; z: number; s: number; ry: number; shade: number }> = [];
+    const corals: Array<{ x: number; y: number; z: number; s: number; ry: number; rx: number }> = [];
+    const seaweeds: Array<{ x: number; y: number; z: number; sx: number; sz: number; ry: number }> = [];
+    const coconuts: Array<{ x: number; y: number; z: number; s: number; rx: number; ry: number }> = [];
+    const driftwood: Array<{ x: number; y: number; z: number; len: number; rad: number; ry: number }> = [];
+    const lavaRocks: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rx: number; ry: number; shade: number }> = [];
+
+    const MAX_SHELLS = 720;
+    const MAX_CORALS = 480;
+    const MAX_SEAWEED = 320;
+    const MAX_COCONUTS = 320;
+    const MAX_DRIFT = 140;
+    const MAX_LAVA_ROCKS = 520;
+
+    const step = Math.max(2, Math.floor(data.gridSize / 210));
+    const half = data.halfM;
+    for (let iz = 2; iz < data.gridSize - 2; iz += step) {
+      const wzBase = -half + (iz / (data.gridSize - 1)) * data.sizeM;
+      for (let ix = 2; ix < data.gridSize - 2; ix += step) {
+        const jx = (hash2D(ix, iz, tpSeed + 31) - 0.5) * 4.2;
+        const jz = (hash2D(ix + 11, iz + 5, tpSeed + 57) - 0.5) * 4.2;
+        const wx = -half + (ix / (data.gridSize - 1)) * data.sizeM + jx;
+        const wz = wzBase + jz;
+
+        const sea = sampleSeaOnlyField(this.seaField, data.sizeM, half, wx, wz);
+        if (!Number.isFinite(sea.distM) || sea.distM > 52) continue;
+
+        const wSample = this.getWaterAt(wx, wz);
+        const y = this.sampler.heightAt(wx, wz) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx, wz);
+        if (wSample !== null && wSample.depth > 0.02) continue;
+        if (y - seaLvl > 22) continue;
+
+        const eps = 2.0;
+        const hW = this.sampler.heightAt(wx - eps, wz) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx - eps, wz);
+        const hE = this.sampler.heightAt(wx + eps, wz) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx + eps, wz);
+        const hN = this.sampler.heightAt(wx, wz - eps) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx, wz - eps);
+        const hS = this.sampler.heightAt(wx, wz + eps) ?? sampleHeightfieldWorld(data.heights, data.gridSize, data.sizeM, wx, wz + eps);
+        const slopeDeg = (Math.atan(Math.hypot((hE - hW) / (2 * eps), (hS - hN) / (2 * eps))) * 180) / Math.PI;
+
+        const noiseM = computeTropicalSeaEdgeNoiseM(wx, wz, tpSeed);
+        const zone = classifyTropicalZone({
+          seaDistM: sea.distM,
+          elevAboveSeaM: y - seaLvl,
+          depthM: 0,
+          noiseM,
+        });
+        const volc = computeTropicalVolcanicSandFactor(data.params.lat, data.params.lon, wx, wz, slopeDeg, tpSeed);
+        const roll = hash2D(ix + 19, iz + 23, tpSeed + 89);
+        const sub = hash2D(ix + 7, iz + 37, tpSeed + 113);
+        const kind = pickTropicalBeachPropKind({
+          zone,
+          volcanic01: volc,
+          roll01: roll,
+          subRoll01: sub,
+          slopeDeg,
+          inWater: false,
+          seaDistM: sea.distM,
+        });
+        if (!kind) continue;
+
+        const ry = hash2D(ix + 41, iz + 17, tpSeed + 139) * Math.PI * 2;
+        if (kind === 'shell' && shells.length < MAX_SHELLS) {
+          shells.push({ x: wx, y: y + 0.025, z: wz, s: 0.14 + sub * 0.14, ry, shade: 0.86 + sub * 0.14 });
+        } else if (kind === 'coralBit' && corals.length < MAX_CORALS) {
+          corals.push({ x: wx, y: y + 0.03, z: wz, s: 0.16 + sub * 0.22, ry, rx: (sub - 0.5) * 0.5 });
+        } else if (kind === 'seaweed' && seaweeds.length < MAX_SEAWEED) {
+          // Align seaweed wrack ribbon tangent to shoreline
+          const tangentYaw = Math.atan2(sea.dirX, sea.dirZ) + Math.PI * 0.5 + (sub - 0.5) * 0.5;
+          seaweeds.push({ x: wx, y: y + 0.018, z: wz, sx: 0.9 + sub * 1.1, sz: 0.18 + sub * 0.18, ry: tangentYaw });
+        } else if (kind === 'fallenCoconut' && coconuts.length < MAX_COCONUTS) {
+          const count = sub > 0.65 ? 2 : 1;
+          for (let c = 0; c < count && coconuts.length < MAX_COCONUTS; c++) {
+            const ox = c === 0 ? 0 : (hash2D(ix + 59, iz + 61, tpSeed + c) - 0.5) * 0.55;
+            const oz = c === 0 ? 0 : (hash2D(ix + 67, iz + 71, tpSeed + c) - 0.5) * 0.55;
+            const cy = this.sampler.heightAt(wx + ox, wz + oz) ?? y;
+            coconuts.push({ x: wx + ox, y: cy + 0.11, z: wz + oz, s: 0.16 + sub * 0.06, rx: (sub - 0.5) * 1.2, ry: ry + c * 1.4 });
+          }
+        } else if (kind === 'driftwood' && driftwood.length < MAX_DRIFT) {
+          const len = 1.9 + sub * 2.8;
+          const rad = 0.09 + hash2D(ix + 53, iz + 11, tpSeed + 199) * 0.11;
+          const tangentYaw = Math.atan2(sea.dirX, sea.dirZ) + Math.PI * 0.5 + (sub - 0.5) * 0.8;
+          driftwood.push({ x: wx, y: y + rad * 0.38, z: wz, len, rad, ry: tangentYaw });
+        } else if (kind === 'lavaRock' && lavaRocks.length < MAX_LAVA_ROCKS) {
+          const base = 0.45 + sub * 1.25;
+          const flat = 0.34 + hash2D(ix + 73, iz + 29, tpSeed + 227) * 0.38;
+          lavaRocks.push({
+            x: wx,
+            y: y - base * flat * 0.25,
+            z: wz,
+            sx: base * (0.85 + sub * 0.75),
+            sy: base * flat,
+            sz: base * (0.8 + hash2D(ix + 31, iz + 79, tpSeed + 233) * 0.65),
+            rx: (sub - 0.5) * 0.25,
+            ry,
+            shade: 0.65 + sub * 0.35,
+          });
+        }
+      }
+    }
+
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    this.tpBeachTex?.dispose();
+    this.tpBeachTex = createBeachPropTextures();
+
+    if (shells.length > 0) {
+      const geo = new THREE.ConeGeometry(0.9, 0.55, 5);
+      geo.rotateX(Math.PI * 0.42);
+      const mat = new THREE.MeshLambertMaterial({ map: this.tpBeachTex.shell, flatShading: true });
+      this.tpShellMesh = new THREE.InstancedMesh(geo, mat, shells.length);
+      this.tpShellMesh.receiveShadow = true;
+      for (let i = 0; i < shells.length; i++) {
+        const c = shells[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(0, c.ry, 0);
+        dummy.scale.set(c.s, c.s * 0.55, c.s * 1.15);
+        dummy.updateMatrix();
+        this.tpShellMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(c.shade, c.shade * 0.94, c.shade * 0.88);
+        this.tpShellMesh.setColorAt(i, tint);
+      }
+      this.tpShellMesh.instanceMatrix.needsUpdate = true;
+      if (this.tpShellMesh.instanceColor) this.tpShellMesh.instanceColor.needsUpdate = true;
+      this.reedGroup.add(this.tpShellMesh);
+    }
+
+    if (corals.length > 0) {
+      const geo = new THREE.DodecahedronGeometry(0.85, 0);
+      const mat = new THREE.MeshLambertMaterial({ map: this.tpBeachTex.coral, flatShading: true });
+      this.tpCoralMesh = new THREE.InstancedMesh(geo, mat, corals.length);
+      this.tpCoralMesh.receiveShadow = true;
+      for (let i = 0; i < corals.length; i++) {
+        const c = corals[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx, c.ry, 0);
+        dummy.scale.set(c.s * 1.2, c.s * 0.48, c.s * 0.9);
+        dummy.updateMatrix();
+        this.tpCoralMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this.tpCoralMesh.instanceMatrix.needsUpdate = true;
+      this.reedGroup.add(this.tpCoralMesh);
+    }
+
+    if (seaweeds.length > 0) {
+      const geo = new THREE.PlaneGeometry(1.0, 1.0);
+      geo.rotateX(-Math.PI * 0.5);
+      const mat = new THREE.MeshLambertMaterial({
+        map: this.tpBeachTex.seaweed,
+        alphaTest: 0.45,
+        side: THREE.DoubleSide,
+      });
+      this.tpSeaweedMesh = new THREE.InstancedMesh(geo, mat, seaweeds.length);
+      this.tpSeaweedMesh.receiveShadow = true;
+      for (let i = 0; i < seaweeds.length; i++) {
+        const c = seaweeds[i];
+        dummy.position.set(c.x, c.y + 0.025, c.z);
+        dummy.rotation.set(0, c.ry, 0);
+        dummy.scale.set(c.sx, 1, c.sz);
+        dummy.updateMatrix();
+        this.tpSeaweedMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this.tpSeaweedMesh.instanceMatrix.needsUpdate = true;
+      this.reedGroup.add(this.tpSeaweedMesh);
+    }
+
+    if (coconuts.length > 0) {
+      const geo = new THREE.DodecahedronGeometry(1.0, 0);
+      const mat = new THREE.MeshLambertMaterial({ map: this.tpBeachTex.coconut, flatShading: true });
+      this.tpCoconutMesh = new THREE.InstancedMesh(geo, mat, coconuts.length);
+      this.tpCoconutMesh.castShadow = true;
+      this.tpCoconutMesh.receiveShadow = true;
+      for (let i = 0; i < coconuts.length; i++) {
+        const c = coconuts[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx, c.ry, 0);
+        dummy.scale.set(c.s, c.s * 0.85, c.s * 1.18);
+        dummy.updateMatrix();
+        this.tpCoconutMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this.tpCoconutMesh.instanceMatrix.needsUpdate = true;
+      this.reedGroup.add(this.tpCoconutMesh);
+    }
+
+    if (driftwood.length > 0) {
+      const geo = new THREE.CylinderGeometry(0.72, 1.0, 1.0, 5, 1, false);
+      const mat = new THREE.MeshLambertMaterial({ map: this.tpBeachTex.driftwood, flatShading: true });
+      this.tpDriftwoodMesh = new THREE.InstancedMesh(geo, mat, driftwood.length);
+      this.tpDriftwoodMesh.castShadow = true;
+      this.tpDriftwoodMesh.receiveShadow = true;
+      for (let i = 0; i < driftwood.length; i++) {
+        const c = driftwood[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(0, c.ry, Math.PI * 0.5);
+        dummy.scale.set(c.rad, c.len, c.rad);
+        dummy.updateMatrix();
+        this.tpDriftwoodMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this.tpDriftwoodMesh.instanceMatrix.needsUpdate = true;
+      this.reedGroup.add(this.tpDriftwoodMesh);
+    }
+
+    if (lavaRocks.length > 0) {
+      const geo = new THREE.DodecahedronGeometry(0.95, 0);
+      const mat = new THREE.MeshLambertMaterial({
+        map: this.groundTex.rock,
+        color: 0x38383d,
+        flatShading: true,
+      });
+      this.tpLavaRockMesh = new THREE.InstancedMesh(geo, mat, lavaRocks.length);
+      this.tpLavaRockMesh.castShadow = true;
+      this.tpLavaRockMesh.receiveShadow = true;
+      for (let i = 0; i < lavaRocks.length; i++) {
+        const c = lavaRocks[i];
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx, c.ry, c.rx * 0.6);
+        dummy.scale.set(c.sx, c.sy, c.sz);
+        dummy.updateMatrix();
+        this.tpLavaRockMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(c.shade, c.shade, c.shade * 1.04);
+        this.tpLavaRockMesh.setColorAt(i, tint);
+      }
+      this.tpLavaRockMesh.instanceMatrix.needsUpdate = true;
+      if (this.tpLavaRockMesh.instanceColor) this.tpLavaRockMesh.instanceColor.needsUpdate = true;
+      this.reedGroup.add(this.tpLavaRockMesh);
+    }
+  }
+
+  /** Returns sea-only distance (m) and ocean-facing unit vector at (wx, wz) for Phase 2 leaning palms. */
+  getSeaSignedDistanceAndDir(wx: number, wz: number): { distM: number; dirX: number; dirZ: number } {
+    if (!this.map || !this.seaField) return { distM: Infinity, dirX: 0, dirZ: 0 };
+    return sampleSeaOnlyField(this.seaField, this.map.sizeM, this.map.halfM, wx, wz);
+  }
+
+  /** Active Tropical Palm Paradise biome weight [0..1] for the currently loaded map. */
+  getTropicalParadiseWeight(): number {
+    return this.tropicalParadiseWeight;
+  }
+
+  /** Effective sea level elevation (m) for the currently loaded map. */
+  getSeaLevelM(): number {
+    const data = this.map;
+    if (!data) return 0;
+    return (
+      data.preview.detectedOceanLevelM ??
+      (data.params.seaLevelEnabled ? data.minElev + data.params.seaLevelOffsetM : data.minElev)
+    );
   }
 
   private buildBorderWalls(data: GeneratedMapData): void {
@@ -1807,6 +2244,32 @@ export class HeightfieldWorld {
       (this.shoreRockMesh.material as THREE.Material).dispose();
       this.shoreRockMesh = null;
     }
+    for (const key of [
+      'tpShellMesh',
+      'tpCoralMesh',
+      'tpSeaweedMesh',
+      'tpCoconutMesh',
+      'tpLavaRockMesh',
+      'tpDriftwoodMesh',
+    ] as const) {
+      const m = this[key];
+      if (m) {
+        this.reedGroup.remove(m);
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+        this[key] = null;
+      }
+    }
+    if (this.tpRenderer) {
+      this.reedGroup.remove(this.tpRenderer.group);
+      this.tpRenderer.dispose();
+      this.tpRenderer = null;
+    }
+    this.tpBeachTex?.dispose();
+    this.tpBeachTex = null;
+    this.seaField = null;
+    this.tropicalParadiseWeight = 0;
+    this.tropicalVolcanicFactor = 0;
     if (this.violationMesh) {
       this.group.remove(this.violationMesh);
       this.violationMesh.geometry.dispose();

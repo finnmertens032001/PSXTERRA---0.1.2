@@ -200,7 +200,7 @@ function buildPreview(
   }
   const treeLineM = estimateTreeLineM(area.params.lat);
   const halfM = area.sizeM * 0.5;
-  const snowCfg = resolveMapSnowConfig(sliders, area.params.lat, treeLineM);
+  const snowCfg = resolveMapSnowConfig(sliders, area.params.lat, treeLineM, area.params.lon);
   const treeSeedPreview = computeMapTreeSeed(area.params.lat, area.params.lon);
   const getPreviewSlopeDeg = (x: number, z: number): number => {
     const e = 8;
@@ -565,7 +565,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         return (Math.atan(Math.hypot(gx, gz)) * 180) / Math.PI;
       };
       const treeSeed = computeMapTreeSeed(area.params.lat, area.params.lon);
-      const snowCfg = resolveMapSnowConfig(sliders, area.params.lat, treeLineM);
+      const snowCfg = resolveMapSnowConfig(sliders, area.params.lat, treeLineM, area.params.lon);
       const isSnowyFull = (x: number, z: number): boolean => {
         if (!snowCfg.enabled) return false;
         const h = sampleHeightfieldWorld(fullRes.heights, area.gridSize, area.sizeM, x, z);

@@ -19,12 +19,15 @@
  *  High elevation inside warm countries smoothly shifts climate weights back toward temperate/cold.
  */
 
+import { lookupTropicalParadiseWeight } from './tropicalParadiseBiome';
+
 export type ClimateKind =
   | 'temperate'
   | 'mediterranean'
   | 'savanna'
   | 'hotDesert'
-  | 'tropicalRainforest';
+  | 'tropicalRainforest'
+  | 'tropicalParadise';
 
 export interface ClimateWeights {
   temperate: number;
@@ -32,10 +35,11 @@ export interface ClimateWeights {
   savanna: number;
   hotDesert: number;
   tropicalRainforest: number;
+  tropicalParadise: number;
 }
 
 interface ClimateBox {
-  kind: Exclude<ClimateKind, 'temperate'>;
+  kind: Exclude<ClimateKind, 'temperate' | 'tropicalParadise'>;
   latMin: number;
   latMax: number;
   lonMin: number;
@@ -171,6 +175,7 @@ export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
       savanna: 0,
       hotDesert: 0,
       tropicalRainforest: 0,
+      tropicalParadise: 0,
     };
   }
   const normLon = Number.isFinite(lon) ? wrapLon(lon) : 0;
@@ -205,7 +210,24 @@ export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
   if (des >= 0.95) med = 0;
   else if (des > 0) med *= 1 - des * 0.55;
 
-  const warmSum = med + sav + des + trf;
+  // Tropical Palm Paradise (Hawaii, Polynesia, Seychelles, Caribbean) — excluded on dry hot-desert/savanna coasts.
+  let tp = lookupTropicalParadiseWeight(lat, normLon);
+  if (tp > 0) {
+    if (des >= 0.35) {
+      tp = 0;
+    } else if (des > 0) {
+      tp *= 1 - des / 0.35;
+    }
+    if (sav >= 0.55) {
+      tp = 0;
+    } else if (sav > 0.25) {
+      tp *= 1 - (sav - 0.25) / 0.30;
+    }
+    // Paradise overrides mainland rainforest overlap softly along humid island coasts.
+    if (tp > 0 && trf > 0) trf *= 1 - tp * 0.72;
+  }
+
+  const warmSum = med + sav + des + trf + tp;
   if (warmSum <= 0) {
     return {
       temperate: 1,
@@ -213,6 +235,7 @@ export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
       savanna: 0,
       hotDesert: 0,
       tropicalRainforest: 0,
+      tropicalParadise: 0,
     };
   }
 
@@ -223,6 +246,7 @@ export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
   sav *= inv;
   des *= inv;
   trf *= inv;
+  tp *= inv;
   const temperate = Math.max(0, 1 - warmTotal);
 
   return {
@@ -231,6 +255,7 @@ export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
     savanna: sav,
     hotDesert: des,
     tropicalRainforest: trf,
+    tropicalParadise: tp,
   };
 }
 
@@ -251,25 +276,30 @@ export function applyAltitudeClimateOverride(
   const keepDefault = a <= 0.36 ? 1 : 1 - smoothstep01((a - 0.36) / 0.36);
   // Hot desert plateaus (e.g. Sahara / Erg Chebbi ~700m, Mojave, Outback) stay arid longer (0.52 -> 0.86).
   const keepDesert = a <= 0.52 ? 1 : 1 - smoothstep01((a - 0.52) / 0.34);
-  if (keepDefault <= 0 && keepDesert <= 0) {
+  // Tropical Palm Paradise overrides temperate/conifer/alpine classification in lowlands and slopes.
+  const keepParadise = a <= 0.88 ? 1 : 1 - smoothstep01((a - 0.88) / 0.25);
+  if (keepDefault <= 0 && keepDesert <= 0 && keepParadise <= 0) {
     return {
       temperate: 1,
       mediterranean: 0,
       savanna: 0,
       hotDesert: 0,
       tropicalRainforest: 0,
+      tropicalParadise: 0,
     };
   }
   const med = base.mediterranean * keepDefault;
   const sav = base.savanna * keepDefault;
   const des = base.hotDesert * keepDesert;
   const trf = base.tropicalRainforest * keepDefault;
+  const tp = base.tropicalParadise * keepParadise;
   return {
-    temperate: Math.max(0, 1 - (med + sav + des + trf)),
+    temperate: Math.max(0, 1 - (med + sav + des + trf + tp)),
     mediterranean: med,
     savanna: sav,
     hotDesert: des,
     tropicalRainforest: trf,
+    tropicalParadise: tp,
   };
 }
 
@@ -303,6 +333,10 @@ export function dominantClimateKind(w: ClimateWeights): ClimateKind {
   }
   if (w.tropicalRainforest > bestV) {
     best = 'tropicalRainforest';
+    bestV = w.tropicalRainforest;
+  }
+  if (w.tropicalParadise > bestV) {
+    best = 'tropicalParadise';
   }
   return best;
 }

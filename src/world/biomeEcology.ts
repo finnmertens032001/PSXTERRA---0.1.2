@@ -261,6 +261,9 @@ export const BIOME_VIEW_LEGEND: readonly BiomeLegendItem[] = [
   { label: 'African Savanna', rgb: FOREST_TYPE_META[FOREST_TYPE_SAVANNA].rgb },
   { label: 'Hot Desert', rgb: FOREST_TYPE_META[FOREST_TYPE_HOT_DESERT].rgb },
   { label: 'Tropical Rainforest', rgb: FOREST_TYPE_META[FOREST_TYPE_RAINFOREST].rgb },
+  { label: 'Paradise Beach', rgb: [232, 214, 162] },
+  { label: 'Paradise Grove', rgb: [56, 160, 72] },
+  { label: 'Rainforest Valley', rgb: [30, 100, 56] },
   { label: 'Rock / Scree', rgb: [128, 134, 140] },
   { label: 'Sand / Dry Ground', rgb: [188, 176, 134] },
 ];
@@ -1741,7 +1744,8 @@ export function computeMapEcology(opts: {
       const sav01 = cw.savanna;
       const des01 = cw.hotDesert;
       const trf01 = cw.tropicalRainforest;
-      const warmAny = clamp(med01 + sav01 + des01 + trf01, 0, 1);
+      const tp01 = cw.tropicalParadise;
+      const warmAny = clamp(med01 + sav01 + des01 + trf01 + tp01, 0, 1);
 
       // Optional OSM `landuse=orchard` mask (1 = olive, 2 = orange), falling back smoothly to
       // satellite/ground-color heuristic in warm Mediterranean regions on gentle dry non-rocky ground.

@@ -42,7 +42,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v31-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
+    `psx-biome-terrain-v32-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -93,6 +93,8 @@ export function createBiomeTerrainMaterial(
     shader.uniforms.uSnowSeed = shared.uSnowSeed;
     shader.uniforms.uWetness = shared.uWetness;
     shader.uniforms.uSavannaWetness = shared.uSavannaWetness;
+    shader.uniforms.uTropicalParadise = shared.uTropicalParadise;
+    shader.uniforms.uTropicalVolcanic = shared.uTropicalVolcanic;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -166,6 +168,8 @@ export function createBiomeTerrainMaterial(
         uniform float uSnowSeed;
         uniform float uWetness;
         uniform float uSavannaWetness;
+        uniform float uTropicalParadise;
+        uniform float uTropicalVolcanic;
         varying vec3 vBiomeWorldPos;
         varying vec3 vBiomeWorldNormal;
 
@@ -581,6 +585,8 @@ export function createBiomeTerrainMaterial(
         float warmPalm = 0.0;
         float oasisProx = 0.0;
         float oasisFlag = 0.0;
+        float paradiseLocalW = 0.0;
+        float seaBeachProx = 0.0;
         float warmTotal = 0.0;
         if (uHasWarmMap > 0.5) {
           vec4 warmSample = texture2D(uWarmMap, worldUv);
@@ -594,8 +600,15 @@ export function createBiomeTerrainMaterial(
           warmPalm = clamp(palmSample.r, 0.0, 1.0);
           oasisProx = clamp(palmSample.g, 0.0, 1.0);
           oasisFlag = clamp(palmSample.b, 0.0, 1.0);
+          if (uTropicalParadise > 0.01 && oasisFlag < 0.25) {
+            paradiseLocalW = clamp(palmSample.a, 0.0, 1.0);
+            seaBeachProx = oasisProx;
+            // Do not double-apply temperate coastal palm dirt styling over paradise beaches
+            oasisProx = 0.0;
+          }
         }
-        warmTotal = clamp(warmDesert + warmSavanna + warmRainforest + warmMed + warmPalm, 0.0, 1.0);
+        float tpMask = clamp(max(uTropicalParadise, paradiseLocalW) * uTropicalParadise, 0.0, 1.0);
+        warmTotal = clamp(warmDesert + warmSavanna + warmRainforest + warmMed + warmPalm + tpMask, 0.0, 1.0);
 
         if (uHasEcoMap > 0.5) {
           // Sample forest-floor eco map on exact worldUv so moss/litter sits strictly under actual 3D trees
@@ -767,7 +780,63 @@ export function createBiomeTerrainMaterial(
               oasisCol = mix(oasisCol, shoreLush, lushMask * 0.52);
               oasisCol *= (0.88 + sandBase.g * 0.20 + (sandGrain - 0.5) * 0.06);
             }
-            col = mix(col, oasisCol, pw * 0.92);
+            col = mix(col, oasisCol, pw * 0.92 * (1.0 - tpMask * 0.85));
+          }
+
+          // 6. Tropical Palm Paradise (Hawaii / Polynesia / Seychelles / Caribbean):
+          //    Lowland grass + dark red volcanic soil + forest leaf litter + mossy wet rock,
+          //    plus sea-only beach zones (wet sand 0-3 m, dry beach 3-20 m, back of beach 10-50 m)
+          if (tpMask > 0.02) {
+            vec3 redVolcSoil = mix(vec3(0.38, 0.16, 0.10), vec3(0.50, 0.23, 0.14), sPatchA);
+            vec3 tropGrass = mix(vec3(0.18, 0.46, 0.14), vec3(0.30, 0.58, 0.19), sPatchB);
+            vec3 leafLitter = mix(vec3(0.24, 0.18, 0.10), vec3(0.16, 0.28, 0.11), sPatchA);
+            vec3 mossyWetRock = mix(vec3(0.14, 0.16, 0.15), vec3(0.16, 0.34, 0.14), smoothstep(0.36, 0.78, sPatchB));
+
+            float valleyFactor = smoothstep(115.0, 210.0, elevM);
+            float soilPocket = smoothstep(0.52, 0.84, (1.0 - sPatchA) * 0.58 + warmSlope * 1.45 + dithWarm * 0.5);
+            vec3 tpInland = mix(tropGrass, redVolcSoil, soilPocket * mix(0.46, 0.68, valleyFactor));
+            tpInland = mix(tpInland, leafLitter, valleyFactor * smoothstep(0.44, 0.82, sPatchB) * 0.58);
+            tpInland = mix(tpInland, mossyWetRock, smoothstep(0.16, 0.34, warmSlope) * 0.55);
+            tpInland *= (0.88 + sandBase.g * 0.22 + (sFine - 0.5) * 0.08);
+
+            // Strictly sea-only beach zones (seaBeachProx == 0 on inland lakes and rivers!)
+            if (seaBeachProx > 0.004 && elevM < 32.0) {
+              float edgeWobbleM = (sPatchA - 0.5) * 6.5 + (sPatchB - 0.5) * 2.8;
+              float seaDistM = max(0.0, (1.0 - seaBeachProx) * 55.0 + edgeWobbleM);
+              float volcLocal = uTropicalVolcanic;
+              if (uHasWaterDepthMap > 0.5) {
+                volcLocal = texture2D(uWaterDepthMap, worldUv).a;
+              }
+              float volcMask = smoothstep(0.28, 0.78, volcLocal + (sPatchB - 0.5) * 0.22);
+
+              // Footprint-scale sand ripples on dry beach (faded smoothly at distance to avoid aliasing)
+              float sandRipFade = 1.0 - smoothstep(18.0, 75.0, camDist);
+              float ripPattern = sin(wp.x * 1.65 + sin(wp.y * 0.92) * 1.4) * 0.5 + 0.5;
+              float microGrain = (sandGrain - 0.5) * 0.09 * sandRipFade;
+
+              // Golden-white coral sand vs dark volcanic black sand
+              vec3 goldSandDry = mix(vec3(0.84, 0.76, 0.56), vec3(0.92, 0.86, 0.68), sPatchA);
+              goldSandDry *= mix(0.93, 1.06, ripPattern * sandRipFade + 0.5 * (1.0 - sandRipFade)) + microGrain;
+              vec3 blackSandDry = mix(vec3(0.11, 0.11, 0.12), vec3(0.17, 0.16, 0.16), sPatchA);
+              blackSandDry *= mix(0.90, 1.12, ripPattern * sandRipFade + 0.5 * (1.0 - sandRipFade)) + microGrain * 0.6;
+              vec3 drySandCol = mix(goldSandDry, blackSandDry, volcMask);
+
+              // Wet sand (0-3 m): darker, glossy damp surface right along the surf line
+              float wetSandW = 1.0 - smoothstep(1.8, 3.9, seaDistM);
+              vec3 wetSandCol = drySandCol * mix(vec3(0.62, 0.58, 0.52), vec3(0.54, 0.54, 0.58), volcMask);
+              float wetFres = pow(max(0.0, 1.0 - max(0.0, normalize(cameraPosition - vBiomeWorldPos).y)), 2.8);
+              wetSandCol += vec3(0.10, 0.13, 0.14) * wetFres * wetSandW * (1.0 - smoothstep(35.0, 120.0, camDist));
+
+              // Back of beach (10-50 m): organic blend from sand through sandy coastal humus to lush turf
+              float backSandW = 1.0 - smoothstep(18.0, 48.0, seaDistM + dithWarm * 8.0);
+              vec3 backTransition = mix(tpInland, mix(drySandCol, redVolcSoil, 0.24), backSandW * 0.82);
+              vec3 beachCol = mix(backTransition, drySandCol, 1.0 - smoothstep(14.0, 22.0, seaDistM));
+              beachCol = mix(beachCol, wetSandCol, wetSandW);
+              float elevBeachFade = 1.0 - smoothstep(8.0, 26.0, elevM);
+              tpInland = mix(tpInland, beachCol, elevBeachFade);
+            }
+
+            col = mix(col, tpInland, tpMask * 0.96);
           }
         }
 
@@ -883,7 +952,8 @@ export function createBiomeTerrainMaterial(
             blendedCol += colOther * otherShare;
           }
 
-          col = mix(baseCol, blendedCol, bankEnv);
+          float tpShoreSuppress = tpMask * smoothstep(0.04, 0.35, seaBeachProx) * (1.0 - smoothstep(10.0, 28.0, elevM));
+          col = mix(baseCol, blendedCol, bankEnv * (1.0 - tpShoreSuppress * 0.92));
         }
 
         // Side-projected cracked cliff rock on steep slopes (suppressed on gentle natural riverbanks)
@@ -918,6 +988,21 @@ export function createBiomeTerrainMaterial(
           if (ledgeGrass > 0.01) {
             vec3 lgCol = mix(vec3(0.22, 0.34, 0.16), vec3(0.32, 0.44, 0.21), cCrack) * (0.86 + grimeFine.g * 0.26);
             cliffCol = mix(cliffCol, lgCol, ledgeGrass * 0.62);
+          }
+          if (tpMask > 0.08) {
+            // Tropical volcanic cliffs: dark basalt with sharp vertical flutes & hanging green vegetation
+            // (replaces cool grey alpine limestone/slate completely where paradise dominates)
+            float fluteCoord = blendX > 0.5 ? vBiomeWorldPos.z : vBiomeWorldPos.x;
+            float fluteA = sin(fluteCoord * 0.19 + sin(fluteCoord * 0.07) * 1.4) * 0.5 + 0.5;
+            float fluteB = sin(fluteCoord * 0.44 - vBiomeWorldPos.y * 0.015) * 0.5 + 0.5;
+            float fluteShade = mix(0.62, 1.18, fluteA * 0.65 + fluteB * 0.35);
+            vec3 basaltCol = mix(vec3(0.11, 0.11, 0.13), vec3(0.22, 0.21, 0.23), cVar) * fluteShade;
+            float hangStreak = smoothstep(0.32, 0.78, fluteA * 0.55 + cCrack * 0.45) * smoothstep(0.58, 0.24, slope);
+            float ledgeMoss = smoothstep(0.22, 0.80, max(0.0, hfNorm.y)) * smoothstep(0.35, 0.75, cVar);
+            float vegCover = clamp(hangStreak * 0.78 + ledgeMoss * 0.68, 0.0, 0.92);
+            vec3 hangGreen = mix(vec3(0.11, 0.30, 0.11), vec3(0.22, 0.46, 0.16), cCrack) * (0.85 + grimeFine.g * 0.28);
+            vec3 tpCliff = mix(basaltCol, hangGreen, vegCover);
+            cliffCol = mix(cliffCol, tpCliff, tpMask);
           }
           col = mix(col, cliffCol, cliffMask);
         }
@@ -958,12 +1043,26 @@ export function createBiomeTerrainMaterial(
               bedCol = mix(bedCol, paleBar, barMask * 0.88);
             }
 
+            // Tropical lagoon real-shallow seabed: bright coral sand (or dark volcanic sand) + dark coral reef patches
+            float tpLagoon = tpMask * isOceanBed * (1.0 - smoothstep(6.2, 12.5, seaDepthM));
+            if (tpLagoon > 0.01) {
+              float volcBed = smoothstep(0.32, 0.78, wd.a);
+              vec3 coralSand = mix(vec3(0.84, 0.80, 0.62), vec3(0.22, 0.22, 0.24), volcBed);
+              coralSand *= mix(0.90, 1.10, sandRip);
+              float reefPatch = smoothstep(0.58, 0.84, sPatchA * 0.62 + sPatchB * 0.38) *
+                                smoothstep(1.1, 2.5, seaDepthM) * (1.0 - smoothstep(5.5, 8.8, seaDepthM));
+              vec3 reefCol = mix(vec3(0.14, 0.24, 0.20), vec3(0.20, 0.27, 0.18), sPatchB);
+              vec3 tpBed = mix(coralSand, reefCol, reefPatch * 0.78);
+              bedCol = mix(bedCol, tpBed, tpLagoon * 0.92);
+            }
+
             col = mix(col, bedCol, wetBlend);
 
             // Red-first Beer-Lambert water absorption so deep ocean beds darken into rich abyssal blue-teal
-            // (attenuated when submerged because underwater fog already dims distance)
+            // (attenuated when submerged and softened over real tropical sandy lagoons)
             float absScale = mix(0.85, 1.15, isOceanBed) * mix(1.0, 0.35, step(0.5, uUnderwater));
-            vec3 absorb = exp(-seaDepthM * vec3(0.34, 0.14, 0.085) * absScale);
+            vec3 absRates = mix(vec3(0.34, 0.14, 0.085), vec3(0.24, 0.065, 0.048), tpLagoon);
+            vec3 absorb = exp(-seaDepthM * absRates * absScale);
             vec3 abyssCol = mix(vec3(0.03, 0.11, 0.15), vec3(0.015, 0.055, 0.095), isOceanBed);
             col = col * absorb + abyssCol * (1.0 - absorb.b) * 0.82;
           }
@@ -980,7 +1079,7 @@ export function createBiomeTerrainMaterial(
         float localTl = max(80.0, tlBase + tlWave * tlAmp);
         float localAltR = elevM / localTl;
 
-        if (localAltR > 0.78 && bankFactor < 0.995) {
+        if (localAltR > 0.78 && bankFactor < 0.995 && tpMask < 0.45) {
           float subW = smoothstep(0.84, 0.94, localAltR) * (1.0 - smoothstep(1.02, 1.12, localAltR));
           float alpW = smoothstep(0.95, 1.08, localAltR);
           float zoneW = clamp(max(subW, alpW), 0.0, 1.0) * (1.0 - bankFactor);
@@ -1213,7 +1312,7 @@ export function createBiomeTerrainMaterial(
         // Suppressed in hot desert & dry savanna so distant dunes stay warm gold/terracotta!
         float farHint = smoothstep(28.0, 92.0, camDist) * (1.0 - smoothstep(640.0, 1450.0, camDist));
         float savDrySuppress = mix(0.95, 0.70, clamp(uSavannaWetness, 0.0, 1.0));
-        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * savDrySuppress + warmPalm * 0.75, 0.0, 1.0);
+        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * savDrySuppress + warmPalm * 0.75 + tpMask * 0.92, 0.0, 1.0);
         if (farHint > 0.01 && greenFarKeep > 0.02 && litterStrength < 0.68 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.20) {
           float patchMask = 1.0 - smoothstep(0.28, 0.68, litterStrength);
           float altMeadow = 1.0 - smoothstep(uTreeLineM * 0.78, uTreeLineM * 1.06, elevM);

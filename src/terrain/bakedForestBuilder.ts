@@ -324,8 +324,8 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         continue;
       }
 
-      // Sunny Glade clearing: open wildflower meadow (no canopy trees)
-      if (fType === FOREST_TYPE_SUNNY_GLADE) {
+      // Sunny Glade clearing: open wildflower meadow (no canopy trees, temperate only)
+      if (fType === FOREST_TYPE_SUNNY_GLADE && !warmClimateActive) {
         forestType[idx] = FOREST_TYPE_SUNNY_GLADE;
         density[idx] = 0;
         heightFactor[idx] = 0;
@@ -461,7 +461,9 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
                       ? pickSavannaSpecies(detail)
                       : cw.tropicalRainforest > 0.25
                         ? pickRainforestSpecies(detail, (detail * 2.71) % 1)
-                        : SPECIES_NONE
+                        : cw.tropicalParadise > 0.25
+                          ? SPECIES_NONE
+                          : SPECIES_NONE
                   : kz.altRatio > 0.78
                     ? SPECIES_DWARF_PINE
                     : detail > 0.5
@@ -473,7 +475,9 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
                     : fType === FOREST_TYPE_MOUNTAIN_CONIFER
                       ? speciesForForestType(fType, detail)
                       : SPECIES_CONIFER)
-                : speciesForForestType(fType, detail);
+                : cw.tropicalParadise > 0.25
+                  ? SPECIES_NONE
+                  : speciesForForestType(fType, detail);
 
         // Mature height variation in cores; trees near water margins naturally taper slightly younger/shorter
         const shoreHeightTaper = isPalmOasis ? 0.84 + 0.16 * waterEdgeMult : 0.72 + 0.28 * waterEdgeMult;
