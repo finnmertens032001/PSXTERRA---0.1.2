@@ -44,6 +44,10 @@ import {
   isOasisDateFruitingSeason,
 } from './world/oasisBiome';
 import {
+  computeSavannaAtmosphereProfile,
+  computeSavannaWetSeasonFactor,
+} from './world/savannaBiome';
+import {
   computeBiomeScaleFactor,
   computeBiomeSeed,
   domainWarpedFbm,
@@ -194,6 +198,7 @@ const worldBorder = new WorldBorder(scene);
 const world = new WorldManager(scene, sampler, tex, CONFIG);
 sharedUniforms.uCloudShadowTex.value = world.sky.getCloudShadowTex();
 sharedUniforms.uCloudShadowScale.value = world.sky.getCloudShadowScale();
+world.bakedTrees.setWaterDistProvider((x, z) => heightfieldWorld.getWaterSignedDistance(x, z));
 sharedUniforms.uTreeLineM.value = estimateTreeLineM(CONFIG.DEFAULT_LAT);
 sharedUniforms.uForestMidRadiusM.value = CONFIG.FOREST_MID_RADIUS_M;
 world.sky.setCloudDetailLevel(CONFIG.CLOUD_DETAIL_LEVEL);
@@ -1371,6 +1376,10 @@ const _oasisWhiteSunColor = new THREE.Color(0xfffdf5);
 const _oasisDustFogColor = new THREE.Color(0xd9bd94);
 const _oasisColdNightFogColor = new THREE.Color(0x162448);
 const _oasisColdNightSky = new THREE.Color(0x284070);
+const _savannaGoldenHazeColor = new THREE.Color(0xe6be78);
+const _savannaDryDustColor = new THREE.Color(0xd99e62);
+const _savannaOrangeSunsetColor = new THREE.Color(0xf27d32);
+const _savannaWarmSunColor = new THREE.Color(0xffe19e);
 const _uwFogColor = new THREE.Color(CONFIG.UNDERWATER_FOG_COLOR);
 const _uwDeepColor = new THREE.Color(0x061b24);
 const _uwNightColor = new THREE.Color(0x02080e);
@@ -1551,6 +1560,9 @@ function renderWorldFrame(dtSim: number): void {
   const flash = wState.lightningFlash;
   const activeSeason = getSeasonFromDayOfYear(world.clock.getState().dayOfYear, activeLat);
   world.bakedTrees.setDateFruitingAutumn(isOasisDateFruitingSeason(activeSeason));
+  const savWet = computeSavannaWetSeasonFactor(world.clock.getState().dayOfYear, activeLat);
+  sharedUniforms.uSavannaWetness.value = savWet;
+  world.vegetation.setSavannaWetSeason(savWet);
 
   const nightLight = computeNightLighting(wf.celestial, wState.cloudCoverage);
   const cloudLight = world.sky.getCloudLighting();
@@ -1655,6 +1667,24 @@ function renderWorldFrame(dtSim: number): void {
       hemi.color.lerp(_oasisColdNightSky, oasisAtmo.coldNightMix * 0.50);
       fog.near *= oasisAtmo.nightClarityMult;
       fog.far *= oasisAtmo.nightClarityMult;
+    }
+  }
+  if (playerClimate === 'savanna' && !camUnderwater) {
+    const savAtmo = computeSavannaAtmosphereProfile(nf, savWet, stormAmt, wf.celestial.sunElevationDeg);
+    sun.color.lerp(_savannaWarmSunColor, savAtmo.warmSunMix);
+    sun.intensity *= savAtmo.sunIntensityMult;
+    hemi.intensity *= savAtmo.bigSkyAmbientMult;
+    fog.near *= savAtmo.bigSkyFogMult;
+    fog.far *= savAtmo.bigSkyFogMult;
+    if (savAtmo.goldenHazeMix > 0.01) {
+      fog.color.lerp(_savannaGoldenHazeColor, savAtmo.goldenHazeMix);
+    }
+    if (savAtmo.dryDustMix > 0.01) {
+      fog.color.lerp(_savannaDryDustColor, savAtmo.dryDustMix);
+    }
+    if (savAtmo.orangeSunsetMix > 0.01) {
+      fog.color.lerp(_savannaOrangeSunsetColor, savAtmo.orangeSunsetMix * 0.72);
+      sun.color.lerp(_savannaOrangeSunsetColor, savAtmo.orangeSunsetMix * 0.65);
     }
   }
   (scene.background as THREE.Color).copy(fog.color);

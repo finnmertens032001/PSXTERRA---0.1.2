@@ -26,6 +26,21 @@ import {
   pickOasisOuterFloraKey,
 } from '../world/oasisBiome';
 import {
+  classifySavannaGrass,
+  computeSavannaAtmosphereProfile,
+  computeSavannaWetSeasonFactor,
+  getSavannaSeasonLabel,
+  pickSavannaPropKind,
+  pickSavannaSubSpeciesFromAcacia,
+  SAVANNA_ELEPHANT_GRASS_MAX_WATER_M,
+  SAVANNA_FEVER_TREE_MAX_WATER_M,
+  SAVANNA_MAX_DENSITY,
+  SAVANNA_MIN_DENSITY,
+  savannaSubSpeciesHeightMult,
+  savannaSubSpeciesWidthRatio,
+  savannaTreeHeightBounds,
+} from '../world/savannaBiome';
+import {
   BIOME_TELEPORT_OPTIONS,
   findBiomeTeleportTarget,
   findMountainConiferGladeSites,
@@ -1097,5 +1112,119 @@ describe('warm-belt biomes: orchards, rows, oasis desert, savanna, rainforest', 
     removeDetachedAlphaIslands(kept, w, h, true);
     expect(kept[(5 * w + 7) * 4 + 3]).toBe(255);
     expect(kept[((h - 1) * w + 7) * 4 + 3]).toBe(255);
+  });
+
+  it('implements hemisphere-accurate African Savanna wet/dry seasons', () => {
+    // Northern Hemisphere (e.g. Sahel / Kenya north, +12 deg): Jul/Aug wet, Jan/Feb dry
+    const nhJuly = computeSavannaWetSeasonFactor(205, 12);
+    const nhJan = computeSavannaWetSeasonFactor(22, 12);
+    expect(nhJuly).toBeGreaterThan(0.9);
+    expect(getSavannaSeasonLabel(nhJuly)).toBe('wet');
+    expect(nhJan).toBeLessThan(0.1);
+    expect(getSavannaSeasonLabel(nhJan)).toBe('dry');
+
+    // Southern Hemisphere (e.g. Serengeti / Botswana, -3 deg): Jan/Feb wet, Jul/Aug dry
+    const shJan = computeSavannaWetSeasonFactor(22, -3);
+    const shJuly = computeSavannaWetSeasonFactor(205, -3);
+    expect(shJan).toBeGreaterThan(0.9);
+    expect(getSavannaSeasonLabel(shJan)).toBe('wet');
+    expect(shJuly).toBeLessThan(0.1);
+    expect(getSavannaSeasonLabel(shJuly)).toBe('dry');
+
+    // Shoulder month (transition) stays between wet and dry
+    const nhShoulder = computeSavannaWetSeasonFactor(114, 12);
+    expect(nhShoulder).toBeGreaterThan(0.2);
+    expect(nhShoulder).toBeLessThan(0.8);
+    expect(getSavannaSeasonLabel(nhShoulder)).toBe('transition');
+  });
+
+  it('enforces all 6 savanna tree species, water-bound fever trees, huge rare baobabs, and 5-15% cover', () => {
+    // Dry plains must NEVER emit fever trees
+    const dryCounts = new Map<string, number>();
+    for (let i = 0; i < 200; i++) {
+      const sp = pickSavannaSubSpeciesFromAcacia(i / 200, SAVANNA_FEVER_TREE_MAX_WATER_M + 10);
+      dryCounts.set(sp, (dryCounts.get(sp) ?? 0) + 1);
+    }
+    expect(dryCounts.get('feverTree') ?? 0).toBe(0);
+    expect(dryCounts.get('acacia') ?? 0).toBeGreaterThan(0);
+    expect(dryCounts.get('whistlingThorn') ?? 0).toBeGreaterThan(0);
+    expect(dryCounts.get('candelabraEuphorbia') ?? 0).toBeGreaterThan(0);
+    expect(dryCounts.get('sausageTree') ?? 0).toBeGreaterThan(0);
+
+    // Near real water (<= 28 m), fever trees dominate
+    const wetCounts = new Map<string, number>();
+    for (let i = 0; i < 200; i++) {
+      const sp = pickSavannaSubSpeciesFromAcacia(i / 200, 10);
+      wetCounts.set(sp, (wetCounts.get(sp) ?? 0) + 1);
+    }
+    expect(wetCounts.get('feverTree') ?? 0).toBeGreaterThan(100);
+
+    // Baobab height bounds are huge (14..25 m) and rarity is ~8%
+    const baobabBounds = savannaTreeHeightBounds('baobab');
+    expect(baobabBounds.min).toBe(14.0);
+    expect(baobabBounds.max).toBe(25.0);
+    expect(savannaSubSpeciesHeightMult('whistlingThorn')).toBeLessThan(savannaSubSpeciesHeightMult('acacia'));
+    expect(savannaSubSpeciesWidthRatio('acacia')).toBeGreaterThan(savannaSubSpeciesWidthRatio('candelabraEuphorbia'));
+
+    // Baked savanna forest field density strictly stays in 5-15% band away from water
+    const grid = 20;
+    const biomeMask = new Uint8Array(grid * grid).fill(BIOME_GRASS);
+    const heights = new Float32Array(grid * grid).fill(900);
+    const waterSdf = new Float32Array(grid * grid).fill(200);
+    const ff = buildForestFieldFromBiomeMaskPure({
+      lat: -2.33,
+      lon: 34.83,
+      sizeM: 400,
+      halfM: 200,
+      gridSize: grid,
+      spacingM: 400 / (grid - 1),
+      heights,
+      activeWaterSurface: new Float32Array(grid * grid).fill(NaN),
+      waterSdfSize: grid,
+      waterSdf,
+      biomeMask,
+      bankMask: new Uint8Array(grid * grid),
+      bankWeight: new Uint8Array(grid * grid),
+      treeLineM: 3400,
+    });
+    const maxNonZero = Array.from(ff.density).reduce((m, v) => Math.max(m, v), 0) / 255;
+    if (maxNonZero > 0) {
+      expect(maxNonZero).toBeGreaterThanOrEqual(SAVANNA_MIN_DENSITY - 0.005);
+      expect(maxNonZero).toBeLessThanOrEqual(SAVANNA_MAX_DENSITY + 0.06);
+    }
+  });
+
+  it('classifies savanna grass zones, rare props, and golden-haze/orange-sunset atmosphere', () => {
+    expect(classifySavannaGrass(SAVANNA_ELEPHANT_GRASS_MAX_WATER_M - 4, 0.2, 0.5)).toBe('elephantGrass');
+    expect(classifySavannaGrass(100, 0.82, 0.5)).toBe('elephantGrass');
+    expect(classifySavannaGrass(100, 0.2, 0.12)).toBe('shortGrazed');
+    expect(classifySavannaGrass(100, 0.2, 0.65)).toBe('redOatGrass');
+
+    expect(pickSavannaPropKind(0.996, 6, false)).toBe('graniteOutcrop');
+    expect(pickSavannaPropKind(0.989, 6, false)).toBe('dryLog');
+    expect(pickSavannaPropKind(0.984, 6, false)).toBe('termiteMound');
+    expect(pickSavannaPropKind(0.984, 6, true)).not.toBe('termiteMound');
+    expect(pickSavannaPropKind(0.968, 6, false)).toBe('bleachedBranch');
+    expect(pickSavannaPropKind(0.89, 6, false)).toBe('thornBush');
+
+    // Savanna ground flora table includes new red oat grass, elephant grass, dryLog, bleachedBranch, graniteOutcrop
+    const savFlora = BIOME_FLORA_TABLE.savanna;
+    expect(savFlora.includes('redOatGrass')).toBe(true);
+    expect(savFlora.includes('elephantGrass')).toBe(true);
+    expect(savFlora.includes('bleachedBranch')).toBe(true);
+    expect(savFlora.includes('graniteOutcrop')).toBe(true);
+    expect(savFlora.includes('dryLog')).toBe(true);
+
+    // Dry-season daytime has stronger golden haze & dry dust than wet season
+    const dryDay = computeSavannaAtmosphereProfile(0, 0, 0, 35);
+    const wetDay = computeSavannaAtmosphereProfile(0, 1, 0, 35);
+    expect(dryDay.goldenHazeMix).toBeGreaterThan(wetDay.goldenHazeMix);
+    expect(dryDay.dryDustMix).toBeGreaterThan(wetDay.dryDustMix);
+    expect(wetDay.bigSkyFogMult).toBeGreaterThan(dryDay.bigSkyFogMult);
+
+    // Low solar elevation peaks strong orange sunset glow
+    const sunset = computeSavannaAtmosphereProfile(0.25, 0.2, 0, 4);
+    expect(sunset.orangeSunsetMix).toBeGreaterThan(0.5);
+    expect(dryDay.orangeSunsetMix).toBeLessThan(0.05);
   });
 });

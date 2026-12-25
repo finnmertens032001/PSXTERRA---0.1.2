@@ -703,31 +703,49 @@ function buildBaobabTexture(snowy: boolean): THREE.CanvasTexture {
   const h = hi.height;
   const cx = w * 0.5;
 
-  // Massive swollen bottle trunk
-  const grad = ctx.createLinearGradient(cx - 120, 0, cx + 120, 0);
-  grad.addColorStop(0.0, 'rgb(82,66,56)');
-  grad.addColorStop(0.32, 'rgb(136,114,96)');
-  grad.addColorStop(0.58, 'rgb(154,130,110)');
-  grad.addColorStop(0.85, 'rgb(110,90,76)');
-  grad.addColorStop(1.0, 'rgb(54,42,36)');
+  // Massive swollen bottle trunk with natural rounded bark shading (no flat vertical fence stripes)
+  const grad = ctx.createLinearGradient(cx - 138, 0, cx + 138, 0);
+  grad.addColorStop(0.0, 'rgb(74,60,48)');
+  grad.addColorStop(0.24, 'rgb(112,92,76)');
+  grad.addColorStop(0.46, 'rgb(142,120,100)');
+  grad.addColorStop(0.72, 'rgb(118,98,82)');
+  grad.addColorStop(1.0, 'rgb(58,46,38)');
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.moveTo(cx - 126, h);
-  ctx.quadraticCurveTo(cx - 148, h * 0.68, cx - 96, h * 0.36);
-  ctx.lineTo(cx + 96, h * 0.36);
+  ctx.quadraticCurveTo(cx - 148, h * 0.68, cx - 94, h * 0.36);
+  ctx.lineTo(cx + 94, h * 0.36);
   ctx.quadraticCurveTo(cx + 148, h * 0.68, cx + 126, h);
   ctx.closePath();
   ctx.fill();
 
-  // Subtle vertical fibrous ridges
-  ctx.strokeStyle = 'rgba(54,42,36,0.45)';
-  ctx.lineWidth = 6;
-  for (let i = -4; i <= 4; i++) {
+  // Organic fibrous horizontal creases & dappled elephant-skin bark texture
+  ctx.save();
+  ctx.clip();
+  for (let i = 0; i < 64; i++) {
+    const bx = cx + (hash1D(i * 23, 22601) - 0.5) * 260;
+    const by = h * (0.37 + hash1D(i * 41, 22619) * 0.62);
+    const rx = 10 + hash1D(i * 59, 22637) * 26;
+    const ry = 4 + hash1D(i * 71, 22653) * 14;
+    const roll = hash1D(i * 89, 22671);
+    ctx.fillStyle =
+      roll > 0.62 ? 'rgba(154,132,112,0.38)' :
+      roll > 0.30 ? 'rgba(92,74,60,0.32)' : 'rgba(58,46,36,0.30)';
     ctx.beginPath();
-    ctx.moveTo(cx + i * 24, h);
-    ctx.quadraticCurveTo(cx + i * 28, h * 0.68, cx + i * 18, h * 0.38);
+    ctx.ellipse(bx, by, rx, ry, (roll - 0.5) * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Subtle curving vertical seam lines tucked lightly inside the bottle silhouette
+  ctx.strokeStyle = 'rgba(62,48,38,0.22)';
+  ctx.lineWidth = 4;
+  for (let i = -3; i <= 3; i++) {
+    const sway = (hash1D(i + 19, 22689) - 0.5) * 18;
+    ctx.beginPath();
+    ctx.moveTo(cx + i * 32, h);
+    ctx.quadraticCurveTo(cx + i * 36 + sway, h * 0.68, cx + i * 24, h * 0.38);
     ctx.stroke();
   }
+  ctx.restore();
   const barkSnap = snapshotBarkLayer(hi);
 
   // Stubby "upside-down root" limbs

@@ -189,6 +189,10 @@ interface CachedCell {
   goldenGrasses: Float32Array;
   thornBushes: Float32Array;
   termiteMounds: Float32Array;
+  redOatGrasses: Float32Array;
+  elephantGrasses: Float32Array;
+  bleachedBranches: Float32Array;
+  graniteOutcrops: Float32Array;
   desertShrubs: Float32Array;
   pomegranates: Float32Array;
   figs: Float32Array;
@@ -1398,6 +1402,10 @@ export class VegetationSystem {
   private readonly goldenGrassMat: THREE.MeshLambertMaterial;
   private readonly thornBushMat: THREE.MeshLambertMaterial;
   private readonly termiteMoundMat: THREE.MeshLambertMaterial;
+  private readonly redOatGrassMat: THREE.MeshLambertMaterial;
+  private readonly elephantGrassMat: THREE.MeshLambertMaterial;
+  private readonly bleachedBranchMat: THREE.MeshLambertMaterial;
+  private readonly graniteOutcropMat: THREE.MeshLambertMaterial;
   private readonly desertShrubMat: THREE.MeshLambertMaterial;
   private readonly pomegranateMat: THREE.MeshLambertMaterial;
   private readonly figMat: THREE.MeshLambertMaterial;
@@ -1487,6 +1495,10 @@ export class VegetationSystem {
   private nearGoldenGrasses!: PooledBucket;
   private nearThornBushes!: PooledBucket;
   private nearTermiteMounds!: PooledBucket;
+  private nearRedOatGrasses!: PooledBucket;
+  private nearElephantGrasses!: PooledBucket;
+  private nearBleachedBranches!: PooledBucket;
+  private nearGraniteOutcrops!: PooledBucket;
   private nearDesertShrubs!: PooledBucket;
   private nearPomegranates!: PooledBucket;
   private nearFigs!: PooledBucket;
@@ -1594,6 +1606,10 @@ export class VegetationSystem {
     this.goldenGrassMat = makeFoliageBandMaterial(foliage.goldenGrass, this.uniforms, 0.085, 'shrub');
     this.thornBushMat = makeFoliageBandMaterial(foliage.thornBush, this.uniforms, 0.028, 'shrub');
     this.termiteMoundMat = makeFoliageBandMaterial(foliage.termiteMound, this.uniforms, 0.0, 'shrub');
+    this.redOatGrassMat = makeFoliageBandMaterial(foliage.redOatGrass ?? foliage.goldenGrass, this.uniforms, 0.092, 'shrub');
+    this.elephantGrassMat = makeFoliageBandMaterial(foliage.elephantGrass ?? foliage.goldenGrass, this.uniforms, 0.135, 'shrub');
+    this.bleachedBranchMat = makeFoliageBandMaterial(foliage.bleachedBranch ?? foliage.deadBranch, this.uniforms, 0.0, 'shrub');
+    this.graniteOutcropMat = makeFoliageBandMaterial(foliage.graniteOutcrop ?? foliage.lichenBoulder, this.uniforms, 0.0, 'shrub');
     this.desertShrubMat = makeFoliageBandMaterial(foliage.desertShrub, this.uniforms, 0.030, 'shrub');
     this.pomegranateMat = makeFoliageBandMaterial(foliage.pomegranate, this.uniforms, 0.030, 'shrub');
     this.figMat = makeFoliageBandMaterial(foliage.fig, this.uniforms, 0.028, 'shrub');
@@ -1798,6 +1814,10 @@ export class VegetationSystem {
     this.nearGoldenGrasses = this.makeBucket(this.cardGeo, this.goldenGrassMat, Math.ceil(nearCap * 0.85));
     this.nearThornBushes = this.makeBucket(this.cardGeo, this.thornBushMat, Math.ceil(nearCap * 0.35));
     this.nearTermiteMounds = this.makeBucket(this.cardGeo, this.termiteMoundMat, Math.ceil(nearCap * 0.16));
+    this.nearRedOatGrasses = this.makeBucket(this.cardGeo, this.redOatGrassMat, Math.ceil(nearCap * 0.85));
+    this.nearElephantGrasses = this.makeBucket(this.cardGeo, this.elephantGrassMat, Math.ceil(nearCap * 0.42));
+    this.nearBleachedBranches = this.makeBucket(this.cardGeo, this.bleachedBranchMat, Math.ceil(nearCap * 0.22));
+    this.nearGraniteOutcrops = this.makeBucket(this.cardGeo, this.graniteOutcropMat, Math.ceil(nearCap * 0.12));
     this.nearDesertShrubs = this.makeBucket(this.cardGeo, this.desertShrubMat, Math.ceil(nearCap * 0.25));
     this.nearPomegranates = this.makeBucket(this.cardGeo, this.pomegranateMat, Math.ceil(nearCap * 0.22));
     this.nearFigs = this.makeBucket(this.cardGeo, this.figMat, Math.ceil(nearCap * 0.20));
@@ -1822,6 +1842,27 @@ export class VegetationSystem {
     this.nearHardyWhiteFlowers = this.makeBucket(this.cardGeo, this.hardyWhiteFlowerMat, Math.ceil(nearCap * 0.30));
     this.nearSnowStones = this.makeBucket(this.cardGeo, this.snowStoneMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearSnowJunipers = this.makeBucket(this.cardGeo, this.snowJuniperMat, Math.ceil(nearCap * 0.40), false, true, true, this.snowJuniperDepthMat);
+  }
+
+  /** Shifts savanna grasses between dry golden straw/copper and wet-season fresh green (zero shader recompile). */
+  setSavannaWetSeason(wet01: number): void {
+    const w = clamp(wet01, 0, 1);
+    // Hot dry savanna palette: golden-amber straw in dry season, warm olive-gold in wet season (never lime green)
+    this.redOatGrassMat.color.setRGB(
+      1.18 - w * 0.22,
+      0.92 - w * 0.04,
+      0.48 - w * 0.02,
+    );
+    this.goldenGrassMat.color.setRGB(
+      1.20 - w * 0.26,
+      0.90 - w * 0.04,
+      0.44 - w * 0.02,
+    );
+    this.elephantGrassMat.color.setRGB(
+      1.04 - w * 0.24,
+      0.88 - w * 0.04,
+      0.48 - w * 0.04,
+    );
   }
 
   applyConfig(cfg: AppConfig): void {
@@ -2111,6 +2152,10 @@ export class VegetationSystem {
         goldenGrasses: empty,
         thornBushes: empty,
         termiteMounds: empty,
+        redOatGrasses: empty,
+        elephantGrasses: empty,
+        bleachedBranches: empty,
+        graniteOutcrops: empty,
         desertShrubs: empty,
         pomegranates: empty,
         figs: empty,
@@ -2260,6 +2305,10 @@ export class VegetationSystem {
     const goldenGrasses: number[] = [];
     const thornBushes: number[] = [];
     const termiteMounds: number[] = [];
+    const redOatGrasses: number[] = [];
+    const elephantGrasses: number[] = [];
+    const bleachedBranches: number[] = [];
+    const graniteOutcrops: number[] = [];
     const desertShrubs: number[] = [];
     const pomegranates: number[] = [];
     const figs: number[] = [];
@@ -2434,7 +2483,15 @@ export class VegetationSystem {
         ) {
           continue;
         }
-        if (gk === 'fallenLog') {
+        // Savanna fallen logs & bleached branches only ever appear right beside a real standing tree (never on empty plain)
+        if (
+          this.hasNearbyTreeProvider &&
+          (gk === 'dryLog' || gk === 'bleachedBranch') &&
+          !this.hasNearbyTreeProvider(inst.wx, inst.wz, 14)
+        ) {
+          continue;
+        }
+        if (gk === 'fallenLog' || gk === 'dryLog') {
           const logLen = inst.widthM;
           const logRad = Math.max(0.14, inst.heightM * 0.5);
           // Merge real baked trunks & local cell trunks so log never pierces a trunk
@@ -2681,6 +2738,10 @@ export class VegetationSystem {
         else if (gk === 'goldenGrass') target = goldenGrasses;
         else if (gk === 'thornBush') target = thornBushes;
         else if (gk === 'termiteMound') target = termiteMounds;
+        else if (gk === 'redOatGrass') target = redOatGrasses;
+        else if (gk === 'elephantGrass') target = elephantGrasses;
+        else if (gk === 'bleachedBranch') target = bleachedBranches;
+        else if (gk === 'graniteOutcrop') target = graniteOutcrops;
         else if (gk === 'desertShrub') target = desertShrubs;
         else if (gk === 'pomegranate') target = pomegranates;
         else if (gk === 'fig') target = figs;
@@ -2874,6 +2935,10 @@ export class VegetationSystem {
       goldenGrasses: new Float32Array(goldenGrasses),
       thornBushes: new Float32Array(thornBushes),
       termiteMounds: new Float32Array(termiteMounds),
+      redOatGrasses: new Float32Array(redOatGrasses),
+      elephantGrasses: new Float32Array(elephantGrasses),
+      bleachedBranches: new Float32Array(bleachedBranches),
+      graniteOutcrops: new Float32Array(graniteOutcrops),
       desertShrubs: new Float32Array(desertShrubs),
       pomegranates: new Float32Array(pomegranates),
       figs: new Float32Array(figs),
@@ -3168,6 +3233,10 @@ export class VegetationSystem {
       undergrowthUsed += this.appendBucket(this.nearGoldenGrasses, c.goldenGrasses);
       undergrowthUsed += this.appendBucket(this.nearThornBushes, c.thornBushes);
       undergrowthUsed += this.appendBucket(this.nearTermiteMounds, c.termiteMounds);
+      undergrowthUsed += this.appendBucket(this.nearRedOatGrasses, c.redOatGrasses);
+      undergrowthUsed += this.appendBucket(this.nearElephantGrasses, c.elephantGrasses);
+      undergrowthUsed += this.appendBucket(this.nearBleachedBranches, c.bleachedBranches);
+      undergrowthUsed += this.appendBucket(this.nearGraniteOutcrops, c.graniteOutcrops);
       undergrowthUsed += this.appendBucket(this.nearDesertShrubs, c.desertShrubs);
       undergrowthUsed += this.appendBucket(this.nearPomegranates, c.pomegranates);
       undergrowthUsed += this.appendBucket(this.nearFigs, c.figs);
@@ -3602,6 +3671,10 @@ export class VegetationSystem {
     this.goldenGrassMat.dispose();
     this.thornBushMat.dispose();
     this.termiteMoundMat.dispose();
+    this.redOatGrassMat.dispose();
+    this.elephantGrassMat.dispose();
+    this.bleachedBranchMat.dispose();
+    this.graniteOutcropMat.dispose();
     this.desertShrubMat.dispose();
     this.pomegranateMat.dispose();
     this.figMat.dispose();

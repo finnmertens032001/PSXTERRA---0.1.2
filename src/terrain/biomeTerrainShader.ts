@@ -42,7 +42,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v29-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
+    `psx-biome-terrain-v31-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -92,6 +92,7 @@ export function createBiomeTerrainMaterial(
     shader.uniforms.uSnowLineM = shared.uSnowLineM;
     shader.uniforms.uSnowSeed = shared.uSnowSeed;
     shader.uniforms.uWetness = shared.uWetness;
+    shader.uniforms.uSavannaWetness = shared.uSavannaWetness;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -164,6 +165,7 @@ export function createBiomeTerrainMaterial(
         uniform float uSnowLineM;
         uniform float uSnowSeed;
         uniform float uWetness;
+        uniform float uSavannaWetness;
         varying vec3 vBiomeWorldPos;
         varying vec3 vBiomeWorldNormal;
 
@@ -174,11 +176,21 @@ export function createBiomeTerrainMaterial(
           return texture2D(uMainGroundAtlas, qUv).rgb;
         }
 
-        // 2x2 extra atlas quadrants (flipY = true): sand=(0,0.5), gravel=(0.5,0.5), mud=(0,0), snow=(0.5,0)
-        // Half-texel clamp inside each 128x128 quadrant (0.5 / 128 = 0.00390625) prevents neighbor bleed seams.
+        // 4x2 extra atlas (512x256, 128x128 cells, flipY = true):
+        //   Left 2x2 (u in [0,0.5]): sand=(0,0.5), gravel=(0.5,0.5), mud=(0,0), snow=(0.5,0)
+        //   Right 2x2 (u in [0.5,1]): savanna laterite=(col2,row0), sandy tan=(col3,row0), cracked mud=(col2,row1)
+        // Half-texel clamp inside each 128x128 cell (0.5 / 128 = 0.00390625) prevents neighbor bleed seams.
         vec3 sampleExtraGround(vec2 qBase, vec2 tileUv) {
-          vec2 qUv = qBase + clamp(fract(tileUv), 0.00390625, 0.99609375) * 0.5;
+          vec2 cUv = clamp(fract(tileUv), 0.00390625, 0.99609375);
+          vec2 qUv = vec2(qBase.x * 0.5 + cUv.x * 0.25, qBase.y + cUv.y * 0.5);
           return texture2D(uExtraGroundAtlas, qUv).rgb;
+        }
+
+        vec3 sampleSavannaGround(float tileIdx, vec2 tileUv) {
+          vec2 cUv = clamp(fract(tileUv), 0.00390625, 0.99609375);
+          float uBase = tileIdx == 1.0 ? 0.75 : 0.50;
+          float vBase = tileIdx == 2.0 ? 0.00 : 0.50;
+          return texture2D(uExtraGroundAtlas, vec2(uBase + cUv.x * 0.25, vBase + cUv.y * 0.5)).rgb;
         }
 
         float bayer4Floor(vec2 p) {
@@ -641,15 +653,57 @@ export function createBiomeTerrainMaterial(
             col = mix(col, desertCol, dw);
           }
 
-          // 2. African savanna: warm golden dry grass + bare red-terracotta earth patches
+          // 2. African savanna: rust-red laterite, sandy tan soil, dark cracked mud in low spots,
+          //    winding animal trails, and hemisphere-accurate wet/dry season (green+puddles vs gold+bare patches)
           if (warmSavanna > 0.04) {
             float sw = smoothstep(0.08, 0.78, warmSavanna);
-            vec3 goldenGrass = mix(vec3(0.58, 0.48, 0.22), vec3(0.72, 0.58, 0.27), sPatchA);
-            vec3 redEarth = mix(vec3(0.48, 0.27, 0.17), vec3(0.60, 0.35, 0.21), sPatchB);
-            float barePatch = smoothstep(0.54, 0.86, sPatchB * 0.58 + (1.0 - sPatchA) * 0.42 + dithWarm);
-            vec3 savCol = mix(goldenGrass, redEarth, barePatch * 0.62);
-            savCol *= (0.86 + sandBase.g * 0.24);
-            col = mix(col, savCol, sw * 0.84);
+            float savWet = clamp(uSavannaWetness, 0.0, 1.0);
+
+            // Rotated secondary tile UV to break visible low-res PS1 repetition
+            vec2 savUvA = tileUv * 0.85;
+            vec2 savUvB = vec2(tileUv.x * 0.71 - tileUv.y * 0.52, tileUv.x * 0.52 + tileUv.y * 0.71);
+
+            vec3 lateriteCol = mix(sampleSavannaGround(0.0, savUvA), sampleSavannaGround(0.0, savUvB * 1.12), 0.38);
+            vec3 sandyTanCol = mix(sampleSavannaGround(1.0, savUvA * 0.92), sampleSavannaGround(1.0, savUvB * 1.08), 0.36);
+            vec3 crackedMudCol = sampleSavannaGround(2.0, savUvA * 1.04);
+
+            // Soil mosaic: rust-red laterite & sandy tan across open plains, dark cracked mud in low damp hollows
+            float flatHollow = clamp((1.0 - smoothstep(0.02, 0.16, warmSlope)) * 0.65 + surfWet * 0.55, 0.0, 1.0);
+            float mudMask = smoothstep(0.60, 0.90, (1.0 - sPatchA) * 0.52 + flatHollow * 0.48 + dithWarm * 0.5);
+            vec3 savSoil = mix(lateriteCol, sandyTanCol, smoothstep(0.28, 0.76, sPatchB + (sFine - 0.5) * 0.20));
+            savSoil = mix(savSoil, crackedMudCol * mix(1.0, 0.68, savWet), mudMask * mix(0.62, 0.88, savWet));
+
+            // Seasonal grass layer: hot sun-baked golden amber/straw (dry) -> warm olive-gold (wet), never lime green
+            vec3 dryStraw = mix(vec3(0.68, 0.50, 0.21), vec3(0.84, 0.64, 0.28), sPatchA);
+            vec3 wetOliveGold = mix(vec3(0.46, 0.44, 0.19), vec3(0.60, 0.54, 0.23), sPatchA);
+            vec3 savGrass = mix(dryStraw, wetOliveGold, savWet);
+            savGrass *= (0.88 + sandBase.g * 0.20 + (sFine - 0.5) * 0.08);
+
+            // Bare rust-red laterite & sandy tan earth stay visible in both seasons (expands further in dry season)
+            float bareBias = mix(0.66, 0.44, savWet);
+            float barePatch = smoothstep(0.38, 0.84, sPatchB * 0.52 + (1.0 - sPatchA) * 0.38 + (bareBias - 0.45) + dithWarm);
+            vec3 savCol = mix(savGrass, savSoil, clamp(barePatch * mix(0.76, 0.50, savWet) + mudMask * 0.45, 0.0, 0.94));
+
+            // Subtle winding animal trails carved through grass on flat/gently rolling ground
+            float trailWarpA = sin(wp.y * 0.036 + sPatchA * 2.4) * 14.0 + sin(wp.y * 0.091) * 4.5;
+            float trailWarpB = cos(wp.x * 0.028 + sPatchB * 2.1) * 16.0 + cos(wp.x * 0.077) * 5.0;
+            float dTrailA = abs(fract((wp.x + trailWarpA) * 0.0115) - 0.5) / 0.0115;
+            float dTrailB = abs(fract((wp.y + trailWarpB) * 0.0095) - 0.5) / 0.0095;
+            float trailMask = max(1.0 - smoothstep(0.65, 1.95, dTrailA), 1.0 - smoothstep(0.70, 2.05, dTrailB));
+            trailMask *= (1.0 - smoothstep(0.10, 0.22, warmSlope)) * smoothstep(0.26, 0.58, sPatchA + 0.20);
+            vec3 trailCol = mix(sandyTanCol, lateriteCol, 0.42) * (0.90 + (sandGrain - 0.5) * 0.10);
+            savCol = mix(savCol, trailCol, trailMask * 0.72);
+
+            // Wet-season shallow rainwater puddles on flat low mud spots
+            if (savWet > 0.32) {
+              float puddleNoise = smoothstep(0.72, 0.91, (1.0 - sPatchA) * 0.58 + (1.0 - sPatchB) * 0.42);
+              float puddleMask = puddleNoise * mudMask * (1.0 - smoothstep(0.01, 0.06, warmSlope)) * smoothstep(0.32, 0.80, savWet);
+              float puddleFresnel = pow(max(0.0, 1.0 - max(0.0, normalize(cameraPosition - vBiomeWorldPos).y)), 2.2);
+              vec3 puddleTint = mix(vec3(0.24, 0.21, 0.16), vec3(0.46, 0.52, 0.54), 0.35 + puddleFresnel * 0.48);
+              savCol = mix(savCol, puddleTint, puddleMask * 0.74 * (1.0 - smoothstep(90.0, 260.0, camDist)));
+            }
+
+            col = mix(col, savCol, sw * 0.96);
           }
 
           // 3. Tropical rainforest: deep wet dark-emerald mossy jungle floor + dark humus pockets
@@ -1158,7 +1212,8 @@ export function createBiomeTerrainMaterial(
         // (layered emerald valleys -> sage midground -> bright sunlit yellow-green rolling crests)
         // Suppressed in hot desert & dry savanna so distant dunes stay warm gold/terracotta!
         float farHint = smoothstep(28.0, 92.0, camDist) * (1.0 - smoothstep(640.0, 1450.0, camDist));
-        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * 0.85 + warmPalm * 0.75, 0.0, 1.0);
+        float savDrySuppress = mix(0.95, 0.70, clamp(uSavannaWetness, 0.0, 1.0));
+        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * savDrySuppress + warmPalm * 0.75, 0.0, 1.0);
         if (farHint > 0.01 && greenFarKeep > 0.02 && litterStrength < 0.68 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.20) {
           float patchMask = 1.0 - smoothstep(0.28, 0.68, litterStrength);
           float altMeadow = 1.0 - smoothstep(uTreeLineM * 0.78, uTreeLineM * 1.06, elevM);
@@ -1180,7 +1235,8 @@ export function createBiomeTerrainMaterial(
           float desertFarSuppress = 1.0 - smoothstep(0.15, 0.68, warmDesert);
           if (ecoFarCanopy > 0.01 && desertFarSuppress > 0.02 && cliffMask < 0.95 && bankFactor < 0.85) {
             float ecoWFar = texture2D(uEcoMap, worldUv).a;
-            vec3 baseCanopyTone = mix(vec3(0.032, 0.062, 0.028), vec3(0.14, 0.13, 0.06), warmSavanna * 0.72);
+            vec3 savCanopyFar = mix(vec3(0.34, 0.24, 0.10), vec3(0.24, 0.20, 0.08), clamp(uSavannaWetness, 0.0, 1.0));
+            vec3 baseCanopyTone = mix(vec3(0.032, 0.062, 0.028), savCanopyFar, warmSavanna * 0.88);
             baseCanopyTone = mix(baseCanopyTone, vec3(0.24, 0.30, 0.14), warmPalm * 0.85);
             vec3 forestFarTone = mix(baseCanopyTone, vec3(0.095, 0.125, 0.145), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
             float maskFar = ecoWFar * ecoFarCanopy * desertFarSuppress * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);

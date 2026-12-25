@@ -49,6 +49,7 @@ import {
 import { createMediterraneanFoliageRaw } from './mediterraneanFoliage';
 import { createWarmBiomeFoliageRaw } from './warmBiomeFoliage';
 import { createOasisFloraTextures } from './oasisFoliage';
+import { createSavannaFoliageRaw } from './savannaFoliage';
 
 export const BILLBOARD_ATLAS_COLS = 3;
 export const BILLBOARD_SNOW_ROW_OFFSET = 33;
@@ -138,6 +139,19 @@ export interface FoliageTextureSet {
   thornBush: THREE.CanvasTexture;
   termiteMound: THREE.CanvasTexture;
   desertShrub: THREE.CanvasTexture;
+  whistlingThorn: THREE.Texture;
+  candelabraEuphorbia: THREE.Texture;
+  sausageTree: THREE.Texture;
+  feverTree: THREE.Texture;
+  whistlingThornSnow: THREE.Texture;
+  candelabraEuphorbiaSnow: THREE.Texture;
+  sausageTreeSnow: THREE.Texture;
+  feverTreeSnow: THREE.Texture;
+  redOatGrass: THREE.CanvasTexture;
+  elephantGrass: THREE.CanvasTexture;
+  bleachedBranch: THREE.CanvasTexture;
+  graniteOutcrop: THREE.CanvasTexture;
+  savannaGroundVariants: THREE.CanvasTexture;
   pomegranate: THREE.CanvasTexture;
   fig: THREE.CanvasTexture;
   oleander: THREE.CanvasTexture;
@@ -4487,6 +4501,12 @@ export function createFoliageTextures(): FoliageTextureSet {
   const saltbush = oasisFlora.saltbush;
   const camelThorn = oasisFlora.camelThorn;
   const fallenFrond = oasisFlora.fallenFrond;
+  const savannaRaw = createSavannaFoliageRaw();
+  const redOatGrass = savannaRaw.redOatGrass;
+  const elephantGrass = savannaRaw.elephantGrass;
+  const bleachedBranch = savannaRaw.bleachedBranch;
+  const graniteOutcrop = savannaRaw.graniteOutcrop;
+  const savannaGroundVariants = savannaRaw.savannaGroundVariants;
 
   const bush = buildBushTexture();
   const fern = buildFernTexture();
@@ -4687,6 +4707,14 @@ export function createFoliageTextures(): FoliageTextureSet {
   const baobabSnow = toMipTree(warmRaw.baobabSnowRaw, 0.22);
   const canopyTreeSnow = toMipTree(warmRaw.canopyTreeSnowRaw, 0.22);
   const junglePalmSnow = toMipTree(warmRaw.junglePalmSnowRaw, 0.22);
+  const whistlingThorn = toMipTree(savannaRaw.whistlingThornRaw, 0.14);
+  const candelabraEuphorbia = toMipTree(savannaRaw.candelabraEuphorbiaRaw, 0.16);
+  const sausageTree = toMipTree(savannaRaw.sausageTreeRaw, 0.14);
+  const feverTree = toMipTree(savannaRaw.feverTreeRaw, 0.14);
+  const whistlingThornSnow = toMipTree(savannaRaw.whistlingThornSnowRaw, 0.22);
+  const candelabraEuphorbiaSnow = toMipTree(savannaRaw.candelabraEuphorbiaSnowRaw, 0.22);
+  const sausageTreeSnow = toMipTree(savannaRaw.sausageTreeSnowRaw, 0.22);
+  const feverTreeSnow = toMipTree(savannaRaw.feverTreeSnowRaw, 0.22);
 
   const coniferClump = toMipTree(coniferClumpRaw, 0.26);
   const broadleafClump = toMipTree(broadleafClumpRaw, 0.26);
@@ -4767,6 +4795,19 @@ export function createFoliageTextures(): FoliageTextureSet {
     thornBush,
     termiteMound,
     desertShrub,
+    whistlingThorn,
+    candelabraEuphorbia,
+    sausageTree,
+    feverTree,
+    whistlingThornSnow,
+    candelabraEuphorbiaSnow,
+    sausageTreeSnow,
+    feverTreeSnow,
+    redOatGrass,
+    elephantGrass,
+    bleachedBranch,
+    graniteOutcrop,
+    savannaGroundVariants,
     pomegranate,
     fig,
     oleander,
@@ -4893,6 +4934,19 @@ export function createFoliageTextures(): FoliageTextureSet {
       thornBush.dispose();
       termiteMound.dispose();
       desertShrub.dispose();
+      whistlingThorn.dispose();
+      candelabraEuphorbia.dispose();
+      sausageTree.dispose();
+      feverTree.dispose();
+      whistlingThornSnow.dispose();
+      candelabraEuphorbiaSnow.dispose();
+      sausageTreeSnow.dispose();
+      feverTreeSnow.dispose();
+      redOatGrass.dispose();
+      elephantGrass.dispose();
+      bleachedBranch.dispose();
+      graniteOutcrop.dispose();
+      savannaGroundVariants.dispose();
       pomegranate.dispose();
       fig.dispose();
       oleander.dispose();

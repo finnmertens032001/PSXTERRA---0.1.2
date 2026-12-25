@@ -10,6 +10,10 @@ import {
   pickOasisInnerFloraKey,
   pickOasisOuterFloraKey,
 } from './oasisBiome';
+import {
+  classifySavannaGrass,
+  pickSavannaPropKind,
+} from './savannaBiome';
 import { fbm2D, hash2D } from '../core/noise';
 import { sampleDemBilinear } from '../data/elevation';
 import { MASK_AGRICULTURAL, MASK_ARTIFICIAL } from '../data/naturalize';
@@ -182,6 +186,11 @@ export type GroundFloraKind =
   | 'goldenGrass'
   | 'thornBush'
   | 'termiteMound'
+  | 'redOatGrass'
+  | 'elephantGrass'
+  | 'bleachedBranch'
+  | 'graniteOutcrop'
+  | 'dryLog'
   | 'desertShrub'
   | 'pomegranate'
   | 'fig'
@@ -1800,16 +1809,41 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             continue;
           }
 
-          // 2f6. African savanna (tall golden grass, thorn bushes, rare red-clay termite mounds)
+          // 2f6. African savanna (red oat grass clumps, grazed patches, elephant grass in damp hollows,
+          //      thorn shrubs, termite mounds, dry logs, bleached branches, rare granite boulder outcrops)
           if (zone === 'savanna') {
-            const grassPatch = fbm2D(wx * 0.028, wz * 0.028, 2, patchSeed + 3109);
-            const savProb = clamp((0.66 + grassPatch * 0.22) * dScaleClamped, 0.0, 0.90);
+            const effectiveDistM = wDist !== undefined && Number.isFinite(wDist) ? wDist : Infinity;
+            const grazeNoise = fbm2D(wx * 0.022, wz * 0.022, 2, patchSeed + 3109);
+            const hollowNoise = fbm2D(wx * 0.016, wz * 0.016, 2, patchSeed + 3313);
+            const hollowWet = clamp((hollowNoise - 0.36) * 1.45 + Math.max(0, 1 - effectiveDistM / 38) * 0.65, 0, 1);
+            const prop = pickSavannaPropKind(varT, slopeDeg, effectiveDistM < 18);
+            const savProb = clamp((0.68 + grazeNoise * 0.24) * dScaleClamped, 0.0, 0.92);
             if (groundRoll < savProb) {
-              if (varT > 0.986 && slopeDeg < 14) pushGround('termiteMound', 1.65 + varS * 1.45, 1.35 + varS * 0.95);
-              else if (varT > 0.88) pushGround('thornBush', 0.72 + varS * 0.68, 1.05 + varS * 0.82);
-              else if (varT > 0.82) pushGround('stone', 0.28 + varS * 0.26, 0.62 + varS * 0.52);
-              else if (varT > 0.14) pushGround('goldenGrass', 0.68 + varS * 0.56, 1.18 + varS * 0.76);
-              else pushGround('dryTuft', 0.42 + varS * 0.30, 0.86 + varS * 0.54);
+              if (prop === 'graniteOutcrop') {
+                pushGround('graniteOutcrop', 1.45 + varS * 1.55, 2.25 + varS * 2.15);
+              } else if (prop === 'termiteMound') {
+                pushGround('termiteMound', 1.65 + varS * 1.45, 1.35 + varS * 0.95);
+              } else if (prop === 'dryLog') {
+                pushGround('dryLog', 0.28 + varS * 0.20, 2.4 + varS * 3.0, undefined, 0);
+              } else if (prop === 'bleachedBranch') {
+                pushGround('bleachedBranch', 0.42 + varS * 0.30, 1.05 + varS * 0.72);
+              } else if (prop === 'thornBush') {
+                pushGround('thornBush', 0.74 + varS * 0.68, 1.08 + varS * 0.84);
+              } else if (prop === 'stone') {
+                pushGround('stone', 0.28 + varS * 0.26, 0.62 + varS * 0.52);
+              } else {
+                const grassKind = classifySavannaGrass(effectiveDistM, hollowWet, grazeNoise);
+                if (grassKind === 'elephantGrass') {
+                  pushGround('elephantGrass', 1.55 + varS * 1.15, 1.15 + varS * 0.72);
+                } else if (grassKind === 'shortGrazed') {
+                  if (varT > 0.36) pushGround('dryTuft', 0.22 + varS * 0.16, 0.58 + varS * 0.36);
+                  else pushGround('goldenGrass', 0.24 + varS * 0.16, 0.56 + varS * 0.34);
+                } else {
+                  if (varT > 0.34) pushGround('redOatGrass', 0.80 + varS * 0.42, 1.08 + varS * 0.68);
+                  else if (varT > 0.12) pushGround('goldenGrass', 0.64 + varS * 0.50, 1.14 + varS * 0.72);
+                  else pushGround('dryTuft', 0.36 + varS * 0.26, 0.82 + varS * 0.50);
+                }
+              }
             }
             continue;
           }

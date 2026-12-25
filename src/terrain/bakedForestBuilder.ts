@@ -3,7 +3,7 @@
  * ZERO Three.js or DOM imports.
  */
 
-import { clamp } from '../core/math';
+import { clamp, smoothstep } from '../core/math';
 import { fbm2D } from '../core/noise';
 import {
   computeAlpineZoneWeights,
@@ -534,15 +534,20 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
             shrubDensity[idx] = Math.round(clamp(0.48 + oasisRingMult * 0.38, 0.32, 0.92) * 255);
             sum += pd;
           }
-        } else if (fType === FOREST_TYPE_SAVANNA && kz.allowTallTrees && waterEdgeMult > 0.20) {
-          // Widely spaced savanna acacia & rare baobab
-          const sd = clamp((0.08 + standNoise * 0.16) * slopeEase * waterEdgeMult, 0.05, 0.22);
+        } else if (fType === FOREST_TYPE_SAVANNA && kz.allowTallTrees && waterEdgeMult > 0.14) {
+          // Wide sweeping open golden plains: sparse clusters & lone acacias (rarely exceeding 12% even in groves),
+          // plus slightly richer riparian fever-tree edge right along real water.
+          const isRiparian = Number.isFinite(sdfD) && sdfD < 28;
+          const openGate = isRiparian ? 1.0 : smoothstep(0.46, 0.78, standNoise);
+          const riparianBoost = isRiparian ? 0.06 : 0;
+          const rawSav = (0.012 + openGate * (0.055 + standNoise * 0.065) + riparianBoost) * slopeEase * waterEdgeMult;
+          const sd = isRiparian || openGate > 0.18 ? clamp(rawSav, 0.05, 0.15) : 0;
           density[idx] = Math.round(sd * 255);
           forestType[idx] = FOREST_TYPE_SAVANNA;
           species[idx] = pickSavannaSpecies(detail);
-          heightScale[idx] = Math.round(clamp(0.48 + detail * 0.40, 0.32, 0.92) * 255);
-          heightFactor[idx] = Math.round(0.86 * 255);
-          shrubDensity[idx] = Math.round(0.76 * 255);
+          heightScale[idx] = Math.round(clamp(0.46 + detail * 0.38, 0.32, 0.88) * 255);
+          heightFactor[idx] = Math.round(0.84 * 255);
+          shrubDensity[idx] = Math.round(0.82 * 255);
           sum += sd;
         } else if (fType === FOREST_TYPE_HOT_DESERT) {
           // Hot desert: zero trees away from water (palms placed strictly at oases)

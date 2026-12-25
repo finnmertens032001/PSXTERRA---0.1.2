@@ -2219,6 +2219,11 @@ export type GroundFloraKey =
   | 'goldenGrass'
   | 'thornBush'
   | 'termiteMound'
+  | 'redOatGrass'
+  | 'elephantGrass'
+  | 'bleachedBranch'
+  | 'graniteOutcrop'
+  | 'dryLog'
   | 'desertShrub'
   | 'pomegranate'
   | 'fig'
@@ -2566,7 +2571,19 @@ export const BIOME_FLORA_TABLE: Readonly<Record<GroundBiomeZone, readonly Ground
     'grass',
     'stone',
   ],
-  savanna: ['goldenGrass', 'thornBush', 'termiteMound', 'dryTuft', 'stone'],
+  savanna: [
+    'redOatGrass',
+    'elephantGrass',
+    'goldenGrass',
+    'thornBush',
+    'termiteMound',
+    'dryLog',
+    'bleachedBranch',
+    'graniteOutcrop',
+    'grass',
+    'dryTuft',
+    'stone',
+  ],
   hotDesert: ['desertShrub', 'camelThorn', 'dryTuft', 'stone'],
   rainforest: ['tropicalFern', 'liana', 'fern', 'fernShade', 'bush', 'woodlandMoss', 'leafLitter', 'barkDebris', 'deadBranch', 'fallenLog', 'stump'],
   rock: ['stone', 'dryTuft', 'grass', 'lichenBoulder'],

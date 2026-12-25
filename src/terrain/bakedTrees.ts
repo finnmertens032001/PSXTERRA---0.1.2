@@ -45,6 +45,8 @@ import {
   isWarmPalmSpecies,
   pickRainforestSpecies,
   pickSavannaSpecies,
+  SPECIES_ACACIA,
+  SPECIES_BAOBAB,
   SPECIES_DATE_PALM,
   SPECIES_FAN_PALM,
   SPECIES_JUNGLE_PALM,
@@ -719,8 +721,8 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
           // Authentic oasis & warm shore mix: tall date palms, bushy fan palms & lush young arching palms
           instSpecies = varC < 0.56 ? SPECIES_DATE_PALM : varC < 0.84 ? SPECIES_FAN_PALM : SPECIES_JUNGLE_PALM;
         } else if (pickedType === FOREST_TYPE_SAVANNA) {
-          // Widely spaced savanna trees (acacia dominant, rare baobab)
-          if (varD > 0.30) continue;
+          // Very airy open savanna: wide sweeping golden plains with just a few solo acacias, rare clusters & landmark baobabs
+          if (varD > 0.11) continue;
           instSpecies = pickSavannaSpecies(varC);
         } else if (pickedType === FOREST_TYPE_HOT_DESERT) {
           // Hot desert: strictly zero trees away from water (oases handled by PALM_COAST)
@@ -872,9 +874,13 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
             : varB < 0.72
               ? clamp(8.2 + ((varB - 0.28) / 0.44) * 7.6, 8.0, 16.0) // mid-height oasis palms
               : clamp(16.2 + ((varB - 0.72) / 0.28) * 8.2, 16.0, 24.5) // towering mature date palms
-          : instSpecies === SPECIES_OLD_OAK
-            ? clamp(sampleHeightM * (1.02 + varB * 0.28), 14.0, 28.0)
-            : clamp(sampleHeightM * ageHeightFactor, 2.2, MAX_BAKED_TREE_HEIGHT_M);
+          : instSpecies === SPECIES_BAOBAB
+            ? clamp(14.0 + varB * 11.0, 14.0, 25.0) // rare huge swollen baobabs
+            : instSpecies === SPECIES_ACACIA
+              ? clamp(6.5 + varB * 7.0, 6.5, 13.5) // flat-crown umbrella thorn acacias
+              : instSpecies === SPECIES_OLD_OAK
+                ? clamp(sampleHeightM * (1.02 + varB * 0.28), 14.0, 28.0)
+                : clamp(sampleHeightM * ageHeightFactor, 2.2, MAX_BAKED_TREE_HEIGHT_M);
 
       // Final heightfield elevation & wavy alpine treeline check
       const h = sampleHeightfieldWorld(heights, gridSize, sizeM, wx, wz);

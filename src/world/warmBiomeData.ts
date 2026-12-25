@@ -220,7 +220,7 @@ export function warmSpeciesHeightBounds(species: number): { min: number; max: nu
     case SPECIES_ACACIA:
       return { min: 6.5, max: 14.0 };
     case SPECIES_BAOBAB:
-      return { min: 11.0, max: 21.0 };
+      return { min: 14.0, max: 25.0 };
     case SPECIES_CANOPY_TREE:
       return { min: 18.0, max: 38.0 };
     case SPECIES_JUNGLE_PALM:
@@ -235,7 +235,7 @@ export function pickPalmSpecies(varC: number): typeof SPECIES_DATE_PALM | typeof
 }
 
 export function pickSavannaSpecies(varC: number): typeof SPECIES_ACACIA | typeof SPECIES_BAOBAB {
-  return varC > 0.88 ? SPECIES_BAOBAB : SPECIES_ACACIA;
+  return varC > 0.965 ? SPECIES_BAOBAB : SPECIES_ACACIA;
 }
 
 export function pickRainforestSpecies(

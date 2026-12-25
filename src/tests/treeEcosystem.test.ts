@@ -418,7 +418,7 @@ describe('Complete Tree Ecosystem (Step 1)', () => {
 
     const group = scene.getObjectByName('baked-trees') as THREE.Group;
     const instanced = group.children.filter((c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh);
-    expect(instanced.length).toBe(35);
+    expect(instanced.length).toBe(39);
     renderer.dispose();
   });
 

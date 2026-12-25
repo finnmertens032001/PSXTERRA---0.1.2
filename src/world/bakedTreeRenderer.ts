@@ -90,6 +90,11 @@ import type { WeatherState } from './weather';
 import { evaluateSnowAt } from './snowZones';
 import { buildCrossedTreeCardGeometry } from './treeGeometry';
 import { computeOasisPalmLeanRad } from './oasisBiome';
+import {
+  pickSavannaSubSpeciesFromAcacia,
+  savannaSubSpeciesHeightMult,
+  savannaSubSpeciesWidthRatio,
+} from './savannaBiome';
 
 const BAYER_GLSL = `
 float worldDitherThreshold(vec3 worldPos, float cellScale) {
@@ -313,6 +318,18 @@ interface BuiltBakedCell {
   acacias: Float32Array;
   acaciaInfo: Float32Array;
   acaciaSnow: Float32Array;
+  whistlingThorns: Float32Array;
+  whistlingThornInfo: Float32Array;
+  whistlingThornSnow: Float32Array;
+  candelabraEuphorbias: Float32Array;
+  candelabraEuphorbiaInfo: Float32Array;
+  candelabraEuphorbiaSnow: Float32Array;
+  sausageTrees: Float32Array;
+  sausageTreeInfo: Float32Array;
+  sausageTreeSnow: Float32Array;
+  feverTrees: Float32Array;
+  feverTreeInfo: Float32Array;
+  feverTreeSnow: Float32Array;
   baobabs: Float32Array;
   baobabInfo: Float32Array;
   baobabSnow: Float32Array;
@@ -372,6 +389,7 @@ function makeBakedTierMaterial(
   snowMap?: THREE.Texture,
   isDeciduous = false,
   swayMaxH = 4.2,
+  trunkLockY = 0.0,
 ): THREE.MeshLambertMaterial {
   const isTrunk = tier === 'trunk';
   const isBillboard = tier === 'billboard' || tier === 'impostor';
@@ -383,7 +401,7 @@ function makeBakedTierMaterial(
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
-    `psx-baked-tree-v13-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
+    `psx-baked-tree-v14-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${trunkLockY.toFixed(2)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -769,7 +787,8 @@ function makeBakedTierMaterial(
               float _trunkCore = 1.0 - smoothstep(_tHalf * 0.72, _tHalf * 1.18, abs(vQuadUv.x - 0.5));
               float _outerW = smoothstep(0.03, 0.14, abs(vQuadUv.x - 0.5)) * smoothstep(0.06, 0.22, vQuadUv.y);
               float _topW = smoothstep(0.36, 0.88, vQuadUv.y);
-              float _leafRegion = (1.0 - _trunkCore) * clamp(max(_outerW, _topW * 0.70), 0.0, 1.0);
+              float _trunkLockMask = ${trunkLockY > 0.001 ? `smoothstep(${trunkLockY.toFixed(3)}, ${(trunkLockY + 0.08).toFixed(3)}, vQuadUv.y)` : '1.0'};
+              float _leafRegion = (1.0 - _trunkCore) * clamp(max(_outerW, _topW * 0.70), 0.0, 1.0) * _trunkLockMask;
               float _bareMask = ${isDeciduous ? '1.0 - smoothstep(0.22, 0.70, vSnowFrost * uSnowEnabled)' : '1.0'};
               if (_leafRegion > 0.02 && _bareMask > 0.02 && uWindStrength > 0.05 && vAnchorDist < 95.0) {
                 float _wSoft = min(uWindStrength, 0.85 + max(0.0, uWindStrength - 0.85) * 0.42);
@@ -785,7 +804,8 @@ function makeBakedTierMaterial(
                 float _oMx = max(max(baseTex.r, baseTex.g), baseTex.b);
                 float _oMn = min(min(baseTex.r, baseTex.g), baseTex.b);
                 float _oRelSat = (_oMx - _oMn) / max(_oMx, 0.004);
-                bool _origCoolLeaf = (_oRelSat > 0.28) && (baseTex.g > baseTex.r * 1.03 || baseTex.b > baseTex.r * 1.05 || (baseTex.g > baseTex.r * 0.90 && baseTex.g > baseTex.b * 1.25));
+                // Strictly require green >= red below upper canopy so warm tan/brown bark (e.g. baobab) is never treated as leaves.
+                bool _origCoolLeaf = (_oRelSat > 0.28) && (baseTex.g > baseTex.r * 1.03 || baseTex.b > baseTex.r * 1.05 || (vQuadUv.y > 0.58 && baseTex.g > baseTex.r * 0.90 && baseTex.g > baseTex.b * 1.25));
                 bool _origWarmLeaf = ${isDeciduous ? '(_oRelSat > 0.50 && baseTex.r > 0.09 && baseTex.g > baseTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
                 bool _origIsLeaf = _origCoolLeaf || _origWarmLeaf;
                 bool _origIsBark = (baseTex.a >= 0.45 && !_origIsLeaf);
@@ -794,7 +814,7 @@ function makeBakedTierMaterial(
                   float _cMx = max(max(_candTex.r, _candTex.g), _candTex.b);
                   float _cMn = min(min(_candTex.r, _candTex.g), _candTex.b);
                   float _cRelSat = (_cMx - _cMn) / max(_cMx, 0.004);
-                  bool _candCoolLeaf = (_cRelSat > 0.28) && (_candTex.g > _candTex.r * 1.03 || _candTex.b > _candTex.r * 1.05 || (_candTex.g > _candTex.r * 0.90 && _candTex.g > _candTex.b * 1.25));
+                  bool _candCoolLeaf = (_cRelSat > 0.28) && (_candTex.g > _candTex.r * 1.03 || _candTex.b > _candTex.r * 1.05 || (vQuadUv.y > 0.58 && _candTex.g > _candTex.r * 0.90 && _candTex.g > _candTex.b * 1.25));
                   bool _candWarmLeaf = ${isDeciduous ? '(_cRelSat > 0.50 && _candTex.r > 0.09 && _candTex.g > _candTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
                   bool _candIsLeaf = _candCoolLeaf || _candWarmLeaf;
                   bool _useShift = (baseTex.a >= 0.45)
@@ -1099,6 +1119,10 @@ export class BakedTreeRenderer {
   private t1DatePalms: MatrixBucket;
   private t1FanPalms: MatrixBucket;
   private t1Acacias: MatrixBucket;
+  private t1WhistlingThorns: MatrixBucket;
+  private t1CandelabraEuphorbias: MatrixBucket;
+  private t1SausageTrees: MatrixBucket;
+  private t1FeverTrees: MatrixBucket;
   private t1Baobabs: MatrixBucket;
   private t1CanopyTrees: MatrixBucket;
   private t1JunglePalms: MatrixBucket;
@@ -1120,6 +1144,17 @@ export class BakedTreeRenderer {
   private packDirty = true;
   private lastPackedCellSig = '';
   private activeCounts: BakedTreeCounts = { fullTrees: 0, billboards: 0, impostorBlocks: 0 };
+  private waterDistAtFn: ((wx: number, wz: number) => number) | null = null;
+
+  /** Registers an optional signed water-distance lookup so water-bound savanna fever trees grow strictly near real water. */
+  setWaterDistProvider(fn: ((wx: number, wz: number) => number) | null): void {
+    this.waterDistAtFn = fn;
+    this.builtCells.clear();
+    this.buildQueue.length = 0;
+    this.lastScanX = Infinity;
+    this.lastPackX = Infinity;
+    this.packDirty = true;
+  }
 
   constructor(
     scene: THREE.Scene,
@@ -1163,8 +1198,12 @@ export class BakedTreeRenderer {
     this.datePalmTex = foliage.datePalm;
     this.datePalmAutumnTex = foliage.datePalmAutumn;
     const fanPalmMat = makeBakedTierMaterial(foliage.fanPalm, this.uniforms, 'full', 0.034, foliage.fanPalmSnow, false);
-    const acaciaMat = makeBakedTierMaterial(foliage.acacia, this.uniforms, 'full', 0.024, foliage.acaciaSnow, false);
-    const baobabMat = makeBakedTierMaterial(foliage.baobab, this.uniforms, 'full', 0.014, foliage.baobabSnow, false);
+    const acaciaMat = makeBakedTierMaterial(foliage.acacia, this.uniforms, 'full', 0.024, foliage.acaciaSnow, false, 4.2, 0.56);
+    const whistlingThornMat = makeBakedTierMaterial(foliage.whistlingThorn ?? foliage.acacia, this.uniforms, 'full', 0.022, foliage.whistlingThornSnow ?? foliage.acaciaSnow, false, 4.2, 0.50);
+    const candelabraMat = makeBakedTierMaterial(foliage.candelabraEuphorbia ?? foliage.acacia, this.uniforms, 'full', 0.0, foliage.candelabraEuphorbiaSnow ?? foliage.acaciaSnow, false, 4.2, 1.0);
+    const sausageMat = makeBakedTierMaterial(foliage.sausageTree ?? foliage.acacia, this.uniforms, 'full', 0.020, foliage.sausageTreeSnow ?? foliage.acaciaSnow, false, 4.2, 0.48);
+    const feverMat = makeBakedTierMaterial(foliage.feverTree ?? foliage.acacia, this.uniforms, 'full', 0.028, foliage.feverTreeSnow ?? foliage.acaciaSnow, false, 4.2, 0.58);
+    const baobabMat = makeBakedTierMaterial(foliage.baobab, this.uniforms, 'full', 0.014, foliage.baobabSnow, false, 4.2, 0.66);
     const canopyTreeMat = makeBakedTierMaterial(foliage.canopyTree, this.uniforms, 'full', 0.028, foliage.canopyTreeSnow, false);
     const junglePalmMat = makeBakedTierMaterial(foliage.junglePalm, this.uniforms, 'full', 0.036, foliage.junglePalmSnow, false);
 
@@ -1201,6 +1240,10 @@ export class BakedTreeRenderer {
     const datePalmDepth = makeBakedCrownDepthMaterial(foliage.datePalm, this.uniforms, 0.036);
     const fanPalmDepth = makeBakedCrownDepthMaterial(foliage.fanPalm, this.uniforms, 0.034);
     const acaciaDepth = makeBakedCrownDepthMaterial(foliage.acacia, this.uniforms, 0.024);
+    const whistlingThornDepth = makeBakedCrownDepthMaterial(foliage.whistlingThorn ?? foliage.acacia, this.uniforms, 0.022);
+    const candelabraDepth = makeBakedCrownDepthMaterial(foliage.candelabraEuphorbia ?? foliage.acacia, this.uniforms, 0.008);
+    const sausageDepth = makeBakedCrownDepthMaterial(foliage.sausageTree ?? foliage.acacia, this.uniforms, 0.020);
+    const feverDepth = makeBakedCrownDepthMaterial(foliage.feverTree ?? foliage.acacia, this.uniforms, 0.028);
     const baobabDepth = makeBakedCrownDepthMaterial(foliage.baobab, this.uniforms, 0.014);
     const canopyTreeDepth = makeBakedCrownDepthMaterial(foliage.canopyTree, this.uniforms, 0.028);
     const junglePalmDepth = makeBakedCrownDepthMaterial(foliage.junglePalm, this.uniforms, 0.036);
@@ -1210,7 +1253,9 @@ export class BakedTreeRenderer {
       mtnSpruceNarrowMat, mtnSpruceFullMat, mtnFirMat, mtnPineMat, mtnSaplingMat, mtnDeadConiferMat,
       beechMat, aspenMat, mapleMat, larchMat, alderMat, oldOakMat,
       holmOakMat, corkOakMat, aleppoPineMat, umbrellaPineMat, cypressMat,
-      oliveTreeMat, orangeTreeMat, datePalmMat, fanPalmMat, acaciaMat, baobabMat, canopyTreeMat, junglePalmMat,
+      oliveTreeMat, orangeTreeMat, datePalmMat, fanPalmMat,
+      acaciaMat, whistlingThornMat, candelabraMat, sausageMat, feverMat,
+      baobabMat, canopyTreeMat, junglePalmMat,
       bbAtlasMat, impAtlasMat,
     );
     this.depthMats.push(
@@ -1218,7 +1263,9 @@ export class BakedTreeRenderer {
       mtnSpruceNarrowDepth, mtnSpruceFullDepth, mtnFirDepth, mtnPineDepth, mtnSaplingDepth, mtnDeadConiferDepth,
       beechDepth, aspenDepth, mapleDepth, larchDepth, alderDepth, oldOakDepth,
       holmOakDepth, corkOakDepth, aleppoPineDepth, umbrellaPineDepth, cypressDepth,
-      oliveTreeDepth, orangeTreeDepth, datePalmDepth, fanPalmDepth, acaciaDepth, baobabDepth, canopyTreeDepth, junglePalmDepth,
+      oliveTreeDepth, orangeTreeDepth, datePalmDepth, fanPalmDepth,
+      acaciaDepth, whistlingThornDepth, candelabraDepth, sausageDepth, feverDepth,
+      baobabDepth, canopyTreeDepth, junglePalmDepth,
     );
 
     this.t1Conifers = this.createBucket(this.cardGeo, coniferMat, 4096, true, false, true, true, true, coniferDepth);
@@ -1251,6 +1298,10 @@ export class BakedTreeRenderer {
     this.t1DatePalms = this.createBucket(this.cardGeo, datePalmMat, 1024, true, false, true, true, true, datePalmDepth);
     this.t1FanPalms = this.createBucket(this.cardGeo, fanPalmMat, 1024, true, false, true, true, true, fanPalmDepth);
     this.t1Acacias = this.createBucket(this.cardGeo, acaciaMat, 512, true, false, true, true, true, acaciaDepth);
+    this.t1WhistlingThorns = this.createBucket(this.cardGeo, whistlingThornMat, 384, true, false, true, true, true, whistlingThornDepth);
+    this.t1CandelabraEuphorbias = this.createBucket(this.cardGeo, candelabraMat, 256, true, false, true, true, true, candelabraDepth);
+    this.t1SausageTrees = this.createBucket(this.cardGeo, sausageMat, 256, true, false, true, true, true, sausageDepth);
+    this.t1FeverTrees = this.createBucket(this.cardGeo, feverMat, 256, true, false, true, true, true, feverDepth);
     this.t1Baobabs = this.createBucket(this.cardGeo, baobabMat, 256, true, false, true, true, true, baobabDepth);
     this.t1CanopyTrees = this.createBucket(this.cardGeo, canopyTreeMat, 1536, true, false, true, true, true, canopyTreeDepth);
     this.t1JunglePalms = this.createBucket(this.cardGeo, junglePalmMat, 1024, true, false, true, true, true, junglePalmDepth);
@@ -1710,6 +1761,18 @@ export class BakedTreeRenderer {
     const acacias: number[] = [];
     const acaciaInfo: number[] = [];
     const acaciaSnow: number[] = [];
+    const whistlingThorns: number[] = [];
+    const whistlingThornInfo: number[] = [];
+    const whistlingThornSnow: number[] = [];
+    const candelabraEuphorbias: number[] = [];
+    const candelabraEuphorbiaInfo: number[] = [];
+    const candelabraEuphorbiaSnow: number[] = [];
+    const sausageTrees: number[] = [];
+    const sausageTreeInfo: number[] = [];
+    const sausageTreeSnow: number[] = [];
+    const feverTrees: number[] = [];
+    const feverTreeInfo: number[] = [];
+    const feverTreeSnow: number[] = [];
     const baobabs: number[] = [];
     const baobabInfo: number[] = [];
     const baobabSnow: number[] = [];
@@ -1916,11 +1979,41 @@ export class BakedTreeRenderer {
           targetInfo = fanPalmInfo;
           targetSnow = fanPalmSnow;
           break;
-        case SPECIES_ACACIA:
-          targetMats = acacias;
-          targetInfo = acaciaInfo;
-          targetSnow = acaciaSnow;
+        case SPECIES_ACACIA: {
+          const savRoll = (((id * 1664525 + 1013904223) >>> 0) / 4294967296);
+          const wDist = this.waterDistAtFn ? this.waterDistAtFn(t.wx, t.wz) : Infinity;
+          const savSub = pickSavannaSubSpeciesFromAcacia(savRoll, wDist);
+          if (savSub !== 'acacia') {
+            const subH = t.heightM * savannaSubSpeciesHeightMult(savSub);
+            const subW = subH * savannaSubSpeciesWidthRatio(savSub);
+            const subCrownH = subH * (1 - crownBaseFrac);
+            _pos.set(t.wx, baseY + subH * crownBaseFrac, t.wz);
+            _scale.set(subW, subCrownH, subW);
+            _m4.compose(_pos, _quat, _scale);
+          }
+          if (savSub === 'whistlingThorn') {
+            targetMats = whistlingThorns;
+            targetInfo = whistlingThornInfo;
+            targetSnow = whistlingThornSnow;
+          } else if (savSub === 'candelabraEuphorbia') {
+            targetMats = candelabraEuphorbias;
+            targetInfo = candelabraEuphorbiaInfo;
+            targetSnow = candelabraEuphorbiaSnow;
+          } else if (savSub === 'sausageTree') {
+            targetMats = sausageTrees;
+            targetInfo = sausageTreeInfo;
+            targetSnow = sausageTreeSnow;
+          } else if (savSub === 'feverTree') {
+            targetMats = feverTrees;
+            targetInfo = feverTreeInfo;
+            targetSnow = feverTreeSnow;
+          } else {
+            targetMats = acacias;
+            targetInfo = acaciaInfo;
+            targetSnow = acaciaSnow;
+          }
           break;
+        }
         case SPECIES_BAOBAB:
           targetMats = baobabs;
           targetInfo = baobabInfo;
@@ -2127,6 +2220,18 @@ export class BakedTreeRenderer {
       acacias: new Float32Array(acacias),
       acaciaInfo: new Float32Array(acaciaInfo),
       acaciaSnow: new Float32Array(acaciaSnow),
+      whistlingThorns: new Float32Array(whistlingThorns),
+      whistlingThornInfo: new Float32Array(whistlingThornInfo),
+      whistlingThornSnow: new Float32Array(whistlingThornSnow),
+      candelabraEuphorbias: new Float32Array(candelabraEuphorbias),
+      candelabraEuphorbiaInfo: new Float32Array(candelabraEuphorbiaInfo),
+      candelabraEuphorbiaSnow: new Float32Array(candelabraEuphorbiaSnow),
+      sausageTrees: new Float32Array(sausageTrees),
+      sausageTreeInfo: new Float32Array(sausageTreeInfo),
+      sausageTreeSnow: new Float32Array(sausageTreeSnow),
+      feverTrees: new Float32Array(feverTrees),
+      feverTreeInfo: new Float32Array(feverTreeInfo),
+      feverTreeSnow: new Float32Array(feverTreeSnow),
       baobabs: new Float32Array(baobabs),
       baobabInfo: new Float32Array(baobabInfo),
       baobabSnow: new Float32Array(baobabSnow),
@@ -2334,6 +2439,10 @@ export class BakedTreeRenderer {
     this.resetBucket(this.t1DatePalms);
     this.resetBucket(this.t1FanPalms);
     this.resetBucket(this.t1Acacias);
+    this.resetBucket(this.t1WhistlingThorns);
+    this.resetBucket(this.t1CandelabraEuphorbias);
+    this.resetBucket(this.t1SausageTrees);
+    this.resetBucket(this.t1FeverTrees);
     this.resetBucket(this.t1Baobabs);
     this.resetBucket(this.t1CanopyTrees);
     this.resetBucket(this.t1JunglePalms);
@@ -2378,6 +2487,10 @@ export class BakedTreeRenderer {
         this.appendBucketData(this.t1DatePalms, c.datePalms, c.datePalmInfo, undefined, undefined, c.datePalmSnow);
         this.appendBucketData(this.t1FanPalms, c.fanPalms, c.fanPalmInfo, undefined, undefined, c.fanPalmSnow);
         this.appendBucketData(this.t1Acacias, c.acacias, c.acaciaInfo, undefined, undefined, c.acaciaSnow);
+        this.appendBucketData(this.t1WhistlingThorns, c.whistlingThorns, c.whistlingThornInfo, undefined, undefined, c.whistlingThornSnow);
+        this.appendBucketData(this.t1CandelabraEuphorbias, c.candelabraEuphorbias, c.candelabraEuphorbiaInfo, undefined, undefined, c.candelabraEuphorbiaSnow);
+        this.appendBucketData(this.t1SausageTrees, c.sausageTrees, c.sausageTreeInfo, undefined, undefined, c.sausageTreeSnow);
+        this.appendBucketData(this.t1FeverTrees, c.feverTrees, c.feverTreeInfo, undefined, undefined, c.feverTreeSnow);
         this.appendBucketData(this.t1Baobabs, c.baobabs, c.baobabInfo, undefined, undefined, c.baobabSnow);
         this.appendBucketData(this.t1CanopyTrees, c.canopyTrees, c.canopyTreeInfo, undefined, undefined, c.canopyTreeSnow);
         this.appendBucketData(this.t1JunglePalms, c.junglePalms, c.junglePalmInfo, undefined, undefined, c.junglePalmSnow);
@@ -2430,6 +2543,10 @@ export class BakedTreeRenderer {
     this.finalizeBucket(this.t1DatePalms);
     this.finalizeBucket(this.t1FanPalms);
     this.finalizeBucket(this.t1Acacias);
+    this.finalizeBucket(this.t1WhistlingThorns);
+    this.finalizeBucket(this.t1CandelabraEuphorbias);
+    this.finalizeBucket(this.t1SausageTrees);
+    this.finalizeBucket(this.t1FeverTrees);
     this.finalizeBucket(this.t1Baobabs);
     this.finalizeBucket(this.t1CanopyTrees);
     this.finalizeBucket(this.t1JunglePalms);
@@ -2617,7 +2734,8 @@ export class BakedTreeRenderer {
       this.t1Larches, this.t1Alders, this.t1OldOaks,
       this.t1HolmOaks, this.t1CorkOaks, this.t1AleppoPines, this.t1UmbrellaPines, this.t1Cypresses,
       this.t1OliveTrees, this.t1OrangeTrees, this.t1DatePalms, this.t1FanPalms,
-      this.t1Acacias, this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
+      this.t1Acacias, this.t1WhistlingThorns, this.t1CandelabraEuphorbias, this.t1SausageTrees, this.t1FeverTrees,
+      this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
       this.t2Billboards, this.t3Impostors,
     ];
     for (const b of buckets) {
@@ -2638,7 +2756,8 @@ export class BakedTreeRenderer {
       this.t1Larches, this.t1Alders, this.t1OldOaks,
       this.t1HolmOaks, this.t1CorkOaks, this.t1AleppoPines, this.t1UmbrellaPines, this.t1Cypresses,
       this.t1OliveTrees, this.t1OrangeTrees, this.t1DatePalms, this.t1FanPalms,
-      this.t1Acacias, this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
+      this.t1Acacias, this.t1WhistlingThorns, this.t1CandelabraEuphorbias, this.t1SausageTrees, this.t1FeverTrees,
+      this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
       this.t2Billboards, this.t3Impostors,
     ];
     for (const b of buckets) {
