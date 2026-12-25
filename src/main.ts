@@ -40,6 +40,10 @@ import {
 } from './storage/optionsStore';
 import { computeLocalTreeLineM } from './world/alpineZones';
 import {
+  computeOasisAtmosphereProfile,
+  isOasisDateFruitingSeason,
+} from './world/oasisBiome';
+import {
   computeBiomeScaleFactor,
   computeBiomeSeed,
   domainWarpedFbm,
@@ -1363,6 +1367,10 @@ const _gladeFogColor = new THREE.Color(0xf5d694);
 const _gladeHemiSky = new THREE.Color(0xbfd9ff);
 const _gladeHemiGround = new THREE.Color(0x9ea846);
 const _gladeSunColor = new THREE.Color(0xffe49c);
+const _oasisWhiteSunColor = new THREE.Color(0xfffdf5);
+const _oasisDustFogColor = new THREE.Color(0xd9bd94);
+const _oasisColdNightFogColor = new THREE.Color(0x162448);
+const _oasisColdNightSky = new THREE.Color(0x284070);
 const _uwFogColor = new THREE.Color(CONFIG.UNDERWATER_FOG_COLOR);
 const _uwDeepColor = new THREE.Color(0x061b24);
 const _uwNightColor = new THREE.Color(0x02080e);
@@ -1541,6 +1549,8 @@ function renderWorldFrame(dtSim: number): void {
   const stormAmt = wState.stormIntensity;
   const fogBoost = wState.fogBoost;
   const flash = wState.lightningFlash;
+  const activeSeason = getSeasonFromDayOfYear(world.clock.getState().dayOfYear, activeLat);
+  world.bakedTrees.setDateFruitingAutumn(isOasisDateFruitingSeason(activeSeason));
 
   const nightLight = computeNightLighting(wf.celestial, wState.cloudCoverage);
   const cloudLight = world.sky.getCloudLighting();
@@ -1631,6 +1641,21 @@ function renderWorldFrame(dtSim: number): void {
     post.setGladeAura(ga);
   } else {
     post.setGladeAura(0);
+  }
+  if (playerClimate === 'hotDesert' && !camUnderwater) {
+    const oasisAtmo = computeOasisAtmosphereProfile(nf, stormAmt);
+    sun.color.lerp(_oasisWhiteSunColor, oasisAtmo.dayHardLightMix);
+    sun.intensity *= oasisAtmo.sunIntensityMult;
+    hemi.intensity *= oasisAtmo.ambientIntensityMult;
+    if (oasisAtmo.warmDustMix > 0.01) {
+      fog.color.lerp(_oasisDustFogColor, oasisAtmo.warmDustMix);
+    }
+    if (oasisAtmo.coldNightMix > 0.01) {
+      fog.color.lerp(_oasisColdNightFogColor, oasisAtmo.coldNightMix * 0.45);
+      hemi.color.lerp(_oasisColdNightSky, oasisAtmo.coldNightMix * 0.50);
+      fog.near *= oasisAtmo.nightClarityMult;
+      fog.far *= oasisAtmo.nightClarityMult;
+    }
   }
   (scene.background as THREE.Color).copy(fog.color);
 

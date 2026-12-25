@@ -114,6 +114,7 @@ export class HeightfieldWorld {
   private ecoTex: THREE.DataTexture | null = null;
   private surfaceTex: THREE.DataTexture | null = null;
   private warmGroundTex: THREE.DataTexture | null = null;
+  private palmGroundTex: THREE.DataTexture | null = null;
   private litterTex: THREE.DataTexture | null = null;
   private curvTex: THREE.DataTexture | null = null;
   private waterDepthTex: THREE.DataTexture | null = null;
@@ -388,15 +389,19 @@ export class HeightfieldWorld {
       this.surfaceTex = null;
     }
 
-    // Build warm-belt ground shading map (R=hotDesert+palm, G=savanna, B=rainforest, A=med+groves)
-    // directly from existing ecology.typeWeights so cached maps work with zero MAP_DATA_VERSION bump.
+    // Build warm-belt ground shading map (R=hotDesert, G=savanna, B=rainforest, A=med+groves)
+    // and optional palm oasis map (R=palmCoast/oasis) directly from existing ecology.typeWeights
+    // so cached maps work with zero MAP_DATA_VERSION bump.
     const tw = ecoSrc?.typeWeights;
     const ecoCells = ecoSrc ? ecoSrc.size * ecoSrc.size : 0;
     const twChannels = tw && ecoCells > 0 ? Math.floor(tw.length / ecoCells) : 0;
     if (ecoSrc && tw && twChannels >= 9 && ecoSrc.size >= 2) {
       const wSize = ecoSrc.size;
       const wBuf = new Uint8Array(wSize * wSize * 4);
+      const pBuf = new Uint8Array(wSize * wSize * 4);
       let anyWarm = false;
+      let anyPalm = false;
+      const hasWaterSdf = Boolean(data.waterSdf && data.waterSdfSize >= 8);
       for (let i = 0; i < wSize * wSize; i++) {
         const off = i * twChannels;
         const medW = tw[off + 8] ?? 0;
@@ -407,16 +412,45 @@ export class HeightfieldWorld {
         const desW = twChannels > 13 ? (tw[off + 13] ?? 0) : 0;
         const trfW = twChannels > 14 ? (tw[off + 14] ?? 0) : 0;
 
-        const r = clamp(Math.round(desW + palmW * 0.55), 0, 255);
+        const r = clamp(Math.round(desW), 0, 255);
         const g = clamp(Math.round(savW), 0, 255);
         const b = clamp(Math.round(trfW), 0, 255);
         const a = clamp(Math.round(medW + oliveW + orangeW * 0.45), 0, 255);
+        const p = clamp(Math.round(palmW), 0, 255);
+        let oasisProx = 0;
+        let oasisFlag = 0;
+        if (p > 0) {
+          anyPalm = true;
+          if (r > 38) oasisFlag = 255;
+          if (hasWaterSdf) {
+            const gx = i % wSize;
+            const gz = (i - gx) / wSize;
+            const wx = (gx / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
+            const wz = (gz / Math.max(1, wSize - 1) - 0.5) * data.sizeM;
+            const sd = sampleWaterSdfWorld(data.waterSdf!, data.waterSdfSize, data.sizeM, wx, wz);
+            if (Number.isFinite(sd) && sd < 150) {
+              oasisProx = clamp(Math.round((1 - Math.max(0, sd) / 150) * 255), 0, 255);
+              if (r > 12) oasisFlag = 255;
+            } else if (p > 76) {
+              // Satellite-mapped desert oasis without a river SDF defaults to innerGrove ring
+              oasisProx = 160;
+              if (r > 12) oasisFlag = 255;
+            }
+          } else if (p > 76) {
+            oasisProx = 160;
+            if (r > 12) oasisFlag = 255;
+          }
+        }
         if (r > 0 || g > 0 || b > 0 || a > 0) anyWarm = true;
         const dst = i * 4;
         wBuf[dst] = r;
         wBuf[dst + 1] = g;
         wBuf[dst + 2] = b;
         wBuf[dst + 3] = a;
+        pBuf[dst] = p;
+        pBuf[dst + 1] = oasisProx;
+        pBuf[dst + 2] = oasisFlag;
+        pBuf[dst + 3] = 255;
       }
       if (anyWarm) {
         this.warmGroundTex = new THREE.DataTexture(wBuf, wSize, wSize, THREE.RGBAFormat);
@@ -431,8 +465,22 @@ export class HeightfieldWorld {
       } else {
         this.warmGroundTex = null;
       }
+      if (anyPalm) {
+        this.palmGroundTex = new THREE.DataTexture(pBuf, wSize, wSize, THREE.RGBAFormat);
+        this.palmGroundTex.magFilter = THREE.LinearFilter;
+        this.palmGroundTex.minFilter = THREE.LinearFilter;
+        this.palmGroundTex.generateMipmaps = false;
+        this.palmGroundTex.unpackAlignment = 1;
+        this.palmGroundTex.flipY = false;
+        this.palmGroundTex.wrapS = THREE.ClampToEdgeWrapping;
+        this.palmGroundTex.wrapT = THREE.ClampToEdgeWrapping;
+        this.palmGroundTex.needsUpdate = true;
+      } else {
+        this.palmGroundTex = null;
+      }
     } else {
       this.warmGroundTex = null;
+      this.palmGroundTex = null;
     }
 
     const litter = buildTreeLitterMap(data.bakedTrees, data.sizeM, data.halfM, 256);
@@ -553,6 +601,7 @@ export class HeightfieldWorld {
       this.surfaceTex ?? undefined,
       this.waterDepthTex,
       this.warmGroundTex ?? undefined,
+      this.palmGroundTex ?? undefined,
     );
 
     // 3. Register exact final 4 m heightfield as single source of truth for player/world collision
@@ -1770,6 +1819,8 @@ export class HeightfieldWorld {
     this.surfaceTex = null;
     this.warmGroundTex?.dispose();
     this.warmGroundTex = null;
+    this.palmGroundTex?.dispose();
+    this.palmGroundTex = null;
     this.litterTex?.dispose();
     this.litterTex = null;
     this.curvTex?.dispose();

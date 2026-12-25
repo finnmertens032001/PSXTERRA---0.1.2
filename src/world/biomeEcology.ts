@@ -12,6 +12,10 @@ import {
 } from './alpineZones';
 import { estimateClimateWeights } from './climate';
 import {
+  computeOasisWeightFromWaterDist,
+  OASIS_OUTER_MARGIN_MAX_M,
+} from './oasisBiome';
+import {
   FOREST_TYPE_MEDITERRANEAN,
   MEDITERRANEAN_GROUND_TINT,
   MEDITERRANEAN_MAP_COLOR,
@@ -930,30 +934,34 @@ export function computeForestTypeWeights(
   const mtnDominance = smoothstep(0.10, 0.86, mtnRaw);
   const lowlandKeep = 1.0 - mtnDominance;
 
-  // Warm-belt envelopes smoothly fade out at high altitudes so cold peaks stay alpine/temperate
+  // Warm-belt envelopes smoothly fade out at high altitudes so cold peaks stay alpine/temperate.
+  // Desert & oasis plateau basins (e.g. Ouarzazate / Skoura / Draa Valley ~1000-1450 m) keep a slightly
+  // higher keep threshold so warm desert oases never bleed into boreal spruce.
   const warmAltKeep = 1.0 - smoothstep(0.56, 0.84, altRatio);
+  const desAltKeep = 1.0 - smoothstep(0.66, 0.90, altRatio);
   const slopeGroveKeep = (1.0 - smoothstep(10, 15, slopeDeg)) * smoothstep(6, 14, wDist);
   const wOlive = olive01 * warmAltKeep * slopeGroveKeep * 2.2;
   const wOrange = orange01 * warmAltKeep * slopeGroveKeep * 2.2;
-  const wPalm = palm01 * warmAltKeep * 2.4;
+  const palmAltKeep = des01 > 0.35 ? desAltKeep : warmAltKeep;
+  const wPalm = palm01 * palmAltKeep * 2.8;
   const wSav = sav01 * warmAltKeep * (1.0 - wRiparian * 0.55) * 1.8;
-  const wDes = des01 * warmAltKeep * (1.0 - wPalm * 0.65) * 2.0;
+  const wDes = des01 * desAltKeep * (1.0 - clamp(palm01 * 1.5, 0, 1)) * 2.0;
   const wTrf = trf01 * warmAltKeep * 2.1;
   const wMedRaw = med01 > 0
     ? med01 * warmAltKeep * (1.0 - wRiparian * 0.75) * (1.0 - wWetland * 0.65) * (1.0 - clamp(olive01 + orange01 + palm01, 0, 1) * 0.85)
     : 0;
-  const warmActivity = clamp(Math.max(wMedRaw, wOlive * 0.5, wOrange * 0.5, wPalm * 0.5, wSav * 0.65, wDes * 0.65, wTrf * 0.65), 0, 1);
-  const pureDesert = des01 >= 0.72 && palm01 < 0.25 && warmAltKeep > 0.35;
-  const nonWarmScale = pureDesert ? 0 : warmActivity > 0 ? 1.0 - smoothstep(0.0, 0.72, warmActivity) * 0.94 : 1.0;
+  const warmActivity = clamp(Math.max(wMedRaw, wOlive * 0.5, wOrange * 0.5, wPalm * 0.65, wSav * 0.65, wDes * 0.65, wTrf * 0.65), 0, 1);
+  const pureDesertOrOasis = (des01 >= 0.65 || (des01 > 0.35 && palm01 >= 0.35)) && desAltKeep > 0.25;
+  const nonWarmScale = pureDesertOrOasis ? 0 : warmActivity > 0 ? 1.0 - smoothstep(0.0, 0.72, warmActivity) * 0.94 : 1.0;
 
   w[0] = Math.max(0, wBoreal * lowlandKeep * nonWarmScale);
   w[1] = Math.max(0, wPineHeath * lowlandKeep * nonWarmScale);
   w[2] = Math.max(0, wMixed * lowlandKeep * nonWarmScale);
   w[3] = Math.max(0, wBroadleaf * lowlandKeep * nonWarmScale);
-  w[4] = Math.max(0, wAlpine);
-  w[5] = Math.max(0, wRiparian * (1.0 - smoothstep(0.35, 0.85, mtnRaw)) * (pureDesert ? 0 : wDes > 0.4 ? 0.25 : 1.0));
+  w[4] = Math.max(0, wAlpine * (pureDesertOrOasis ? 0 : 1));
+  w[5] = Math.max(0, wRiparian * (1.0 - smoothstep(0.35, 0.85, mtnRaw)) * (pureDesertOrOasis ? 0 : wDes > 0.4 ? 0.25 : 1.0));
   w[6] = Math.max(0, mtnDominance * (1.0 - wAlpine) * nonWarmScale);
-  w[7] = Math.max(0, wWetland * lowlandKeep * (pureDesert ? 0 : warmActivity > 0 ? 1.0 - warmActivity * 0.6 : 1.0));
+  w[7] = Math.max(0, wWetland * lowlandKeep * (pureDesertOrOasis ? 0 : warmActivity > 0 ? 1.0 - warmActivity * 0.6 : 1.0));
   w[8] = Math.max(0, wMedRaw * 1.4);
   w[9] = Math.max(0, wOlive);
   w[10] = Math.max(0, wOrange);
@@ -1394,8 +1402,19 @@ export function computeMapEcology(opts: {
   const northArr = new Float32Array(total);
   const rawValleyArr = new Float32Array(total);
   const isForest = new Uint8Array(total);
-  const glades = opts.sunnyGlades ?? [];
-  const mtnGlades = opts.mountainConiferGlades ?? [];
+  // Filter out any glade sitting inside desert, savanna, rainforest, or low Mediterranean climate
+  // (protects against stale cached glades as well as fresh generation)
+  const isGladeClimateAllowed = (gxM: number, gzM: number): boolean => {
+    const ux = clamp((gxM + half) / Math.max(1, sizeM), 0, 1);
+    const uz = clamp((gzM + half) / Math.max(1, sizeM), 0, 1);
+    const xi = Math.min(n - 1, Math.round(ux * (n - 1)));
+    const zi = Math.min(n - 1, Math.round(uz * (n - 1)));
+    const altR = clamp(elevArr[zi * n + xi] / Math.max(120, treeLineM), 0, 1.2);
+    const cwG = estimateClimateWeights(lat, opts.lon ?? 0, altR);
+    return cwG.hotDesert <= 0.15 && cwG.savanna <= 0.20 && cwG.tropicalRainforest <= 0.20 && cwG.mediterranean <= 0.45;
+  };
+  const glades = (opts.sunnyGlades ?? []).filter((g) => isGladeClimateAllowed(g.cx, g.cz));
+  const mtnGlades = (opts.mountainConiferGlades ?? []).filter((g) => isGladeClimateAllowed(g.cx, g.cz));
   const valStep = Math.max(2, Math.min(4, Math.round(n / 48)));
 
   for (let z = 0; z < n; z++) {
@@ -1569,6 +1588,16 @@ export function computeMapEcology(opts: {
   const surfHeath = new Float32Array(total);
   const surfMtnMeadow = new Float32Array(total);
   const typeWeights = new Uint8Array(total * FOREST_WEIGHT_COUNT);
+  // Distinguish genuine isolated oasis pockets inside desert from a uniform false-positive forest sheet
+  let oasisLandCount = 0;
+  let oasisForestCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (isWaterArr[i]) continue;
+    oasisLandCount++;
+    if (warpedBiomeMask[i] === BIOME_FOREST || isForest[i] === 1) oasisForestCount++;
+  }
+  const hasDesertOasisContrast = oasisLandCount > 0 && oasisForestCount > 0 && oasisForestCount / oasisLandCount < 0.85;
+
   const tmpW = new Float32Array(FOREST_WEIGHT_COUNT);
   const tmpTint: [number, number, number] = [1, 1, 1];
 
@@ -1694,10 +1723,29 @@ export function computeMapEcology(opts: {
         else if (grovePatch < 0.12 && estOrange > 0 && climate.moistureNorm >= 0.44) orange01 = clamp(med01 * estOrange * 1.1, 0, 0.85);
       }
 
-      // Palm coast & desert oasis belt (strictly near warm ocean coast or water inside desert)
-      const isWarmShore = warmAny > 0.35 && ((ecoOcean && wDist[i] < 48 && b === BIOME_SAND) || (bankArr[i] === BANK_SAND && wDist[i] < 42));
-      const isDesertOasis = des01 > 0.35 && wDist[i] < 54 && altRatio < 0.56;
-      const palm01 = isDesertOasis ? clamp(1 - wDist[i] / 54, 0.35, 1.0) : isWarmShore ? clamp(1 - wDist[i] / 48, 0.35, 0.95) : 0;
+      // Palm coast & desert oasis belt:
+      //  1. Warm sandy ocean coasts & beaches
+      //  2. Water margins inside hot deserts
+      //  3. Satellite-detected vegetation/forest patches inside hot deserts (e.g. Skoura / Draa Valley oases)
+      const isWarmShore =
+        warmAny > 0.35 &&
+        ((ecoOcean && wDist[i] < 64 && b === BIOME_SAND) || (bankArr[i] === BANK_SAND && wDist[i] < 54));
+      const isDesertOasisWater =
+        des01 > 0.35 && wDist[i] < OASIS_OUTER_MARGIN_MAX_M && altRatio < 0.78 && slopeDeg < 28;
+      const isDesertOasisPatch =
+        des01 > 0.35 &&
+        hasDesertOasisContrast &&
+        (b === BIOME_FOREST || isForest[i] === 1) &&
+        altRatio < 0.78 &&
+        slopeDeg < 28;
+      const oasisRimWeight = isDesertOasisPatch
+        ? clamp(0.84 + smoothstep(-28, 32, sd) * 0.16, 0.74, 1.0)
+        : 0;
+      const palm01 = Math.max(
+        oasisRimWeight,
+        isDesertOasisWater ? computeOasisWeightFromWaterDist(wDist[i]) : 0,
+        isWarmShore ? clamp(1 - wDist[i] / 64, 0.38, 0.96) : 0,
+      );
 
       computeForestTypeWeights(
         {
@@ -1861,9 +1909,9 @@ export function computeMapEcology(opts: {
         heightFactor[i] = Math.round(hf * 255);
         shrubFactor[i] = Math.round(sf * 255);
         // Riparian fringe hint right near calm moist banks, or open wetland/marsh in wet flat basins
-        if (palm01 > 0.40 && altRatio < 0.62) {
+        if (palm01 > 0.32 && altRatio < 0.78) {
           forestTypes[i] = FOREST_TYPE_PALM_COAST;
-        } else if (des01 > 0.42 && altRatio < 0.72) {
+        } else if (des01 > 0.38 && altRatio < 0.80) {
           forestTypes[i] = FOREST_TYPE_HOT_DESERT;
         } else if (olive01 > 0.45 && slopeDeg <= 14) {
           forestTypes[i] = FOREST_TYPE_OLIVE_GROVE;
@@ -2106,6 +2154,13 @@ export type GroundFloraKey =
   | 'thornBush'
   | 'termiteMound'
   | 'desertShrub'
+  | 'pomegranate'
+  | 'fig'
+  | 'oleander'
+  | 'tamarisk'
+  | 'saltbush'
+  | 'camelThorn'
+  | 'fallenFrond'
   | 'tropicalFern'
   | 'liana'
   | 'fern'
@@ -2416,9 +2471,25 @@ export const BIOME_FLORA_TABLE: Readonly<Record<GroundBiomeZone, readonly Ground
   mediterraneanScrub: ['maquisBush', 'rosemary', 'dryTuft', 'grass', 'stone'],
   oliveGrove: ['dryTuft', 'rosemary', 'stone', 'grass'],
   orangeGrove: ['grass', 'broadGrass', 'wildflower', 'stone'],
-  palmCoast: ['reed', 'sedge', 'dryTuft', 'grass', 'stone'],
+  palmCoast: [
+    'reed',
+    'sedge',
+    'pomegranate',
+    'fig',
+    'oleander',
+    'tamarisk',
+    'saltbush',
+    'camelThorn',
+    'fallenFrond',
+    'goldenGrass',
+    'tropicalFern',
+    'desertShrub',
+    'dryTuft',
+    'grass',
+    'stone',
+  ],
   savanna: ['goldenGrass', 'thornBush', 'termiteMound', 'dryTuft', 'stone'],
-  hotDesert: ['desertShrub', 'dryTuft', 'stone'],
+  hotDesert: ['desertShrub', 'camelThorn', 'dryTuft', 'stone'],
   rainforest: ['tropicalFern', 'liana', 'fern', 'fernShade', 'bush', 'woodlandMoss', 'leafLitter', 'barkDebris', 'deadBranch', 'fallenLog', 'stump'],
   rock: ['stone', 'dryTuft', 'grass', 'lichenBoulder'],
   sand: ['stone', 'dryTuft'],
@@ -2497,7 +2568,7 @@ export function resolveGroundBiomeZone(input: GroundZoneResolveInput): GroundBio
   if (!isSand && !isDryBank && input.altRatio >= 0.84 && !isForestCore && input.slopeDeg < 34) {
     return input.altRatio >= 1.0 ? 'alpine' : 'subalpine';
   }
-  if (input.forestType === FOREST_TYPE_PALM_COAST && input.altRatio < 0.72) return 'palmCoast';
+  if (input.forestType === FOREST_TYPE_PALM_COAST && input.altRatio < 0.80) return 'palmCoast';
   if (isSand && input.forestType !== FOREST_TYPE_HOT_DESERT) return 'sand';
   if (input.forestType === FOREST_TYPE_HOT_DESERT && input.altRatio < 0.78) return 'hotDesert';
   if (isRock || isDryBank) return 'rock';

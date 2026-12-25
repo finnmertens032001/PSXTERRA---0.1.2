@@ -41,6 +41,10 @@ import {
   SPECIES_ORANGE_TREE,
 } from '../world/warmBiomeData';
 import {
+  computeOasisTreeDensityFactor,
+  OASIS_OUTER_MARGIN_MAX_M,
+} from '../world/oasisBiome';
+import {
   FOREST_FIELD_SIZE,
   SPECIES_ALDER,
   SPECIES_ASPEN,
@@ -402,8 +406,20 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
               ? 0.24
               : clamp(0.45 + (standNoise - 0.44) * 1.15, 0.45, 0.86)
             : 1.0;
-        const d = clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult, 0, 0.98);
-        const blendToRiparian = isMoistBank && waterEdgeMult < 0.72 && elev < treeLineM * 0.72;
+        const isPalmOasis = fType === FOREST_TYPE_PALM_COAST;
+        const oasisRingMult =
+          isPalmOasis && Number.isFinite(sdfD) && sdfD < OASIS_OUTER_MARGIN_MAX_M
+            ? computeOasisTreeDensityFactor(sdfD)
+            : 1.0;
+        const d = isPalmOasis
+          ? clamp((0.68 + standNoise * 0.28) * slopeEase * Math.max(0.45, oasisRingMult), 0.14, 0.96)
+          : clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult, 0, 0.98);
+        const blendToRiparian =
+          isMoistBank &&
+          waterEdgeMult < 0.72 &&
+          elev < treeLineM * 0.72 &&
+          fType !== FOREST_TYPE_PALM_COAST &&
+          fType !== FOREST_TYPE_HOT_DESERT;
         density[idx] = Math.round(d * 255);
         forestType[idx] = blendToRiparian && detail > 0.32 ? FOREST_TYPE_RIPARIAN : fType;
         species[idx] =
@@ -411,7 +427,7 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
             ? (detail > 0.74 ? SPECIES_WILLOW : detail > 0.50 ? SPECIES_ALDER : detail > 0.38 ? SPECIES_BIRCH : SPECIES_ASPEN)
             : fType === FOREST_TYPE_NONE
               ? (kz.altRatio > 0.78 ? SPECIES_DWARF_PINE : detail > 0.5 ? SPECIES_BIRCH : SPECIES_BROADLEAF)
-              : kz.upperForest > 0.35 && fType !== FOREST_TYPE_ALPINE
+              : kz.upperForest > 0.35 && fType !== FOREST_TYPE_ALPINE && !isPalmOasis
                 ? (detail > 0.78
                     ? SPECIES_DWARF_PINE
                     : fType === FOREST_TYPE_MOUNTAIN_CONIFER
@@ -420,15 +436,29 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
                 : speciesForForestType(fType, detail);
 
         // Mature height variation in cores; trees near water margins naturally taper slightly younger/shorter
-        const shoreHeightTaper = 0.72 + 0.28 * waterEdgeMult;
+        const shoreHeightTaper = isPalmOasis ? 0.84 + 0.16 * waterEdgeMult : 0.72 + 0.28 * waterEdgeMult;
         const baseVar = (b === BIOME_FOREST ? 0.56 + standNoise * 0.42 : 0.48 + standNoise * 0.38) * shoreHeightTaper;
         const spScale =
           species[idx] === SPECIES_DWARF_PINE
             ? clamp(0.24 + kz.dwarfPinePatch * 0.34, 0.22, 0.58)
             : clamp(baseVar, 0.30, 1.0);
         heightScale[idx] = Math.round(spScale * 255);
-        heightFactor[idx] = Math.round(clamp(ecoHeight * shoreHeightTaper * (fType === FOREST_TYPE_ALPINE ? 1.0 : kz.spruceHeightScale), 0.16, 1.0) * 255);
-        shrubDensity[idx] = Math.round(clamp(Math.max(ecoShrub, kz.subalpine * 0.78, (1 - waterEdgeMult) * 0.58) * slopeEase + (detail - 0.5) * 0.14, 0.12, 0.95) * 255);
+        heightFactor[idx] = Math.round(
+          clamp(
+            isPalmOasis ? 0.94 : ecoHeight * shoreHeightTaper * (fType === FOREST_TYPE_ALPINE ? 1.0 : kz.spruceHeightScale),
+            0.16,
+            1.0,
+          ) * 255,
+        );
+        shrubDensity[idx] = Math.round(
+          clamp(
+            isPalmOasis
+              ? 0.84 + (detail - 0.5) * 0.16
+              : Math.max(ecoShrub, kz.subalpine * 0.78, (1 - waterEdgeMult) * 0.58) * slopeEase + (detail - 0.5) * 0.14,
+            0.12,
+            0.96,
+          ) * 255,
+        );
         sum += d;
       } else if (b === BIOME_GRASS || b === BIOME_SOIL) {
         if (fType === FOREST_TYPE_OLIVE_GROVE && kz.allowTallTrees && slopeDeg <= 14 && waterEdgeMult > 0.25) {
@@ -447,15 +477,23 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
           heightFactor[idx] = Math.round(0.88 * 255);
           shrubDensity[idx] = Math.round(0.38 * 255);
           sum += 0.78;
-        } else if (fType === FOREST_TYPE_PALM_COAST && kz.allowTallTrees && waterEdgeMult > 0.15) {
-          const pd = clamp((0.28 + standNoise * 0.34) * slopeEase, 0.14, 0.56);
-          density[idx] = Math.round(pd * 255);
-          forestType[idx] = FOREST_TYPE_PALM_COAST;
-          species[idx] = pickPalmSpecies(detail);
-          heightScale[idx] = Math.round(clamp(0.46 + detail * 0.44, 0.32, 0.92) * 255);
-          heightFactor[idx] = Math.round(0.88 * 255);
-          shrubDensity[idx] = Math.round(0.36 * 255);
-          sum += pd;
+        } else if (fType === FOREST_TYPE_PALM_COAST && kz.allowTallTrees) {
+          const oasisRingMult =
+            Number.isFinite(sdfD) && sdfD < OASIS_OUTER_MARGIN_MAX_M
+              ? computeOasisTreeDensityFactor(sdfD)
+              : waterEdgeMult > 0.15
+                ? 1.0
+                : 0.0;
+          const pd = clamp((0.46 + standNoise * 0.36) * slopeEase * oasisRingMult, 0, 0.84);
+          if (pd > 0.04) {
+            density[idx] = Math.round(pd * 255);
+            forestType[idx] = FOREST_TYPE_PALM_COAST;
+            species[idx] = pickPalmSpecies(detail);
+            heightScale[idx] = Math.round(clamp(0.42 + detail * 0.52, 0.28, 0.96) * 255);
+            heightFactor[idx] = Math.round(0.92 * 255);
+            shrubDensity[idx] = Math.round(clamp(0.48 + oasisRingMult * 0.38, 0.32, 0.92) * 255);
+            sum += pd;
+          }
         } else if (fType === FOREST_TYPE_SAVANNA && kz.allowTallTrees && waterEdgeMult > 0.20) {
           // Widely spaced savanna acacia & rare baobab
           const sd = clamp((0.08 + standNoise * 0.16) * slopeEase * waterEdgeMult, 0.05, 0.22);

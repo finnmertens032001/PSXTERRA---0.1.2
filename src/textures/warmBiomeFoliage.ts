@@ -98,12 +98,16 @@ const ORANGE_FOLIAGE_PALETTE: ReadonlyArray<RGB> = [
 
 const PALM_FOLIAGE_PALETTE: ReadonlyArray<RGB> = [
   [26, 40, 18],
-  [40, 62, 26],
-  [58, 84, 36],
-  [78, 106, 46],
-  [100, 126, 58],
-  [124, 138, 70],
+  [40, 60, 28],
+  [58, 82, 40],
+  [78, 102, 50],
+  [98, 114, 72],  // dusty oasis olive-sage
+  [124, 134, 92], // sunlit silver-sage frond
+  [122, 100, 62], // shaded dry skirt frond
+  [158, 136, 92], // warm straw dry lower frond
   [146, 112, 42], // golden dates
+  [228, 118, 28], // autumn ripe orange date cluster
+  [244, 158, 48], // autumn sunlit orange date highlight
   [172, 182, 192], // frost rim
 ];
 
@@ -359,52 +363,114 @@ function paintPalmTrunk(
   return cx + Math.sin(0) * curveAmp;
 }
 
-/** Date palm: tall ringed gently curving trunk + arching feather fronds + hanging date bunches. */
-function buildDatePalmTexture(snowy: boolean, isJungle = false): THREE.CanvasTexture {
+/** Date palm: tall ringed gently curving trunk + dry straw skirt fronds + lush sage-olive arching crown + date bunches (orange in autumn). */
+function buildDatePalmTexture(snowy: boolean, isJungle = false, autumnDates = false): THREE.CanvasTexture {
   const outW = 144;
   const outH = 224;
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
-  const crownY = h * 0.24;
-  const crownX = w * 0.5 + (isJungle ? 14 : 18);
+  const crownY = h * 0.27;
+  const curveAmp = isJungle ? 18 : 26;
+  const crownX = w * 0.5 + curveAmp * 0.85;
 
-  paintPalmTrunk(ctx, w, h, crownY + 20, isJungle ? 16 : 22, isJungle ? 11 : 14, isJungle ? 20 : 25, isJungle ? 22801 : 22301);
-  // Shift crown anchor visually to top of curve
+  paintPalmTrunk(
+    ctx,
+    w,
+    h,
+    crownY + 26,
+    curveAmp,
+    isJungle ? 11 : 15,
+    isJungle ? 21 : 27,
+    isJungle ? 22801 : 22301,
+  );
   const barkSnap = snapshotBarkLayer(hi);
 
-  // Hanging golden date bunches under the crown (only on date palms, not jungle palms)
+  // Drooping dry golden-tan skirt fronds hanging tightly beneath the living crown (iconic oasis silhouette!)
   if (!isJungle) {
-    for (const dx of [-30, 28, -10]) {
-      ctx.fillStyle = 'rgb(146,112,42)';
+    const dryAngles = [-2.55, -2.05, -1.62, -1.18, -0.72, -0.25, 0.22, 0.55, 2.58, 2.92];
+    for (let di = 0; di < dryAngles.length; di++) {
+      const a = dryAngles[di];
+      const side = Math.cos(a) >= 0 ? 1 : -1;
+      const spread = 66 + hash1D(di * 29, 22321) * 58;
+      const dropY = crownY + 128 + hash1D(di * 47, 22337) * 86;
+      const ex = crownX + Math.cos(a) * spread * 0.78 + side * 12;
+      const cx0 = crownX + side * spread * 0.62;
+      const cy0 = crownY + 34 + (di % 3) * 10;
+      const roll = hash1D(di * 17, 22349);
+      ctx.strokeStyle = roll > 0.45 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
+      ctx.lineWidth = 8;
       ctx.beginPath();
-      ctx.ellipse(crownX + dx, crownY + 62, 16, 28, dx * 0.008, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(crownX, crownY + 28);
+      ctx.quadraticCurveTo(cx0, cy0, ex, dropY);
+      ctx.stroke();
+
+      for (let li = 2; li <= 9; li++) {
+        const t = li / 9;
+        const omt = 1 - t;
+        const px = omt * omt * crownX + 2 * omt * t * cx0 + t * t * ex;
+        const py = omt * omt * (crownY + 28) + 2 * omt * t * cy0 + t * t * dropY;
+        const lLen = 22 + (1 - Math.abs(t - 0.5)) * 18;
+        ctx.strokeStyle = hash1D(di * 31 + li * 13, 22355) > 0.5 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + side * (8 + t * 10), py + lLen);
+        ctx.stroke();
+      }
+    }
+    // Hanging date bunches nestled inside the dry skirt (vibrant orange clusters in autumn)
+    if (autumnDates) {
+      const clusters: ReadonlyArray<readonly [number, number, number, number]> = [
+        [-40, 62, 18, 34],
+        [-14, 72, 17, 32],
+        [14, 70, 18, 35],
+        [38, 60, 17, 33],
+        [0, 56, 16, 28],
+      ];
+      for (const [dx, dy, rx, ry] of clusters) {
+        ctx.fillStyle = 'rgb(228,118,28)';
+        ctx.beginPath();
+        ctx.ellipse(crownX + dx, crownY + dy, rx, ry, dx * 0.008, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgb(244,158,48)';
+        ctx.beginPath();
+        ctx.ellipse(crownX + dx - 3, crownY + dy - 6, rx * 0.56, ry * 0.52, dx * 0.008, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      for (const dx of [-28, 26, -8, 12]) {
+        ctx.fillStyle = 'rgb(146,112,42)';
+        ctx.beginPath();
+        ctx.ellipse(crownX + dx, crownY + 66, 15, 28, dx * 0.008, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
-  // Arching feathery palm fronds
+  // Dense multi-ring arching feathery palm fronds (back upright ring + sweeping outer ring)
   const frondAngles = isJungle
-    ? [-2.65, -2.25, -1.85, -1.45, -1.05, -0.65, -0.35, 0.05, 0.38, -2.95]
-    : [-2.78, -2.35, -1.92, -1.55, -1.18, -0.78, -0.38, 0.08, 0.45, -3.05, 2.85];
+    ? [-2.95, -2.62, -2.28, -1.94, -1.62, -1.30, -0.98, -0.66, -0.34, -0.02, 0.30, 0.54, 2.66, 2.98]
+    : [-3.06, -2.76, -2.44, -2.12, -1.80, -1.52, -1.24, -0.94, -0.62, -0.28, 0.06, 0.38, 2.74, 2.42];
   for (let fi = 0; fi < frondAngles.length; fi++) {
     const baseAng = frondAngles[fi];
-    const len = (isJungle ? 205 : 220) + hash1D(fi * 37, 22357) * 52;
-    const droop = 70 + Math.abs(Math.cos(baseAng)) * 105;
+    const len = (isJungle ? 212 : 228) + hash1D(fi * 37, 22357) * 58;
+    const isOuter = Math.abs(Math.cos(baseAng)) > 0.55;
+    const droop = isOuter ? 78 + Math.abs(Math.cos(baseAng)) * 112 : 34 + Math.abs(Math.cos(baseAng)) * 48;
     const endX = crownX + Math.cos(baseAng) * len;
-    const endY = crownY + Math.sin(baseAng) * len * 0.58 + droop;
+    const endY = crownY + Math.sin(baseAng) * len * 0.68 + droop;
     const ctrlX = crownX + Math.cos(baseAng) * len * 0.54;
-    const ctrlY = crownY + Math.sin(baseAng) * len * 0.56 - 24;
+    const ctrlY = crownY + Math.sin(baseAng) * len * 0.62 - 32;
 
-    ctx.strokeStyle = isJungle ? 'rgb(44,82,36)' : 'rgb(78,106,46)';
+    ctx.strokeStyle = isJungle ? 'rgb(44,82,36)' : 'rgb(78,102,50)';
     ctx.lineWidth = 9;
     ctx.beginPath();
     ctx.moveTo(crownX, crownY);
     ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
     ctx.stroke();
 
-    // Leaflets along rachis
-    const leaflets = 18;
+    // Rich tapered leaflets along rachis
+    const leaflets = 20;
     for (let li = 2; li <= leaflets; li++) {
       const t = li / leaflets;
       const omt = 1 - t;
@@ -413,21 +479,21 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false): THREE.CanvasTex
       const tx = 2 * omt * (ctrlX - crownX) + 2 * t * (endX - ctrlX);
       const ty = 2 * omt * (ctrlY - crownY) + 2 * t * (endY - ctrlY);
       const ang = Math.atan2(ty, tx);
-      const leafLen = (isJungle ? 34 : 30) + Math.sin(t * Math.PI) * 32;
+      const leafLen = (isJungle ? 36 : 32) + Math.sin(t * Math.PI) * 34;
       const roll = hash1D(fi * 53 + li * 17, 22381);
       ctx.strokeStyle =
         snowy && t < 0.72 && roll > 0.55
           ? 'rgb(172,182,192)'
           : isJungle
-            ? roll > 0.65 ? 'rgb(78,122,54)' : roll > 0.30 ? 'rgb(44,82,36)' : 'rgb(22,44,20)'
-            : roll > 0.68 ? 'rgb(100,126,58)' : roll > 0.34 ? 'rgb(58,84,36)' : 'rgb(40,62,26)';
-      ctx.lineWidth = isJungle ? 11 : 7;
+            ? roll > 0.72 ? 'rgb(96,134,64)' : roll > 0.44 ? 'rgb(58,102,44)' : roll > 0.20 ? 'rgb(32,62,28)' : 'rgb(22,44,20)'
+            : roll > 0.78 ? 'rgb(124,134,92)' : roll > 0.54 ? 'rgb(98,114,72)' : roll > 0.28 ? 'rgb(58,82,40)' : 'rgb(40,60,28)';
+      ctx.lineWidth = isJungle ? 11 : 7.5;
       for (const side of [-1, 1] as const) {
         ctx.beginPath();
         ctx.moveTo(px, py);
         ctx.lineTo(
-          px + Math.cos(ang + side * 1.15) * leafLen,
-          py + Math.sin(ang + side * 1.15) * leafLen + 14,
+          px + Math.cos(ang + side * 1.12) * leafLen,
+          py + Math.sin(ang + side * 1.12) * leafLen + 13,
         );
         ctx.stroke();
       }
@@ -445,29 +511,55 @@ function buildDatePalmTexture(snowy: boolean, isJungle = false): THREE.CanvasTex
   );
 }
 
-/** Fan palm: stout ringed trunk + starburst wheel of pleated fan fronds. */
+/** Fan palm / bushy oasis palm: stout fibrous trunk + dry golden beard + dense radiating olive-sage crown. */
 function buildFanPalmTexture(snowy: boolean): THREE.CanvasTexture {
-  const outW = 144;
-  const outH = 216;
+  const outW = 152;
+  const outH = 208;
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
-  const crownY = h * 0.28;
+  const crownY = h * 0.34;
 
-  paintPalmTrunk(ctx, w, h, crownY + 18, 6, 18, 30, 22401);
+  paintPalmTrunk(ctx, w, h, crownY + 24, 10, 19, 34, 22401);
   const barkSnap = snapshotBarkLayer(hi);
 
-  // Pleated starburst fan fronds
+  // Warm dry straw petticoat fronds hugging below the green crown (matches young & mature Skoura oasis palms!)
+  const skirtAngles = [0.65, 1.05, 1.48, 1.88, 2.25, 2.52];
+  for (let si = 0; si < skirtAngles.length; si++) {
+    const sa = skirtAngles[si];
+    const ex = cx + Math.cos(sa) * 112;
+    const ey = crownY + 120 + Math.sin(sa) * 124;
+    ctx.strokeStyle = si % 2 === 0 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(cx, crownY + 26);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    for (let b = -3; b <= 3; b++) {
+      const ba = sa + b * 0.14;
+      const bl = 62 - Math.abs(b) * 6;
+      ctx.fillStyle = (si + b) % 2 === 0 ? 'rgb(158,136,92)' : 'rgb(122,100,62)';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey - 16);
+      ctx.lineTo(ex + Math.cos(ba - 0.13) * bl, ey + Math.sin(ba - 0.13) * bl);
+      ctx.lineTo(ex + Math.cos(ba + 0.13) * bl, ey + Math.sin(ba + 0.13) * bl);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Dense radiating starburst wheel of dusty sage-olive pleated fan fronds
   const fans: Array<[number, number]> = [
-    [-2.55, 165], [-2.05, 175], [-1.57, 165], [-1.08, 175],
-    [-0.58, 165], [-0.15, 155], [0.28, 150], [2.85, 150], [2.42, 148],
+    [-2.85, 168], [-2.42, 182], [-1.98, 192], [-1.57, 188],
+    [-1.16, 192], [-0.72, 182], [-0.28, 168], [0.16, 162],
+    [0.52, 154], [2.98, 162], [2.62, 154],
   ];
   for (let i = 0; i < fans.length; i++) {
     const [ang, dist] = fans[i];
     const fx = cx + Math.cos(ang) * dist;
-    const fy = crownY + Math.sin(ang) * dist * 0.85;
-    ctx.strokeStyle = 'rgb(84,106,46)';
+    const fy = crownY + Math.sin(ang) * dist * 0.86;
+    ctx.strokeStyle = 'rgb(78,102,50)';
     ctx.lineWidth = 10;
     ctx.beginPath();
     ctx.moveTo(cx, crownY);
@@ -476,17 +568,17 @@ function buildFanPalmTexture(snowy: boolean): THREE.CanvasTexture {
 
     // Starburst wedge blades
     for (let b = -4; b <= 4; b++) {
-      const ba = ang + b * 0.17;
-      const bl = 72 - Math.abs(b) * 6;
+      const ba = ang + b * 0.18;
+      const bl = 82 - Math.abs(b) * 6;
       const roll = hash1D(i * 41 + b * 19 + 99, 22447);
       ctx.fillStyle =
         snowy && fy < crownY && roll > 0.55
           ? 'rgb(172,182,192)'
-          : roll > 0.65 ? 'rgb(100,126,58)' : roll > 0.30 ? 'rgb(58,84,36)' : 'rgb(26,40,18)';
+          : roll > 0.76 ? 'rgb(124,134,92)' : roll > 0.50 ? 'rgb(98,114,72)' : roll > 0.24 ? 'rgb(58,82,40)' : 'rgb(26,40,18)';
       ctx.beginPath();
       ctx.moveTo(fx, fy);
-      ctx.lineTo(fx + Math.cos(ba - 0.12) * bl, fy + Math.sin(ba - 0.12) * bl);
-      ctx.lineTo(fx + Math.cos(ba + 0.12) * bl, fy + Math.sin(ba + 0.12) * bl);
+      ctx.lineTo(fx + Math.cos(ba - 0.13) * bl, fy + Math.sin(ba - 0.13) * bl);
+      ctx.lineTo(fx + Math.cos(ba + 0.13) * bl, fy + Math.sin(ba + 0.13) * bl);
       ctx.closePath();
       ctx.fill();
     }
@@ -984,6 +1076,7 @@ export interface WarmBiomeRawTextures {
   oliveTreeRaw: THREE.CanvasTexture;
   orangeTreeRaw: THREE.CanvasTexture;
   datePalmRaw: THREE.CanvasTexture;
+  datePalmAutumnRaw: THREE.CanvasTexture;
   fanPalmRaw: THREE.CanvasTexture;
   acaciaRaw: THREE.CanvasTexture;
   baobabRaw: THREE.CanvasTexture;
@@ -1009,7 +1102,8 @@ export function createWarmBiomeFoliageRaw(): WarmBiomeRawTextures {
   return {
     oliveTreeRaw: buildOliveTreeTexture(false),
     orangeTreeRaw: buildOrangeTreeTexture(false),
-    datePalmRaw: buildDatePalmTexture(false, false),
+    datePalmRaw: buildDatePalmTexture(false, false, false),
+    datePalmAutumnRaw: buildDatePalmTexture(false, false, true),
     fanPalmRaw: buildFanPalmTexture(false),
     acaciaRaw: buildAcaciaTexture(false),
     baobabRaw: buildBaobabTexture(false),

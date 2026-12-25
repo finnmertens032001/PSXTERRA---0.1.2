@@ -43,9 +43,11 @@ import {
   isWarmBiomeSpecies,
   isWarmBroadleafSpecies,
   isWarmPalmSpecies,
-  pickPalmSpecies,
   pickRainforestSpecies,
   pickSavannaSpecies,
+  SPECIES_DATE_PALM,
+  SPECIES_FAN_PALM,
+  SPECIES_JUNGLE_PALM,
   SPECIES_OLIVE_TREE,
   SPECIES_ORANGE_TREE,
   warmSpeciesCanopyColorRgb,
@@ -455,12 +457,27 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
   const accumMap = new Map<string, CellAccum>();
   let totalTrees = 0;
 
+  // Defensive guard: ignore any stale glade sitting in hot desert, palm oasis, savanna, rainforest, or Med lowlands
+  const isGladeAllowedByField = (g: SunnyGladeSite): boolean => {
+    const tw = forestField.typeWeights;
+    if (!tw || tw.length < forestField.size * forestField.size * FOREST_WEIGHT_COUNT) return true;
+    const fn = forestField.size;
+    const gx = clamp(Math.round(((g.cx + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+    const gz = clamp(Math.round(((g.cz + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+    const off = (gz * fn + gx) * FOREST_WEIGHT_COUNT;
+    const medW = (tw[off + 8] ?? 0) / 255;
+    const palmW = (tw[off + 11] ?? 0) / 255;
+    const savW = (tw[off + 12] ?? 0) / 255;
+    const desW = (tw[off + 13] ?? 0) / 255;
+    const trfW = (tw[off + 14] ?? 0) / 255;
+    return desW < 0.15 && palmW < 0.20 && savW < 0.20 && trfW < 0.20 && medW < 0.45;
+  };
   // Pre-compute max glade bounding radius squared for fast rejection outside irregular glades
-  const gladeBounds = glades.map((g) => ({
+  const gladeBounds = glades.filter(isGladeAllowedByField).map((g) => ({
     site: g,
     maxR: g.radiusM * Math.max(1, g.aspect) * 1.88,
   }));
-  const mtnGladeBounds = mtnGlades.map((g) => ({
+  const mtnGladeBounds = mtnGlades.filter(isGladeAllowedByField).map((g) => ({
     site: g,
     maxR: g.radiusM * Math.max(1, g.aspect) * 1.88,
   }));
@@ -646,7 +663,8 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
           if (!isOnPlantedGroveRow(wx, wz, 7.2, 7.2, rowAngle, step * 0.58)) continue;
           instSpecies = SPECIES_ORANGE_TREE;
         } else if (pickedType === FOREST_TYPE_PALM_COAST) {
-          instSpecies = pickPalmSpecies(varC);
+          // Authentic oasis & warm shore mix: tall date palms, bushy fan palms & lush young arching palms
+          instSpecies = varC < 0.56 ? SPECIES_DATE_PALM : varC < 0.84 ? SPECIES_FAN_PALM : SPECIES_JUNGLE_PALM;
         } else if (pickedType === FOREST_TYPE_SAVANNA) {
           // Widely spaced savanna trees (acacia dominant, rare baobab)
           if (varD > 0.30) continue;
@@ -795,9 +813,15 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         ? instSpecies === SPECIES_MTN_SAPLING
           ? clamp(3.4 + varB * 4.8, 3.0, 8.2)
           : clamp(sampleHeightM * (0.50 + ageSample * 0.86) * mtnGladeEdgeHeightMul, 4.2, 38.0)
-        : instSpecies === SPECIES_OLD_OAK
-          ? clamp(sampleHeightM * (1.02 + varB * 0.28), 14.0, 28.0)
-          : clamp(sampleHeightM * ageHeightFactor, 2.2, MAX_BAKED_TREE_HEIGHT_M);
+        : isWarmPalmSpecies(instSpecies)
+          ? varB < 0.28
+            ? clamp(3.2 + (varB / 0.28) * 4.2, 3.2, 7.6) // short bushy young palms & offshoots
+            : varB < 0.72
+              ? clamp(8.2 + ((varB - 0.28) / 0.44) * 7.6, 8.0, 16.0) // mid-height oasis palms
+              : clamp(16.2 + ((varB - 0.72) / 0.28) * 8.2, 16.0, 24.5) // towering mature date palms
+          : instSpecies === SPECIES_OLD_OAK
+            ? clamp(sampleHeightM * (1.02 + varB * 0.28), 14.0, 28.0)
+            : clamp(sampleHeightM * ageHeightFactor, 2.2, MAX_BAKED_TREE_HEIGHT_M);
 
       // Final heightfield elevation & wavy alpine treeline check
       const h = sampleHeightfieldWorld(heights, gridSize, sizeM, wx, wz);

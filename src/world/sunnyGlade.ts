@@ -45,6 +45,7 @@ import {
   SAVANNA_SWATCH_HEX,
 } from './warmBiomeData';
 import { computeCelestialState } from './celestial';
+import { estimateClimateWeights } from './climate';
 
 export const MAX_ACTIVE_GLADES = 4;
 
@@ -196,9 +197,19 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
   const sizeKm = (opts.halfM * 2) / 1000;
 
   // Rarity gate scaled by map area so small maps often have 0 or 1, large maps rarely have >2
+  const absLat = Math.abs(opts.seedLat);
+  const isColdNorthRegion = absLat >= 58;
   const rarityRoll = hash2D(seedA, seedB, 9403);
-  const spawnThreshold = clamp(0.32 + sizeKm * 0.08, 0.25, 0.85);
-  const targetCount = rarityRoll <= spawnThreshold ? (sizeKm >= 4.5 && hash2D(seedA + 13, seedB + 7, 9419) > 0.58 ? 2 : 1) : 0;
+  // Very rare in cold/northern biomes (~12% chance)
+  const spawnThreshold = isColdNorthRegion
+    ? 0.12
+    : clamp(0.32 + sizeKm * 0.08, 0.25, 0.85);
+  const targetCount =
+    rarityRoll <= spawnThreshold
+      ? !isColdNorthRegion && sizeKm >= 4.5 && hash2D(seedA + 13, seedB + 7, 9419) > 0.58
+        ? 2
+        : 1
+      : 0;
 
   const sites: SunnyGladeSite[] = [];
   const candidates: Array<{ x: number; z: number; score: number; r1: number; r2: number; idx: number }> = [];
@@ -214,6 +225,14 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
 
       const h = opts.getHeight(x, z);
       if (h === null || h >= opts.treeLineM * 0.84) continue;
+
+      // Sunny Glades belong strictly in temperate forests & mountain/hill sides
+      // (plus very rarely cold/northern biomes). Never in deserts, savannas, rainforests, or Med lowlands.
+      const altRatio = clamp(h / Math.max(120, opts.treeLineM), 0, 1.2);
+      const cw = estimateClimateWeights(opts.seedLat, opts.seedLon, altRatio);
+      if (cw.hotDesert > 0.08 || cw.savanna > 0.10 || cw.tropicalRainforest > 0.10 || cw.mediterranean > 0.35) {
+        continue;
+      }
 
       const wDist = opts.getWaterDistM(x, z);
       if (wDist < 34) continue;
@@ -364,6 +383,11 @@ export function findMountainConiferGladeSites(opts: FindMountainConiferGladeOpti
       const h = opts.getHeight(x, z);
       if (h === null || !Number.isFinite(h)) continue;
       if (h < minElevForMtn || h >= maxElevForMtn) continue;
+      const altRatio = clamp(h / Math.max(120, opts.treeLineM), 0, 1.2);
+      const cw = estimateClimateWeights(opts.seedLat, opts.seedLon, altRatio);
+      if (cw.hotDesert > 0.08 || cw.savanna > 0.10 || cw.tropicalRainforest > 0.10 || cw.mediterranean > 0.35) {
+        continue;
+      }
       if (!opts.isMountainForest(x, z)) continue;
 
       const wDist = opts.getWaterDistM(x, z);

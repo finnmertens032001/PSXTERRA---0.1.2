@@ -145,9 +145,9 @@ export function warmSpeciesBaseWidthRatio(species: number): number {
     case SPECIES_ORANGE_TREE:
       return 0.88;
     case SPECIES_DATE_PALM:
-      return 0.52;
-    case SPECIES_FAN_PALM:
       return 0.58;
+    case SPECIES_FAN_PALM:
+      return 0.68;
     case SPECIES_ACACIA:
       return 1.38;
     case SPECIES_BAOBAB:
@@ -155,7 +155,7 @@ export function warmSpeciesBaseWidthRatio(species: number): number {
     case SPECIES_CANOPY_TREE:
       return 0.84;
     case SPECIES_JUNGLE_PALM:
-      return 0.72;
+      return 0.78;
     default:
       return 0.82;
   }
@@ -214,9 +214,9 @@ export function warmSpeciesHeightBounds(species: number): { min: number; max: nu
     case SPECIES_ORANGE_TREE:
       return { min: 3.8, max: 6.8 };
     case SPECIES_DATE_PALM:
-      return { min: 10.0, max: 22.0 };
+      return { min: 4.2, max: 24.5 };
     case SPECIES_FAN_PALM:
-      return { min: 7.5, max: 18.0 };
+      return { min: 3.2, max: 18.0 };
     case SPECIES_ACACIA:
       return { min: 6.5, max: 14.0 };
     case SPECIES_BAOBAB:
@@ -224,7 +224,7 @@ export function warmSpeciesHeightBounds(species: number): { min: number; max: nu
     case SPECIES_CANOPY_TREE:
       return { min: 18.0, max: 38.0 };
     case SPECIES_JUNGLE_PALM:
-      return { min: 8.0, max: 18.0 };
+      return { min: 4.0, max: 17.5 };
     default:
       return { min: 6.0, max: 14.0 };
   }

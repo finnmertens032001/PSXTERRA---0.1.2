@@ -15,11 +15,27 @@ import {
   FOREST_WEIGHT_TYPES,
   type ForestTypeCode,
 } from '../world/biomeEcology';
-import { BIOME_TELEPORT_OPTIONS, findBiomeTeleportTarget } from '../world/sunnyGlade';
+import {
+  classifyOasisRing,
+  computeOasisAtmosphereProfile,
+  computeOasisPalmLeanRad,
+  computeOasisTreeDensityFactor,
+  computeOasisWeightFromWaterDist,
+  isOasisDateFruitingSeason,
+  pickOasisInnerFloraKey,
+  pickOasisOuterFloraKey,
+} from '../world/oasisBiome';
+import {
+  BIOME_TELEPORT_OPTIONS,
+  findBiomeTeleportTarget,
+  findMountainConiferGladeSites,
+  findSunnyGladeSites,
+} from '../world/sunnyGlade';
 import {
   estimateOrchardFromGroundColor,
   isOnPlantedGroveRow,
   isWarmBiomeSpecies,
+  isWarmPalmSpecies,
   pickSavannaSpecies,
   SPECIES_BAOBAB,
   SPECIES_CANOPY_TREE,
@@ -35,7 +51,7 @@ import {
 } from '../data/orchardFetcher';
 import { bakeTreesForMap, type BakeTreesInput } from '../terrain/bakedTrees';
 import { buildForestFieldFromBiomeMaskPure } from '../terrain/bakedForestBuilder';
-import { BIOME_FOREST } from '../terrain/mapTypes';
+import { BIOME_FOREST, BIOME_SAND } from '../terrain/mapTypes';
 import { dominantClimateKind, estimateClimateWeights } from '../world/climate';
 import {
   computeLocalSnowBlend,
@@ -379,5 +395,182 @@ describe('warm-belt biomes: orchards, rows, oasis desert, savanna, rainforest', 
     expect(pos.count).toBe(CROSSED_PLANE_VERTICES);
     expect(pos.count / 3).toBe(CROSSED_PLANE_TRIANGLES);
     geo.dispose();
+  });
+
+  it('blocks Sunny Glades and Mountain Conifer Glades from deserts, savannas, rainforests, and Med lowlands', () => {
+    const baseOpts = (lat: number, lon: number, elevM: number, treeLineM: number) => ({
+      halfM: 1200,
+      seedLat: lat,
+      seedLon: lon,
+      treeLineM,
+      getHeight: () => elevM,
+      getWaterDistM: () => 250,
+      getSlopeDeg: () => 4,
+      isForestOrGrass: () => true,
+      maxSites: 2,
+      ensureOneFallback: true,
+    });
+
+    // Skoura oasis (31.05, -6.56), Erg Chebbi (31.15, -3.97), savanna, rainforest, low Med
+    for (const [lat, lon, elev, tl] of [
+      [31.05, -6.56, 1100, 3200],
+      [31.15, -3.97, 700, 3200],
+      [-2.33, 34.83, 1400, 3600],
+      [-3.46, -62.21, 100, 3800],
+      [37.98, 23.72, 120, 2600],
+    ] as const) {
+      expect(findSunnyGladeSites(baseOpts(lat, lon, elev, tl))).toHaveLength(0);
+      expect(
+        findMountainConiferGladeSites({
+          ...baseOpts(lat, lon, elev, tl),
+          isMountainForest: () => true,
+        }),
+      ).toHaveLength(0);
+    }
+  });
+
+  it('turns Skoura desert oasis BIOME_FOREST islands (31.05, -6.56) into dense multi-height palm groves with zero spruce leak and rich flora', () => {
+    const grid = 64;
+    const sizeM = 1024;
+    const halfM = sizeM * 0.5;
+    const biomeMask = new Uint8Array(grid * grid).fill(BIOME_SAND);
+    // Place an isolated oasis patch in the center surrounded by open golden desert sand
+    for (let z = 0; z < grid; z++) {
+      for (let x = 0; x < grid; x++) {
+        const dx = x - grid * 0.5;
+        const dz = z - grid * 0.5;
+        if (dx * dx + dz * dz <= 10 * 10) biomeMask[z * grid + x] = BIOME_FOREST;
+      }
+    }
+    const heights = new Float32Array(grid * grid).fill(1950); // ~0.61 altRatio plateau
+    const waterSdf = new Float32Array(grid * grid).fill(400);
+    const activeWater = new Float32Array(grid * grid).fill(NaN);
+    const bankMask = new Uint8Array(grid * grid).fill(0);
+    const bankWeight = new Uint8Array(grid * grid).fill(0);
+
+    const ff = buildForestFieldFromBiomeMaskPure({
+      lat: 31.05,
+      lon: -6.56,
+      sizeM,
+      halfM,
+      gridSize: grid,
+      spacingM: sizeM / (grid - 1),
+      heights,
+      activeWaterSurface: activeWater,
+      waterSdfSize: grid,
+      waterSdf,
+      biomeMask,
+      bankMask,
+      bankWeight,
+      treeLineM: 3200,
+    });
+
+    // Center oasis cell (sampled at ff.size resolution) must be FOREST_TYPE_PALM_COAST with dense palm cover
+    const centerIdx = Math.floor(ff.size * 0.5) * ff.size + Math.floor(ff.size * 0.5);
+    expect(ff.forestType?.[centerIdx]).toBe(FOREST_TYPE_PALM_COAST);
+    expect(ff.density[centerIdx]).toBeGreaterThan(100);
+
+    // Dry sand corner far outside oasis must have zero trees
+    expect(ff.density[0]).toBe(0);
+
+    // Even if a stale Sunny Glade sits right over the oasis, bakedTrees must ignore it and spawn only palms
+    const baked = bakeTreesForMap({
+      seed: 4242,
+      sizeM,
+      halfM,
+      gridSize: grid,
+      heights,
+      activeWaterSurface: activeWater,
+      waterSdfSize: grid,
+      waterSdf,
+      bankWeight,
+      forestField: ff,
+      treeLineM: 3200,
+      sunnyGlades: [
+        { id: 1, cx: 0, cz: 0, radiusM: 120, aspect: 1.2, angle: 0, organic: true },
+      ],
+    });
+    expect(baked.totalTrees).toBeGreaterThan(50);
+
+    let minH = Infinity;
+    let maxH = -Infinity;
+    const seenSpecies = new Set<number>();
+    for (const cell of baked.cells) {
+      for (let i = 0; i < cell.count; i++) {
+        const sp = cell.species[i];
+        expect(isWarmPalmSpecies(sp)).toBe(true);
+        seenSpecies.add(sp);
+        const h = (cell.size[i] / 255) * 40;
+        if (h < minH) minH = h;
+        if (h > maxH) maxH = h;
+      }
+    }
+    expect(seenSpecies.size).toBeGreaterThanOrEqual(2);
+    expect(maxH - minH).toBeGreaterThan(6);
+
+    // Rich warm oasis undergrowth keys present
+    expect(BIOME_FLORA_TABLE.palmCoast).toContain('tropicalFern');
+    expect(BIOME_FLORA_TABLE.palmCoast).toContain('goldenGrass');
+    expect(BIOME_FLORA_TABLE.palmCoast).toContain('reed');
+  });
+
+  it('implements Oasis spec rings (0-15 m, 15-80 m, 80-150 m, >150 m), flora, leaning palms, autumn orange dates, and atmosphere', () => {
+    expect(classifyOasisRing(0)).toBe('waterEdge');
+    expect(classifyOasisRing(15)).toBe('waterEdge');
+    expect(classifyOasisRing(16)).toBe('innerGrove');
+    expect(classifyOasisRing(80)).toBe('innerGrove');
+    expect(classifyOasisRing(81)).toBe('outerMargin');
+    expect(classifyOasisRing(150)).toBe('outerMargin');
+    expect(classifyOasisRing(151)).toBe('desert');
+    expect(classifyOasisRing(Number.POSITIVE_INFINITY)).toBe('desert');
+
+    // Oasis weight & tree density curve: open reed edge, dense palm grove, smooth fade to zero past 150 m
+    expect(computeOasisTreeDensityFactor(0)).toBeLessThan(0.3);
+    expect(computeOasisTreeDensityFactor(45)).toBe(1.0);
+    expect(computeOasisTreeDensityFactor(115)).toBeGreaterThan(0.2);
+    expect(computeOasisTreeDensityFactor(115)).toBeLessThan(0.8);
+    expect(computeOasisTreeDensityFactor(150)).toBe(0);
+    expect(computeOasisWeightFromWaterDist(50)).toBe(1.0);
+    expect(computeOasisWeightFromWaterDist(150)).toBe(0);
+
+    // Leaning date palms stay subtle and natural
+    expect(Math.abs(computeOasisPalmLeanRad(0.2))).toBeLessThan(0.05);
+    expect(computeOasisPalmLeanRad(0.95)).toBeGreaterThan(0.15);
+    expect(computeOasisPalmLeanRad(1.0)).toBeLessThanOrEqual(0.22);
+
+    // Orange date clusters only in autumn
+    expect(isOasisDateFruitingSeason('autumn')).toBe(true);
+    expect(isOasisDateFruitingSeason('summer')).toBe(false);
+    expect(isOasisDateFruitingSeason('spring')).toBe(false);
+    expect(isOasisDateFruitingSeason('winter')).toBe(false);
+
+    // Oasis flora tables and ring pickers include all required species
+    for (const k of ['reed', 'sedge', 'pomegranate', 'fig', 'oleander', 'tamarisk', 'saltbush', 'camelThorn', 'fallenFrond'] as const) {
+      expect(BIOME_FLORA_TABLE.palmCoast).toContain(k);
+    }
+    expect(BIOME_FLORA_TABLE.hotDesert).toContain('camelThorn');
+
+    const innerSet = new Set(Array.from({ length: 100 }, (_, i) => pickOasisInnerFloraKey(i / 100)));
+    expect(innerSet.has('pomegranate')).toBe(true);
+    expect(innerSet.has('fig')).toBe(true);
+    expect(innerSet.has('oleander')).toBe(true);
+    expect(innerSet.has('fallenFrond')).toBe(true);
+
+    const outerSet = new Set(Array.from({ length: 100 }, (_, i) => pickOasisOuterFloraKey(i / 100)));
+    expect(outerSet.has('tamarisk')).toBe(true);
+    expect(outerSet.has('saltbush')).toBe(true);
+    expect(outerSet.has('camelThorn')).toBe(true);
+
+    // Atmosphere: hard white light + sharp contrast + warm dust in day, cold clear night
+    const day = computeOasisAtmosphereProfile(0, 0);
+    expect(day.dayHardLightMix).toBeGreaterThan(0.5);
+    expect(day.sunIntensityMult).toBeGreaterThan(1.1);
+    expect(day.ambientIntensityMult).toBeLessThan(0.9);
+    expect(day.warmDustMix).toBeGreaterThan(0.25);
+
+    const night = computeOasisAtmosphereProfile(1, 0);
+    expect(night.coldNightMix).toBeGreaterThan(0.6);
+    expect(night.nightClarityMult).toBeGreaterThan(1.1);
+    expect(night.dayHardLightMix).toBe(0);
   });
 });

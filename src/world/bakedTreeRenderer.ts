@@ -89,6 +89,7 @@ import type { TrunkCollider } from './vegetation';
 import type { WeatherState } from './weather';
 import { evaluateSnowAt } from './snowZones';
 import { buildCrossedTreeCardGeometry } from './treeGeometry';
+import { computeOasisPalmLeanRad } from './oasisBiome';
 
 const BAYER_GLSL = `
 float worldDitherThreshold(vec3 worldPos, float cellScale) {
@@ -1062,6 +1063,10 @@ export class BakedTreeRenderer {
 
   private readonly mats: THREE.Material[] = [];
   private readonly depthMats: THREE.Material[] = [];
+  private readonly datePalmMat: THREE.MeshLambertMaterial;
+  private readonly datePalmTex: THREE.Texture;
+  private readonly datePalmAutumnTex: THREE.Texture;
+  private datePalmIsAutumn = false;
 
   // Tier 1 buckets (pure classic crossed-plane trees, no 3D trunk cylinders)
   private t1Conifers: MatrixBucket;
@@ -1154,6 +1159,9 @@ export class BakedTreeRenderer {
     const oliveTreeMat = makeBakedTierMaterial(foliage.oliveTree, this.uniforms, 'full', 0.022, foliage.oliveTreeSnow, false);
     const orangeTreeMat = makeBakedTierMaterial(foliage.orangeTree, this.uniforms, 'full', 0.026, foliage.orangeTreeSnow, false);
     const datePalmMat = makeBakedTierMaterial(foliage.datePalm, this.uniforms, 'full', 0.036, foliage.datePalmSnow, false);
+    this.datePalmMat = datePalmMat;
+    this.datePalmTex = foliage.datePalm;
+    this.datePalmAutumnTex = foliage.datePalmAutumn;
     const fanPalmMat = makeBakedTierMaterial(foliage.fanPalm, this.uniforms, 'full', 0.034, foliage.fanPalmSnow, false);
     const acaciaMat = makeBakedTierMaterial(foliage.acacia, this.uniforms, 'full', 0.024, foliage.acaciaSnow, false);
     const baobabMat = makeBakedTierMaterial(foliage.baobab, this.uniforms, 'full', 0.014, foliage.baobabSnow, false);
@@ -1510,6 +1518,14 @@ export class BakedTreeRenderer {
     this.uniforms.uNightFactor.value = clamp(nightFactor, 0, 1);
   }
 
+  /** Swaps oasis date palms to vibrant orange date clusters during autumn fruiting season. */
+  setDateFruitingAutumn(active: boolean): void {
+    if (this.datePalmIsAutumn === active) return;
+    this.datePalmIsAutumn = active;
+    this.datePalmMat.map = active ? this.datePalmAutumnTex : this.datePalmTex;
+    this.datePalmMat.needsUpdate = true;
+  }
+
   setSunnyGlades(sites: ReadonlyArray<SunnyGladeSite>): void {
     const count = Math.min(MAX_ACTIVE_GLADES, sites.length);
     this.uniforms.uGladeCount.value = count;
@@ -1743,7 +1759,12 @@ export class BakedTreeRenderer {
       }
 
       // Tier 1: pure classic crossed-plane tree (2 intersecting planes at 90°, fixed world yaw)
-      _euler.set(0, t.yaw, 0);
+      if (t.species === SPECIES_DATE_PALM) {
+        const leanRoll = ((id * 2654435761) >>> 0) / 4294967296;
+        _euler.set(0, t.yaw, computeOasisPalmLeanRad(leanRoll));
+      } else {
+        _euler.set(0, t.yaw, 0);
+      }
       _quat.setFromEuler(_euler);
       const crownBaseFrac = speciesCrownBaseFrac(t.species);
       const crownH = t.heightM * (1 - crownBaseFrac);

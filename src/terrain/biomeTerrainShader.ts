@@ -30,6 +30,7 @@ export function createBiomeTerrainMaterial(
   surfaceTex?: THREE.DataTexture,
   waterDepthTex?: THREE.DataTexture,
   warmGroundTex?: THREE.DataTexture,
+  palmGroundTex?: THREE.DataTexture,
 ): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
@@ -41,7 +42,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v27-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}`;
+    `psx-biome-terrain-v29-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -53,6 +54,8 @@ export function createBiomeTerrainMaterial(
     shader.uniforms.uSurfaceMap = { value: surfaceTex ?? tintTex };
     shader.uniforms.uHasWarmMap = { value: warmGroundTex ? 1.0 : 0.0 };
     shader.uniforms.uWarmMap = { value: warmGroundTex ?? tintTex };
+    shader.uniforms.uHasPalmMap = { value: palmGroundTex ? 1.0 : 0.0 };
+    shader.uniforms.uPalmMap = { value: palmGroundTex ?? tintTex };
     shader.uniforms.uHasLitterMap = { value: litterTex ? 1.0 : 0.0 };
     shader.uniforms.uLitterMap = { value: litterTex ?? tintTex };
     shader.uniforms.uHasCurvMap = { value: curvTex ? 1.0 : 0.0 };
@@ -126,6 +129,8 @@ export function createBiomeTerrainMaterial(
         uniform sampler2D uSurfaceMap;
         uniform float uHasWarmMap;
         uniform sampler2D uWarmMap;
+        uniform float uHasPalmMap;
+        uniform sampler2D uPalmMap;
         uniform float uHasLitterMap;
         uniform sampler2D uLitterMap;
         uniform float uHasCurvMap;
@@ -555,12 +560,15 @@ export function createBiomeTerrainMaterial(
           }
         }
 
-        // Warm-belt biome weights (R=hotDesert+palm, G=savanna, B=rainforest, A=med+groves).
+        // Warm-belt biome weights (R=hotDesert, G=savanna, B=rainforest, A=med+groves; uPalmMap.r=palm oasis/shore).
         // Strictly 0 on temperate maps so Transylvania / Alps pixels stay 100% unchanged.
         float warmDesert = 0.0;
         float warmSavanna = 0.0;
         float warmRainforest = 0.0;
         float warmMed = 0.0;
+        float warmPalm = 0.0;
+        float oasisProx = 0.0;
+        float oasisFlag = 0.0;
         float warmTotal = 0.0;
         if (uHasWarmMap > 0.5) {
           vec4 warmSample = texture2D(uWarmMap, worldUv);
@@ -568,8 +576,14 @@ export function createBiomeTerrainMaterial(
           warmSavanna = clamp(warmSample.g, 0.0, 1.0);
           warmRainforest = clamp(warmSample.b, 0.0, 1.0);
           warmMed = clamp(warmSample.a, 0.0, 1.0);
-          warmTotal = clamp(warmDesert + warmSavanna + warmRainforest + warmMed, 0.0, 1.0);
         }
+        if (uHasPalmMap > 0.5) {
+          vec4 palmSample = texture2D(uPalmMap, worldUv);
+          warmPalm = clamp(palmSample.r, 0.0, 1.0);
+          oasisProx = clamp(palmSample.g, 0.0, 1.0);
+          oasisFlag = clamp(palmSample.b, 0.0, 1.0);
+        }
+        warmTotal = clamp(warmDesert + warmSavanna + warmRainforest + warmMed + warmPalm, 0.0, 1.0);
 
         if (uHasEcoMap > 0.5) {
           // Sample forest-floor eco map on exact worldUv so moss/litter sits strictly under actual 3D trees
@@ -588,8 +602,8 @@ export function createBiomeTerrainMaterial(
           float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(65.0, 140.0, camDist));
           float ecoBreak = (sPatchB - 0.5) * 0.16;
           float ecoBlend = clamp(smoothstep(0.32, 0.90, ecoW + ecoBreak + dithEco), 0.0, 1.0);
-          // Suppress green forest moss carpet on hot desert dunes
-          ecoBlend *= (1.0 - smoothstep(0.18, 0.72, warmDesert));
+          // Suppress temperate green forest-moss carpet on hot desert dunes & palm oases
+          ecoBlend *= (1.0 - smoothstep(0.18, 0.72, max(warmDesert, warmPalm * 0.95)));
           col = mix(col, floorTex * ecoTint, ecoBlend * 0.68);
         }
 
@@ -616,14 +630,14 @@ export function createBiomeTerrainMaterial(
             float duneFacing = clamp(dot(normalize(hfNorm), normalize(vec3(0.62, 0.42, -0.66))), 0.0, 1.0);
             float gravelMask = smoothstep(0.68, 0.94, (1.0 - sPatchA) * 0.65 + (1.0 - warmSlope * 5.0) * 0.35);
 
-            vec3 duneCrest = vec3(0.79, 0.59, 0.36);   // warm sunlit Erg Chebbi ochre-gold sand
-            vec3 duneSlip = vec3(0.50, 0.32, 0.19);    // shaded terracotta-amber lee face
-            vec3 gravelPlain = vec3(0.45, 0.34, 0.24); // wind-scoured reg desert gravel
+            vec3 duneCrest = vec3(0.84, 0.56, 0.30);   // rippled orange Sahara dune crest
+            vec3 duneSlip = vec3(0.52, 0.30, 0.16);    // shaded burnt-orange slip face
+            vec3 gravelPlain = vec3(0.47, 0.36, 0.27); // stony reg desert gravel plain
             vec3 desertCol = mix(duneSlip, duneCrest, clamp(duneFacing * 0.78 + sPatchA * 0.22, 0.0, 1.0));
-            desertCol = mix(desertCol, gravelPlain, gravelMask * 0.44);
+            desertCol = mix(desertCol, gravelPlain, gravelMask * 0.46);
             // Crisp PS1 wind-ripple bands + fine sand sparkle
-            desertCol *= mix(0.92, 1.07, rippleFine * rippleFade + 0.5 * (1.0 - rippleFade));
-            desertCol *= (0.90 + sandBase.g * 0.16 + (sandGrain - 0.5) * 0.06 + dithWarm);
+            desertCol *= mix(0.91, 1.08, rippleFine * rippleFade + 0.5 * (1.0 - rippleFade));
+            desertCol *= (0.90 + sandBase.g * 0.16 + (sandGrain - 0.5) * 0.07 + dithWarm);
             col = mix(col, desertCol, dw);
           }
 
@@ -656,6 +670,50 @@ export function createBiomeTerrainMaterial(
             float dryPatch = smoothstep(0.48, 0.84, sPatchB * 0.6 + warmSlope * 1.4 + dithWarm);
             vec3 medCol = mix(medGrass, terraSoil, dryPatch * 0.58);
             col = mix(col, medCol * (0.88 + sandBase.g * 0.20), mw * 0.62);
+          }
+
+          // 5. Desert oasis rings (0-15 m wet mud, 15-80 m dark silty soil + alfalfa plots + mud channels,
+          //    80-150 m cracked pale clay with salt crust) & non-desert palm sandy shores
+          if (warmPalm > 0.04) {
+            float pw = smoothstep(0.06, 0.68, warmPalm);
+            vec3 oasisCol;
+            if (oasisFlag > 0.25 || warmDesert > 0.08) {
+              // 0-15 m: dark wet silty mud right next to real water
+              vec3 wetMudCol = mix(vec3(0.16, 0.12, 0.09), vec3(0.24, 0.18, 0.13), sPatchB);
+              // 15-80 m: dark silty soil + small irrigated alfalfa plots + narrow mud channels
+              vec3 siltySoil = mix(vec3(0.32, 0.24, 0.16), vec3(0.44, 0.34, 0.22), sPatchA);
+              vec3 alfalfaCol = mix(vec3(0.19, 0.38, 0.12), vec3(0.29, 0.47, 0.16), sPatchB);
+              vec2 plotUv = wp * 0.09 + vec2(sPatchA * 0.35, sPatchB * 0.35);
+              vec2 cellF = abs(fract(plotUv) - 0.5);
+              float channelLine = 1.0 - smoothstep(0.02, 0.085, min(0.5 - cellF.x, 0.5 - cellF.y));
+              float alfalfaPlot = smoothstep(0.38, 0.64, sPatchA * 0.55 + (1.0 - sPatchB) * 0.45) * (1.0 - channelLine);
+              vec3 innerCol = mix(siltySoil, alfalfaCol, alfalfaPlot * 0.78);
+              innerCol = mix(innerCol, vec3(0.20, 0.15, 0.10), channelLine * 0.68);
+              // 80-150 m: cracked pale clay with crusty pale salt efflorescence
+              vec3 paleClay = mix(vec3(0.67, 0.59, 0.48), vec3(0.75, 0.67, 0.55), sPatchA);
+              float crackA = abs(fract(wp.x * 0.42 + sin(wp.y * 0.31) * 0.35) - 0.5);
+              float crackB = abs(fract(wp.y * 0.39 + cos(wp.x * 0.29) * 0.35) - 0.5);
+              float crackLine = 1.0 - smoothstep(0.01, 0.055, min(crackA, crackB));
+              float saltCrust = smoothstep(0.56, 0.88, sPatchB * 0.65 + (1.0 - warmSlope * 4.0) * 0.35 + dithWarm);
+              vec3 outerCol = mix(paleClay, vec3(0.84, 0.80, 0.72), saltCrust * 0.64);
+              outerCol *= (1.0 - crackLine * 0.28 * (1.0 - smoothstep(45.0, 120.0, camDist)));
+              // Smoothly blend outer -> inner -> water-edge mud
+              float innerMix = smoothstep(0.30, 0.56, oasisProx + (sPatchA - 0.5) * 0.12);
+              float edgeMix = smoothstep(0.84, 0.96, oasisProx + (sPatchB - 0.5) * 0.06);
+              oasisCol = mix(outerCol, innerCol, innerMix);
+              oasisCol = mix(oasisCol, wetMudCol, edgeMix);
+              oasisCol *= (0.90 + sandBase.g * 0.18 + (sandGrain - 0.5) * 0.06);
+            } else {
+              // Non-desert coastal sandy palm shore
+              vec3 shoreSand = mix(vec3(0.62, 0.48, 0.31), vec3(0.73, 0.58, 0.38), sPatchA);
+              vec3 shoreHumus = vec3(0.36, 0.27, 0.17);
+              vec3 shoreLush = mix(vec3(0.22, 0.36, 0.14), vec3(0.34, 0.46, 0.19), sPatchB);
+              float lushMask = smoothstep(0.28, 0.82, sPatchA * 0.60 + sPatchB * 0.40 + dithWarm);
+              oasisCol = mix(shoreSand, shoreHumus, smoothstep(0.58, 0.90, 1.0 - sPatchA) * 0.42);
+              oasisCol = mix(oasisCol, shoreLush, lushMask * 0.52);
+              oasisCol *= (0.88 + sandBase.g * 0.20 + (sandGrain - 0.5) * 0.06);
+            }
+            col = mix(col, oasisCol, pw * 0.92);
           }
         }
 
@@ -1100,7 +1158,7 @@ export function createBiomeTerrainMaterial(
         // (layered emerald valleys -> sage midground -> bright sunlit yellow-green rolling crests)
         // Suppressed in hot desert & dry savanna so distant dunes stay warm gold/terracotta!
         float farHint = smoothstep(28.0, 92.0, camDist) * (1.0 - smoothstep(640.0, 1450.0, camDist));
-        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * 0.85, 0.0, 1.0);
+        float greenFarKeep = 1.0 - clamp(warmDesert * 1.0 + warmSavanna * 0.85 + warmPalm * 0.75, 0.0, 1.0);
         if (farHint > 0.01 && greenFarKeep > 0.02 && litterStrength < 0.68 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.20) {
           float patchMask = 1.0 - smoothstep(0.28, 0.68, litterStrength);
           float altMeadow = 1.0 - smoothstep(uTreeLineM * 0.78, uTreeLineM * 1.06, elevM);
@@ -1123,6 +1181,7 @@ export function createBiomeTerrainMaterial(
           if (ecoFarCanopy > 0.01 && desertFarSuppress > 0.02 && cliffMask < 0.95 && bankFactor < 0.85) {
             float ecoWFar = texture2D(uEcoMap, worldUv).a;
             vec3 baseCanopyTone = mix(vec3(0.032, 0.062, 0.028), vec3(0.14, 0.13, 0.06), warmSavanna * 0.72);
+            baseCanopyTone = mix(baseCanopyTone, vec3(0.24, 0.30, 0.14), warmPalm * 0.85);
             vec3 forestFarTone = mix(baseCanopyTone, vec3(0.095, 0.125, 0.145), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
             float maskFar = ecoWFar * ecoFarCanopy * desertFarSuppress * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);
             col = mix(col, forestFarTone, maskFar * 0.38);

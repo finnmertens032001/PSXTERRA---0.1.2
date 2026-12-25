@@ -5,6 +5,11 @@
 
 import { latLonToTileFloat, metersPerPixel, tileToLatLon, type TileCoord } from '../core/geo';
 import { clamp, lerp, smoothstep } from '../core/math';
+import {
+  classifyOasisRing,
+  pickOasisInnerFloraKey,
+  pickOasisOuterFloraKey,
+} from './oasisBiome';
 import { fbm2D, hash2D } from '../core/noise';
 import { sampleDemBilinear } from '../data/elevation';
 import { MASK_AGRICULTURAL, MASK_ARTIFICIAL } from '../data/naturalize';
@@ -170,6 +175,13 @@ export type GroundFloraKind =
   | 'thornBush'
   | 'termiteMound'
   | 'desertShrub'
+  | 'pomegranate'
+  | 'fig'
+  | 'oleander'
+  | 'tamarisk'
+  | 'saltbush'
+  | 'camelThorn'
+  | 'fallenFrond'
   | 'tropicalFern'
   | 'liana'
   | 'fern'
@@ -1728,16 +1740,42 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             continue;
           }
 
-          // 2f5. Palm coast & oasis (warm sand, reeds/sedges near water, sparse dry tufts)
+          // 2f5. Desert oasis & palm coast rings (0-15 m waterEdge, 15-80 m innerGrove, 80-150 m outerMargin)
           if (zone === 'palmCoast') {
-            const nearWater = wDist !== undefined && wDist < 22;
-            const palmProb = clamp((nearWater ? 0.52 : 0.22) * dScaleClamped, 0.0, 0.68);
-            if (groundRoll < palmProb) {
-              if (nearWater && varT > 0.56) pushGround('reed', 0.96 + varS * 0.68, 0.82 + varS * 0.54);
-              else if (nearWater && varT > 0.32) pushGround('sedge', 0.56 + varS * 0.36, 0.84 + varS * 0.52);
-              else if (varT > 0.66) pushGround('stone', 0.26 + varS * 0.22, 0.58 + varS * 0.48);
-              else if (varT > 0.22) pushGround('dryTuft', 0.32 + varS * 0.28, 0.72 + varS * 0.48);
-              else pushGround('grass', 0.30 + varS * 0.22, 0.72 + varS * 0.44);
+            const effectiveDistM = wDist !== undefined && Number.isFinite(wDist) ? wDist : 40;
+            const ring = classifyOasisRing(effectiveDistM);
+            const patch = fbm2D(wx * 0.032, wz * 0.032, 2, patchSeed + 4129);
+            if (ring === 'waterEdge') {
+              const edgeProb = clamp((0.84 + patch * 0.14) * dScaleClamped, 0.0, 0.96);
+              if (groundRoll < edgeProb) {
+                if (varT > 0.48) pushGround('reed', 1.38 + varS * 0.92, 0.95 + varS * 0.62);
+                else if (varT > 0.20) pushGround('sedge', 0.64 + varS * 0.42, 0.92 + varS * 0.56);
+                else if (varT > 0.08) pushGround('fallenFrond', 0.42 + varS * 0.24, 0.96 + varS * 0.52);
+                else pushGround('stone', 0.22 + varS * 0.20, 0.52 + varS * 0.44);
+              }
+            } else if (ring === 'innerGrove') {
+              const innerProb = clamp((0.72 + patch * 0.18) * dScaleClamped, 0.0, 0.94);
+              if (groundRoll < innerProb) {
+                const key = pickOasisInnerFloraKey(varT);
+                if (key === 'pomegranate') pushGround('pomegranate', 1.42 + varS * 0.78, 1.36 + varS * 0.68);
+                else if (key === 'fig') pushGround('fig', 2.05 + varS * 1.15, 2.08 + varS * 1.05);
+                else if (key === 'oleander') pushGround('oleander', 1.02 + varS * 0.68, 1.12 + varS * 0.64);
+                else if (key === 'fallenFrond') pushGround('fallenFrond', 0.44 + varS * 0.26, 1.02 + varS * 0.56);
+                else if (key === 'stone') pushGround('stone', 0.22 + varS * 0.20, 0.52 + varS * 0.42);
+                else if (key === 'grass') pushGround('grass', 0.36 + varS * 0.26, 0.86 + varS * 0.52);
+                else pushGround('goldenGrass', 0.48 + varS * 0.38, 0.92 + varS * 0.52);
+              }
+            } else {
+              const outerProb = clamp((0.36 + patch * 0.18) * dScaleClamped, 0.0, 0.60);
+              if (groundRoll < outerProb) {
+                const key = pickOasisOuterFloraKey(varT);
+                if (key === 'tamarisk') pushGround('tamarisk', 1.85 + varS * 1.05, 1.65 + varS * 0.82);
+                else if (key === 'saltbush') pushGround('saltbush', 0.52 + varS * 0.38, 0.74 + varS * 0.48);
+                else if (key === 'camelThorn') pushGround('camelThorn', 0.42 + varS * 0.34, 0.72 + varS * 0.46);
+                else if (key === 'desertShrub') pushGround('desertShrub', 0.38 + varS * 0.32, 0.70 + varS * 0.46);
+                else if (key === 'stone') pushGround('stone', 0.24 + varS * 0.22, 0.54 + varS * 0.44);
+                else pushGround('dryTuft', 0.32 + varS * 0.24, 0.70 + varS * 0.42);
+              }
             }
             continue;
           }
@@ -1756,12 +1794,13 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             continue;
           }
 
-          // 2f7. Hot desert (very sparse dry shrubs, stones & dry tufts across dunes/gravel plains)
+          // 2f7. Hot desert (very sparse dry shrubs, camel thorn, pebbles & dry tufts across dunes/gravel plains)
           if (zone === 'hotDesert') {
             const desProb = clamp(0.08 * dScaleClamped, 0.0, 0.14);
             if (groundRoll < desProb) {
-              if (varT > 0.58) pushGround('desertShrub', 0.38 + varS * 0.36, 0.68 + varS * 0.52);
-              else if (varT > 0.26) pushGround('stone', 0.24 + varS * 0.24, 0.56 + varS * 0.48);
+              if (varT > 0.72) pushGround('camelThorn', 0.38 + varS * 0.32, 0.66 + varS * 0.46);
+              else if (varT > 0.50) pushGround('desertShrub', 0.38 + varS * 0.36, 0.68 + varS * 0.52);
+              else if (varT > 0.24) pushGround('stone', 0.22 + varS * 0.24, 0.54 + varS * 0.46);
               else pushGround('dryTuft', 0.26 + varS * 0.22, 0.62 + varS * 0.42);
             }
             continue;

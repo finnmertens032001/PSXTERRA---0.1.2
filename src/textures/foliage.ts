@@ -48,6 +48,7 @@ import {
 } from '../world/forestField';
 import { createMediterraneanFoliageRaw } from './mediterraneanFoliage';
 import { createWarmBiomeFoliageRaw } from './warmBiomeFoliage';
+import { createOasisFloraTextures } from './oasisFoliage';
 
 export const BILLBOARD_ATLAS_COLS = 3;
 export const BILLBOARD_SNOW_ROW_OFFSET = 33;
@@ -90,6 +91,7 @@ export interface FoliageTextureSet {
   oliveTree: THREE.Texture;
   orangeTree: THREE.Texture;
   datePalm: THREE.Texture;
+  datePalmAutumn: THREE.Texture;
   fanPalm: THREE.Texture;
   acacia: THREE.Texture;
   baobab: THREE.Texture;
@@ -136,6 +138,13 @@ export interface FoliageTextureSet {
   thornBush: THREE.CanvasTexture;
   termiteMound: THREE.CanvasTexture;
   desertShrub: THREE.CanvasTexture;
+  pomegranate: THREE.CanvasTexture;
+  fig: THREE.CanvasTexture;
+  oleander: THREE.CanvasTexture;
+  tamarisk: THREE.CanvasTexture;
+  saltbush: THREE.CanvasTexture;
+  camelThorn: THREE.CanvasTexture;
+  fallenFrond: THREE.CanvasTexture;
   tropicalFern: THREE.CanvasTexture;
   liana: THREE.CanvasTexture;
   fern: THREE.CanvasTexture;
@@ -4470,6 +4479,14 @@ export function createFoliageTextures(): FoliageTextureSet {
   const desertShrub = warmRaw.desertShrub;
   const tropicalFern = warmRaw.tropicalFern;
   const liana = warmRaw.liana;
+  const oasisFlora = createOasisFloraTextures();
+  const pomegranate = oasisFlora.pomegranate;
+  const fig = oasisFlora.fig;
+  const oleander = oasisFlora.oleander;
+  const tamarisk = oasisFlora.tamarisk;
+  const saltbush = oasisFlora.saltbush;
+  const camelThorn = oasisFlora.camelThorn;
+  const fallenFrond = oasisFlora.fallenFrond;
 
   const bush = buildBushTexture();
   const fern = buildFernTexture();
@@ -4630,6 +4647,7 @@ export function createFoliageTextures(): FoliageTextureSet {
   const oliveTree = toMipTree(warmRaw.oliveTreeRaw, 0.16);
   const orangeTree = toMipTree(warmRaw.orangeTreeRaw, 0.14);
   const datePalm = toMipTree(warmRaw.datePalmRaw, 0.16);
+  const datePalmAutumn = toMipTree(warmRaw.datePalmAutumnRaw, 0.16);
   const fanPalm = toMipTree(warmRaw.fanPalmRaw, 0.16);
   const acacia = toMipTree(warmRaw.acaciaRaw, 0.16);
   const baobab = toMipTree(warmRaw.baobabRaw, 0.16);
@@ -4703,6 +4721,7 @@ export function createFoliageTextures(): FoliageTextureSet {
     oliveTree,
     orangeTree,
     datePalm,
+    datePalmAutumn,
     fanPalm,
     acacia,
     baobab,
@@ -4748,6 +4767,13 @@ export function createFoliageTextures(): FoliageTextureSet {
     thornBush,
     termiteMound,
     desertShrub,
+    pomegranate,
+    fig,
+    oleander,
+    tamarisk,
+    saltbush,
+    camelThorn,
+    fallenFrond,
     tropicalFern,
     liana,
     fern,
@@ -4867,8 +4893,16 @@ export function createFoliageTextures(): FoliageTextureSet {
       thornBush.dispose();
       termiteMound.dispose();
       desertShrub.dispose();
+      pomegranate.dispose();
+      fig.dispose();
+      oleander.dispose();
+      tamarisk.dispose();
+      saltbush.dispose();
+      camelThorn.dispose();
+      fallenFrond.dispose();
       tropicalFern.dispose();
       liana.dispose();
+      datePalmAutumn.dispose();
       fern.dispose();
       fernShade.dispose();
       grassTuft.dispose();
