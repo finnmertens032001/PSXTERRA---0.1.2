@@ -8,7 +8,7 @@
 
 import * as THREE from 'three';
 import type { AppConfig } from '../config';
-import { clamp } from '../core/math';
+import { clamp, lerp } from '../core/math';
 import { hash2D } from '../core/noise';
 import type { HeightSampler } from '../terrain/heightSampler';
 import type { FoliageTextureSet } from '../textures/foliage';
@@ -30,6 +30,7 @@ import {
   SPECIES_PINE,
   SPECIES_WILLOW,
   type ForestField,
+  type ForestInstance,
   type ForestSample,
 } from './forestField';
 import type { LogCollider } from '../player/collision';
@@ -128,8 +129,8 @@ export interface GroundContext {
   nearRottingWood?: boolean;
 }
 
-const GROUND_RADIUS_M = 84;
-const MICRO_RADIUS_M = 64;
+const GROUND_RADIUS_M = 58;
+const MICRO_RADIUS_M = 46;
 
 interface CachedCell {
   key: string;
@@ -244,6 +245,11 @@ interface BandUniforms {
   uSnowEnabled: THREE.IUniform<number>;
   uSnowLineM: THREE.IUniform<number>;
   uWetness: THREE.IUniform<number>;
+  uCloudShadowTex: THREE.IUniform<THREE.Texture>;
+  uCloudShadowOffset: THREE.IUniform<THREE.Vector2>;
+  uCloudShadowScale: THREE.IUniform<number>;
+  uCloudCoverage: THREE.IUniform<number>;
+  uCloudShadowsOn: THREE.IUniform<number>;
 }
 
 // Crossed-plane tree geometry is shared with BakedTreeRenderer via ./treeGeometry.ts
@@ -512,6 +518,64 @@ export function buildMossCushionGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * Compact grounded low-poly boulder dome with a deep skirt down to y=-0.35 so stones
+ * never clip like flat X-plane cards or float on sloped meadow terrain.
+ */
+export function buildLowPolyBoulderGeometry(): THREE.BufferGeometry {
+  const segs = 7;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const basePts: Array<[number, number, number]> = [];
+  const midPts: Array<[number, number, number]> = [];
+  const topPt: [number, number, number] = [0.04, 0.72, -0.02];
+
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const radJit = 0.86 + Math.sin(i * 2.3 + 0.6) * 0.14;
+    const rBase = 0.56 * radJit;
+    const rMid = 0.44 * (0.88 + Math.cos(i * 1.9 + 1.2) * 0.12);
+    const yMid = 0.44 + Math.sin(i * 2.7 + 0.4) * 0.08;
+    basePts.push([Math.cos(a) * rBase, -0.35, Math.sin(a) * rBase]);
+    midPts.push([Math.cos(a) * rMid, yMid, Math.sin(a) * rMid]);
+  }
+
+  const pushTri = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    c0: [number, number, number],
+    c1: [number, number, number],
+    c2: [number, number, number],
+  ) => {
+    positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    colors.push(c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], c2[0], c2[1], c2[2]);
+  };
+
+  // Cool muted grey-lavender rock tones inspired by ref clearing boulders with darker grounded base
+  const cTop: [number, number, number] = [0.64, 0.60, 0.65];
+  const cMid: [number, number, number] = [0.50, 0.48, 0.53];
+  const cBase: [number, number, number] = [0.28, 0.30, 0.27];
+
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    const shade = 0.90 + Math.sin(i * 2.1 + 0.5) * 0.10;
+    const cm0: [number, number, number] = [cMid[0] * shade, cMid[1] * shade, cMid[2] * shade];
+    const cm1: [number, number, number] = [cMid[0] * (shade * 0.96), cMid[1] * (shade * 0.96), cMid[2] * (shade * 0.96)];
+    // Cap fan (CCW from above)
+    pushTri(topPt, midPts[j], midPts[i], cTop, cm1, cm0);
+    // Side skirt (deep into ground)
+    pushTri(midPts[i], midPts[j], basePts[j], cm0, cm1, cBase);
+    pushTri(midPts[i], basePts[j], basePts[i], cm0, cBase, cBase);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Slightly flattened, heavily mossy decayed fallen log (local Z -0.5..+0.5).
  * Carries rich green moss vertex colors on upper faces and dark damp heartwood ends.
  */
@@ -768,6 +832,7 @@ function makeFoliageBandMaterial(
   isDeciduous = false,
 ): THREE.MeshLambertMaterial {
   const isTrunk = fadeMode === 'trunk';
+  const isGroundCard = fadeMode === 'shrub' || fadeMode === 'micro';
   const hasLeafFlutter = !isTrunk && leafFlutterAmp > 0;
   const mat = new THREE.MeshLambertMaterial({
     map,
@@ -790,6 +855,15 @@ function makeFoliageBandMaterial(
     shader.uniforms.uGladeCenters = u.uGladeCenters;
     shader.uniforms.uWetness = u.uWetness;
     shader.uniforms.uSwayAmp = { value: swayAmp };
+    if (isGroundCard) {
+      shader.uniforms.uSnowEnabled = u.uSnowEnabled;
+      shader.uniforms.uSnowLineM = u.uSnowLineM;
+      shader.uniforms.uCloudShadowTex = u.uCloudShadowTex;
+      shader.uniforms.uCloudShadowOffset = u.uCloudShadowOffset;
+      shader.uniforms.uCloudShadowScale = u.uCloudShadowScale;
+      shader.uniforms.uCloudCoverage = u.uCloudCoverage;
+      shader.uniforms.uCloudShadowsOn = u.uCloudShadowsOn;
+    }
     if (hasLeafFlutter) {
       shader.uniforms.uLeafFlutterAmp = { value: leafFlutterAmp };
     }
@@ -804,12 +878,14 @@ function makeFoliageBandMaterial(
         uniform float uSwayAmp;
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
+        ${isGroundCard ? 'varying float vVegLocalV;' : ''}
         ${hasLeafFlutter ? 'varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vInstJitter = 0.0;
+        ${isGroundCard ? 'vVegLocalV = uv.y;' : ''}
         ${hasLeafFlutter ? 'vVegQuadUv = uv; vVegInstXZ = vec2(0.0);' : ''}
         #ifdef USE_INSTANCING
           vInstJitter = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
@@ -902,6 +978,14 @@ function makeFoliageBandMaterial(
         uniform float uGladeCount;
         uniform vec4 uGladeCenters[${MAX_ACTIVE_GLADES}];
         uniform float uWetness;
+        ${isGroundCard ? `uniform float uSnowEnabled;
+        uniform float uSnowLineM;
+        uniform sampler2D uCloudShadowTex;
+        uniform vec2 uCloudShadowOffset;
+        uniform float uCloudShadowScale;
+        uniform float uCloudCoverage;
+        uniform float uCloudShadowsOn;
+        varying float vVegLocalV;` : ''}
         ${hasLeafFlutter ? 'uniform float uWindTime; uniform float uWindStrength; uniform float uLeafFlutterAmp; varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
@@ -965,6 +1049,28 @@ function makeFoliageBandMaterial(
             float gm = gWeight * uGladeGolden;
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.36, 1.26, 0.78) + vec3(0.08, 0.07, 0.015), gm * ${isTrunk ? '0.45' : '0.72'});
           }
+        }
+        ${
+          isGroundCard
+            ? `
+        // Ground-contact AO at blade base & sunlit lift toward blade tips
+        diffuseColor.rgb *= mix(0.68, 1.12, smoothstep(0.0, 0.85, vVegLocalV));
+        // Snowline frosting on grass, wildflowers, ferns & shrubs (heavier on blade tips)
+        if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 105.0) {
+          float _sElev = smoothstep(uSnowLineM - 95.0, uSnowLineM + 85.0, vVegWorldPos.y);
+          float _sTip = smoothstep(0.28, 0.92, vVegLocalV);
+          float _sMask = clamp(_sElev * (0.35 + 0.65 * _sTip), 0.0, 0.88);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.82, 0.90), _sMask);
+        }
+        // Drifting cloud shadows matching terrain shader
+        if (uCloudShadowsOn > 0.5) {
+          vec2 _cUv = vVegWorldPos.xz * uCloudShadowScale + uCloudShadowOffset;
+          float _cDen = texture2D(uCloudShadowTex, _cUv).r;
+          float _cThresh = mix(0.76, 0.24, clamp(uCloudCoverage, 0.0, 1.0));
+          float _cMask = smoothstep(_cThresh, _cThresh + 0.22, _cDen);
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.76, 0.80, 0.88), _cMask);
+        }`
+            : ''
         }
         if (uWetness > 0.01) {
           diffuseColor.rgb *= mix(1.0, ${isTrunk ? '0.74' : '0.79'}, clamp(uWetness, 0.0, 1.0));
@@ -1142,6 +1248,13 @@ const _surfNorm = new THREE.Vector3(0, 1, 0);
 const _yawQuat = new THREE.Quaternion();
 const _matNormScratch = { x: 0, y: 1, z: 0 };
 
+function createWhiteFallbackTexture(): THREE.DataTexture {
+  const data = new Uint8Array([255, 255, 255, 255]);
+  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class VegetationSystem {
   private readonly group = new THREE.Group();
   private readonly fields = new Map<string, FieldBounds>();
@@ -1176,7 +1289,13 @@ export class VegetationSystem {
     uSnowEnabled: { value: 0 },
     uSnowLineM: { value: 1800 },
     uWetness: { value: 0 },
+    uCloudShadowTex: { value: createWhiteFallbackTexture() },
+    uCloudShadowOffset: { value: new THREE.Vector2(0, 0) },
+    uCloudShadowScale: { value: 0.00024 },
+    uCloudCoverage: { value: 0.4 },
+    uCloudShadowsOn: { value: 0 },
   };
+  private readonly fallbackCloudTex: THREE.Texture = this.uniforms.uCloudShadowTex.value;
   private sunnyGlades: SunnyGladeSite[] = [];
   private mapSeed = 0;
   private groundContextProvider: ((wx: number, wz: number, out: GroundContext) => void) | null = null;
@@ -1187,6 +1306,7 @@ export class VegetationSystem {
 
   private readonly cardGeo: THREE.BufferGeometry;
   private readonly matGeo: THREE.BufferGeometry;
+  private readonly boulderGeo: THREE.BufferGeometry;
   private readonly mossGeo: THREE.BufferGeometry;
   private readonly logGeo: THREE.BufferGeometry;
   private readonly logMossyGeo: THREE.BufferGeometry;
@@ -1344,6 +1464,7 @@ export class VegetationSystem {
 
     this.cardGeo = buildCrossedTreeCardGeometry();
     this.matGeo = buildGroundMatGeometry();
+    this.boulderGeo = buildLowPolyBoulderGeometry();
     this.mossGeo = buildMossCushionGeometry();
     // Centered capped splintered fallen log variants & root-flared / snag stumps
     this.logGeo = buildCenteredLogGeometry();
@@ -1373,7 +1494,11 @@ export class VegetationSystem {
     this.dryTuftMat = makeFoliageBandMaterial(foliage.dryTuft, this.uniforms, 0.105, 'shrub');
     this.wildflowerMat = makeFoliageBandMaterial(foliage.wildflower, this.uniforms, 0.115, 'micro');
     this.wildflowerCoolMat = makeFoliageBandMaterial(foliage.wildflowerCool, this.uniforms, 0.105, 'micro');
-    this.stoneMat = makeFoliageBandMaterial(foliage.stone, this.uniforms, 0.0, 'shrub');
+    this.stoneMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: true,
+    });
     this.reedMat = makeFoliageBandMaterial(foliage.shoreReed, this.uniforms, 0.130, 'shrub');
     this.sedgeMat = makeFoliageBandMaterial(foliage.sedge, this.uniforms, 0.110, 'shrub');
     this.saplingConiferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.036, 'shrub');
@@ -1555,13 +1680,13 @@ export class VegetationSystem {
     this.nearBushes = this.makeBucket(this.cardGeo, this.bushMat, Math.ceil(nearCap * 0.55), true, true, true, this.bushDepthMat);
     this.nearFerns = this.makeBucket(this.cardGeo, this.fernMat, Math.ceil(nearCap * 0.72), true);
     this.nearFernsShade = this.makeBucket(this.cardGeo, this.fernShadeMat, Math.ceil(nearCap * 0.65), true);
-    this.nearGrass = this.makeBucket(this.cardGeo, this.grassMat, Math.ceil(nearCap * 1.15), true);
-    this.nearBroadGrass = this.makeBucket(this.cardGeo, this.broadGrassMat, Math.ceil(nearCap * 0.85), true);
-    this.nearTallGrass = this.makeBucket(this.cardGeo, this.tallGrassMat, Math.ceil(nearCap * 0.90), true);
-    this.nearDryTufts = this.makeBucket(this.cardGeo, this.dryTuftMat, Math.ceil(nearCap * 0.48), true);
-    this.nearWildflowers = this.makeBucket(this.cardGeo, this.wildflowerMat, Math.ceil(nearCap * 0.55), true);
-    this.nearWildflowersCool = this.makeBucket(this.cardGeo, this.wildflowerCoolMat, Math.ceil(nearCap * 0.45), true);
-    this.nearStones = this.makeBucket(this.cardGeo, this.stoneMat, Math.ceil(nearCap * 0.35), false, true, true);
+    this.nearGrass = this.makeBucket(this.cardGeo, this.grassMat, Math.ceil(nearCap * 3.20), true);
+    this.nearBroadGrass = this.makeBucket(this.cardGeo, this.broadGrassMat, Math.ceil(nearCap * 1.60), true);
+    this.nearTallGrass = this.makeBucket(this.cardGeo, this.tallGrassMat, Math.ceil(nearCap * 2.00), true);
+    this.nearDryTufts = this.makeBucket(this.cardGeo, this.dryTuftMat, Math.ceil(nearCap * 0.70), true);
+    this.nearWildflowers = this.makeBucket(this.cardGeo, this.wildflowerMat, Math.ceil(nearCap * 1.10), true);
+    this.nearWildflowersCool = this.makeBucket(this.cardGeo, this.wildflowerCoolMat, Math.ceil(nearCap * 0.85), true);
+    this.nearStones = this.makeBucket(this.boulderGeo, this.stoneMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearReeds = this.makeBucket(this.cardGeo, this.reedMat, Math.ceil(nearCap * 0.30));
     this.nearSedges = this.makeBucket(this.cardGeo, this.sedgeMat, Math.ceil(nearCap * 0.30));
     this.nearSaplingsConifer = this.makeBucket(this.cardGeo, this.saplingConiferMat, Math.ceil(nearCap * 0.22), false, true, true, this.saplingConiferDepthMat);
@@ -1678,6 +1803,20 @@ export class VegetationSystem {
   setSnowConfig(enabled: boolean, baseSnowLineM: number): void {
     this.uniforms.uSnowEnabled.value = enabled ? 1 : 0;
     this.uniforms.uSnowLineM.value = baseSnowLineM;
+  }
+
+  setCloudShadowState(
+    tex: THREE.Texture | null,
+    offset: THREE.Vector2,
+    scale: number,
+    coverage: number,
+    on: number,
+  ): void {
+    this.uniforms.uCloudShadowTex.value = tex ?? this.fallbackCloudTex;
+    this.uniforms.uCloudShadowOffset.value.copy(offset);
+    this.uniforms.uCloudShadowScale.value = scale;
+    this.uniforms.uCloudCoverage.value = coverage;
+    this.uniforms.uCloudShadowsOn.value = on;
   }
 
   setSunnyGlades(sites: ReadonlyArray<SunnyGladeSite>): void {
@@ -1894,7 +2033,7 @@ export class VegetationSystem {
         undergrowthCount: 0,
       };
     }
-    const maxPerCell = this.undergrowthOnly ? 2200 : 2400;
+    const maxPerCell = this.undergrowthOnly ? 6000 : 6200;
     const ctx = this._groundCtx;
 
     // Gather real nearby tree trunks (from BakedTreeRenderer when active) for trunk/log overlap rejection
@@ -2066,14 +2205,48 @@ export class VegetationSystem {
       return false;
     };
 
-    const pushTint = (arr: number[], wx: number, wz: number, warmShift = 0): void => {
-      const n = hash2D(Math.round(wx * 3), Math.round(wz * 3), 9923);
-      const b = 0.84 + n * 0.28;
-      arr.push(
-        clamp(b + warmShift * 0.08 + (n - 0.5) * 0.08, 0.65, 1.18),
-        clamp(b + (0.5 - n) * 0.06, 0.68, 1.18),
-        clamp(b - warmShift * 0.06, 0.62, 1.12),
-      );
+    const pushTint = (arr: number[], inst: ForestInstance, warmShift = 0): void => {
+      const n = hash2D(Math.round(inst.wx * 3), Math.round(inst.wz * 3), 9923);
+      const b = 0.88 + n * 0.24;
+      let r = b + warmShift * 0.08 + (n - 0.5) * 0.06;
+      let g = b + (0.5 - n) * 0.05;
+      let bl = b - warmShift * 0.06;
+
+      // Environment, biome, canopy shade, moisture, altitude & snow frosting per instance
+      const shade = inst.shade ?? 0;
+      if (shade > 0.12) {
+        const s = clamp((shade - 0.12) / 0.72, 0, 1);
+        r *= lerp(1.0, 0.58, s);
+        g *= lerp(1.0, 0.76, s);
+        bl *= lerp(1.0, 0.68, s);
+      }
+      const moist = inst.moisture ?? 0.52;
+      if (moist > 0.62) {
+        const w = clamp((moist - 0.62) / 0.34, 0, 1);
+        r *= lerp(1.0, 0.84, w);
+        g *= lerp(1.0, 0.98, w);
+        bl *= lerp(1.0, 1.08, w);
+      } else if (moist < 0.42) {
+        const d = clamp((0.42 - moist) / 0.30, 0, 1);
+        r *= lerp(1.0, 1.12, d);
+        g *= lerp(1.0, 1.00, d);
+        bl *= lerp(1.0, 0.78, d);
+      }
+      const altR = inst.altRatio ?? 0.25;
+      if (altR > 0.55) {
+        const a = clamp((altR - 0.55) / 0.45, 0, 1);
+        r *= lerp(1.0, 0.88, a);
+        g *= lerp(1.0, 0.92, a);
+        bl *= lerp(1.0, 0.98, a);
+      }
+      const sc = inst.snowCov ?? 0;
+      if (sc > 0.05) {
+        const f = clamp((sc - 0.05) / 0.55, 0, 0.72);
+        r = lerp(r, 0.92, f);
+        g = lerp(g, 0.97, f);
+        bl = lerp(bl, 1.08, f);
+      }
+      arr.push(clamp(r, 0.42, 1.22), clamp(g, 0.48, 1.22), clamp(bl, 0.44, 1.18));
     };
 
     for (let i = 0; i < instances.length; i++) {
@@ -2283,29 +2456,40 @@ export class VegetationSystem {
           const sinkY =
             gk === 'mushroomShelf'
               ? 0.0
-              : gk === 'mushroom' ||
-                  gk === 'mushroomSingle' ||
-                  gk === 'mushroomBrown' ||
-                  gk === 'mushroomBrownSingle' ||
-                  gk === 'mushroomChanterelle' ||
-                  gk === 'mushroomChanterelleSingle' ||
-                  gk === 'mushroomPale' ||
-                  gk === 'mushroomFlat' ||
-                  gk === 'mushroomHoney' ||
-                  gk === 'alpineMoss' ||
-                  gk === 'woodlandClover' ||
-                  gk === 'deadBranch'
-                ? 0.03
-                : gk === 'stone' || gk === 'lichenBoulder' || gk === 'snowStone'
-                  ? 0.09
-                  : gk === 'reed' || gk === 'sedge'
-                    ? 0.12
-                    : gk === 'sapling'
-                      ? 0.18
-                      : 0.12;
+              : gk === 'stone'
+                ? 0.04
+                : gk === 'mushroom' ||
+                    gk === 'mushroomSingle' ||
+                    gk === 'mushroomBrown' ||
+                    gk === 'mushroomBrownSingle' ||
+                    gk === 'mushroomChanterelle' ||
+                    gk === 'mushroomChanterelleSingle' ||
+                    gk === 'mushroomPale' ||
+                    gk === 'mushroomFlat' ||
+                    gk === 'mushroomHoney' ||
+                    gk === 'alpineMoss' ||
+                    gk === 'woodlandClover' ||
+                    gk === 'deadBranch'
+                  ? 0.03
+                  : gk === 'grass' || gk === 'broadGrass' || gk === 'tallGrass' || gk === 'dryTuft' || gk === 'wildflower' || gk === 'wildflowerCool'
+                    ? 0.06
+                    : gk === 'lichenBoulder' || gk === 'snowStone'
+                      ? 0.14
+                      : gk === 'reed' || gk === 'sedge'
+                        ? 0.12
+                        : gk === 'sapling'
+                          ? 0.18
+                          : 0.10;
           _pos.set(placeX, placeY - sinkY, placeZ);
-          _euler.set(0, inst.yaw, 0);
-          _quat.setFromEuler(_euler);
+          if (gk === 'stone' && this.sampler.normalAt(placeX, placeZ, _matNormScratch)) {
+            _surfNorm.set(_matNormScratch.x, _matNormScratch.y, _matNormScratch.z).normalize();
+            _surfNorm.lerp(_up, 0.55).normalize();
+            _yawQuat.setFromAxisAngle(_up, inst.yaw);
+            _quat.setFromUnitVectors(_up, _surfNorm).multiply(_yawQuat);
+          } else {
+            _euler.set(0, inst.yaw, 0);
+            _quat.setFromEuler(_euler);
+          }
           _scale.set(inst.widthM, inst.heightM, inst.widthM);
           _m4.compose(_pos, _quat, _scale);
         }
@@ -2401,7 +2585,7 @@ export class VegetationSystem {
           colTarget = bushesCol;
         }
         for (let k = 0; k < 16; k++) target.push(_m4.elements[k]);
-        if (colTarget) pushTint(colTarget, inst.wx, inst.wz, warmShift);
+        if (colTarget) pushTint(colTarget, inst, warmShift);
         if (
           gk === 'stone' ||
           gk === 'lichenBoulder' ||
@@ -2566,7 +2750,7 @@ export class VegetationSystem {
   }
 
   private getEffectiveGroundRadius(): number {
-    return clamp(GROUND_RADIUS_M * this.qualityRadiusScale, 46, 92);
+    return clamp(GROUND_RADIUS_M * this.qualityRadiusScale, 36, 72);
   }
 
   private scanNeededCells(px: number, pz: number): void {
@@ -2891,7 +3075,7 @@ export class VegetationSystem {
     this.uniforms.uCameraPos.value.copy(camera.position);
     this.uniforms.uNearRadius.value = this.getEffectiveNearRadius();
     this.uniforms.uGroundRadius.value = this.getEffectiveGroundRadius();
-    this.uniforms.uMicroRadius.value = clamp(MICRO_RADIUS_M * this.qualityRadiusScale, 34, 68);
+    this.uniforms.uMicroRadius.value = clamp(MICRO_RADIUS_M * this.qualityRadiusScale, 28, 56);
 
     if (!isTerrain || !this.cfg.ENABLE_DENSE_FOREST) {
       this.group.visible = false;
@@ -3171,12 +3355,14 @@ export class VegetationSystem {
     this.disposeBucket(this.nearSnowJunipers);
     this.cardGeo.dispose();
     this.matGeo.dispose();
+    this.boulderGeo.dispose();
     this.mossGeo.dispose();
     this.logGeo.dispose();
     this.logMossyGeo.dispose();
     this.logBranchGeo.dispose();
     this.stumpGeo.dispose();
     this.stumpSnagGeo.dispose();
+    this.fallbackCloudTex.dispose();
     this.coniferMat.dispose();
     this.broadMat.dispose();
     this.birchMat.dispose();

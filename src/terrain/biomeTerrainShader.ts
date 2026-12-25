@@ -190,67 +190,89 @@ export function createBiomeTerrainMaterial(
           return fract((p3.xx + p3.yz) * p3.zy);
         }
 
-        // Fresh muted PS1 grass with 4 natural shades (bright, olive, deep green, sparse yellow-green),
-        // tiny wildflower flecks up close, and subtle (<10%) dry/bare-earth accent.
+        // Lush retro PS1 meadow grass matching reference sheets:
+        // - Sweeping diagonal wind waves of deep emerald troughs & sunlit lime-green crests
+        // - Subtle slow breeze motion via uUnderwaterTime (shared elapsed clock)
+        // - Crisp white daisy clusters, coral-red / pink retro wildflower flecks, and rare buttercups up close
         vec3 sampleMeadowGrassLayered(vec2 wp, vec2 tileUv, float camDist) {
           vec2 rotWp = vec2(wp.x * 0.7986 - wp.y * 0.6018, wp.x * 0.6018 + wp.y * 0.7986);
-          vec3 gA = sampleMainGround(vec2(0.5, 0.5), tileUv * 1.05);
-          vec3 gB = sampleMainGround(vec2(0.5, 0.5), rotWp * 0.052 + vec2(0.31, 0.57));
-          vec3 baseG = mix(gA, gB, 0.45);
+          vec3 gA = sampleMainGround(vec2(0.5, 0.5), tileUv * 1.08);
+          vec3 gB = sampleMainGround(vec2(0.5, 0.5), rotWp * 0.056 + vec2(0.31, 0.57));
+          vec3 baseG = mix(gA, gB, 0.38);
 
-          float wx = wp.x + sin(wp.y * 0.041) * 7.5 + cos(wp.x * 0.029) * 4.5;
-          float wz = wp.y + cos(wp.x * 0.037) * 7.8 - sin(wp.y * 0.031) * 4.2;
-          float nMacro = sin(wx * 0.038 + cos(wz * 0.033)) * cos(wz * 0.035 - sin(wx * 0.029)) * 0.5 + 0.5;
-          float nPatch = sin(rotWp.x * 0.088 - cos(rotWp.y * 0.079)) * 0.5 + 0.5;
-          float nFine = sin(wp.x * 0.27 + wp.y * 0.23) * cos(wp.y * 0.29 - wp.x * 0.19) * 0.5 + 0.5;
+          // Organic multi-directional rolling meadow swells & domain-warped wind gusts (no parallel diagonal bars)
+          float wx = wp.x + sin(wp.y * 0.041) * 8.2 + cos(wp.x * 0.029) * 5.1;
+          float wz = wp.y + cos(wp.x * 0.037) * 8.5 - sin(wp.y * 0.031) * 4.8;
+          float nMacro = sin(wx * 0.034 + cos(wz * 0.029)) * cos(wz * 0.031 - sin(wx * 0.025)) * 0.5 + 0.5;
+          float nPatch = sin(rotWp.x * 0.072 - cos(rotWp.y * 0.068)) * 0.5 + 0.5;
+          float nFine = sin(wx * 0.23 + cos(wz * 0.27) * 1.4) * cos(wz * 0.25 - sin(wx * 0.21) * 1.3) * 0.5 + 0.5;
 
-          // 4 natural muted green shades
-          vec3 deepGreen = baseG * vec3(0.76, 0.90, 0.72);
-          vec3 oliveGreen = baseG * vec3(0.95, 1.00, 0.80);
-          vec3 brightGreen = baseG * vec3(1.04, 1.18, 0.84);
-          vec3 yellowGreen = baseG * vec3(1.10, 1.14, 0.76);
+          vec2 gustWarp = vec2(
+            sin(wp.y * 0.055 + cos(wp.x * 0.042) * 1.6) * 4.2,
+            cos(wp.x * 0.049 - sin(wp.y * 0.038) * 1.5) * 3.8
+          );
+          vec2 windWp = wp + gustWarp;
+          float gustA = sin((windWp.x * 0.085 + windWp.y * 0.062) - uUnderwaterTime * 0.26) * 0.5 + 0.5;
+          float gustB = sin((windWp.x * -0.058 + windWp.y * 0.094) - uUnderwaterTime * 0.19 + 1.7) * 0.5 + 0.5;
+          float windWave = gustA * 0.58 + gustB * 0.42;
+          float windCrest = smoothstep(0.32, 0.86, windWave * 0.72 + nFine * 0.28);
 
-          vec3 col = mix(deepGreen, oliveGreen, smoothstep(0.22, 0.72, nMacro));
-          col = mix(col, brightGreen, smoothstep(0.42, 0.86, nPatch * 0.65 + (1.0 - nMacro) * 0.35) * 0.62);
-          // Sparse yellow-green meadow patches
-          float ygMask = smoothstep(0.76, 0.95, nMacro * 0.62 + nPatch * 0.38);
-          col = mix(col, yellowGreen, ygMask * 0.42);
+          // 4 lush reference meadow shades (deep emerald -> fresh meadow -> sunlit lime -> yellow-lime crest)
+          vec3 deepEmerald = baseG * vec3(0.74, 0.90, 0.70);
+          vec3 midMeadow = baseG * vec3(0.92, 1.02, 0.80);
+          vec3 sunlitLime = baseG * vec3(1.08, 1.18, 0.78);
+          vec3 yellowLime = baseG * vec3(1.18, 1.22, 0.76);
 
-          // Tiny PS1 grass/tuft contrast & delicate wildflower flecks strictly up close
-          float nearDetail = 1.0 - smoothstep(26.0, 72.0, camDist);
-          col *= 0.94 + nFine * 0.12;
+          vec3 col = mix(deepEmerald, midMeadow, smoothstep(0.16, 0.68, nMacro));
+          col = mix(col, sunlitLime, windCrest * 0.36);
+          // Warm yellow-green sunlit hill patches
+          float ygMask = smoothstep(0.60, 0.90, nMacro * 0.55 + nPatch * 0.45);
+          col = mix(col, yellowLime, ygMask * 0.38);
+
+          // Crisp retro grass-blade variation & clustered pixel wildflowers strictly up close
+          float nearDetail = 1.0 - smoothstep(28.0, 78.0, camDist);
+          col *= 0.93 + nFine * 0.14;
           if (nearDetail > 0.02) {
-            // Subtle rare earth/dry tuft accents (< ~8% of open meadow)
-            float accent = smoothstep(0.90, 0.985, nFine * 0.58 + nPatch * 0.42);
-            vec3 dryTuft = sampleMainGround(vec2(0.5, 0.0), rotWp * 0.11 + vec2(0.17, 0.43)) * vec3(0.92, 0.90, 0.72);
-            col = mix(col, dryTuft, accent * 0.36 * nearDetail);
+            // Very sparse warm olive/dry-grass accent tufts (< ~6% of open meadow)
+            float accent = smoothstep(0.92, 0.99, nFine * 0.58 + nPatch * 0.42);
+            vec3 dryTuft = sampleMainGround(vec2(0.5, 0.0), rotWp * 0.11 + vec2(0.17, 0.43)) * vec3(0.94, 0.92, 0.72);
+            col = mix(col, dryTuft, accent * 0.28 * nearDetail);
 
-            // Sparse, rotated, jittered PS1 ground flecks (wildflowers & tiny mossy pebbles — never a square grid)
-            float fleckFade = 1.0 - smoothstep(14.0, 44.0, camDist);
+            // Jittered PS1 meadow flecks: crisp white daisy clusters (ref 3/4) & coral-red/pink blossoms (ref 2)
+            float fleckFade = 1.0 - smoothstep(18.0, 54.0, camDist);
             if (fleckFade > 0.02) {
-              vec2 fUv = rotWp * 1.05;
+              vec2 fUv = rotWp * 1.12;
               vec2 fCell = floor(fUv);
               vec2 fLocal = fUv - fCell;
               vec2 fRand = hash22Floor(fCell);
               float fSeed = fract(fRand.x * 17.31 + fRand.y * 41.73);
-              if (fSeed > 0.89) {
-                // Keep jittered center inside cell interior so specks never clip into straight lines
-                vec2 fCenter = 0.22 + fRand * 0.56;
+              // Regional patch mask so wildflowers gather in natural drifts rather than uniform noise
+              float clusterMask = smoothstep(0.32, 0.78, nPatch * 0.65 + nMacro * 0.35);
+              float spawnThresh = mix(0.90, 0.78, clusterMask);
+              if (fSeed > spawnThresh) {
+                vec2 fCenter = 0.20 + fRand * 0.60;
                 vec2 fd = fLocal - fCenter;
-                // Anisotropic blocky pixel-grid snap for crisp PS1 silhouette without big flat squares
-                vec2 qd = floor(fd * 22.0 + 0.5) / 22.0;
+                // Blocky pixel-grid snap for crisp retro silhouette
+                vec2 qd = floor(fd * 20.0 + 0.5) / 20.0;
                 float rSq = qd.x * qd.x + qd.y * qd.y;
-                float fRad = mix(0.052, 0.092, fract(fSeed * 13.7));
+                float fRad = mix(0.056, 0.104, fract(fSeed * 13.7));
                 if (rSq < fRad * fRad) {
                   float fk = fract(fSeed * 37.3);
-                  vec3 fleckCol = fk < 0.36
-                    ? vec3(0.54, 0.53, 0.36) // muted warm cream daisy
-                    : (fk < 0.64
-                      ? vec3(0.56, 0.50, 0.21) // soft buttercup yellow
-                      : (fk < 0.82
-                        ? vec3(0.39, 0.37, 0.44) // muted lavender speck
-                        : vec3(0.28, 0.31, 0.25))); // mossy olive-slate pebble fleck
-                  float edgeTint = mix(0.42, 0.62, 1.0 - sqrt(rSq) / max(fRad, 0.001));
+                  // Patch hue splits between crisp white daisies and warm red/pink meadow clusters
+                  float patchRed = smoothstep(0.60, 0.88, nMacro * 0.6 + (1.0 - nPatch) * 0.4);
+                  vec3 fleckCol;
+                  if (patchRed > 0.5 && fk < 0.62) {
+                    fleckCol = fk < 0.34
+                      ? vec3(0.68, 0.14, 0.15) // muted retro poppy red
+                      : vec3(0.72, 0.34, 0.40); // soft dusty rose pink
+                  } else if (fk < 0.56) {
+                    fleckCol = vec3(0.78, 0.80, 0.70); // crisp sunlit white daisy
+                  } else if (fk < 0.78) {
+                    fleckCol = vec3(0.72, 0.64, 0.22); // warm buttercup yellow
+                  } else {
+                    fleckCol = vec3(0.66, 0.38, 0.42); // occasional pink meadow clover
+                  }
+                  float edgeTint = mix(0.58, 0.82, 1.0 - sqrt(rSq) / max(fRad, 0.001));
                   col = mix(col, fleckCol, fleckFade * edgeTint);
                 }
               }
@@ -922,19 +944,21 @@ export function createBiomeTerrainMaterial(
         }
 
         // Far-distance meadow grass colour hints beyond the ~60-80 m instanced ring
-        float farHint = smoothstep(32.0, 88.0, camDist) * (1.0 - smoothstep(520.0, 1200.0, camDist));
+        // (layered emerald valleys -> sage midground -> bright sunlit yellow-green rolling crests)
+        float farHint = smoothstep(28.0, 92.0, camDist) * (1.0 - smoothstep(640.0, 1450.0, camDist));
         if (farHint > 0.01 && litterStrength < 0.68 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.20) {
           float patchMask = 1.0 - smoothstep(0.28, 0.68, litterStrength);
           float altMeadow = 1.0 - smoothstep(uTreeLineM * 0.78, uTreeLineM * 1.06, elevM);
           float snowFade = 1.0 - smoothstep(0.05, 0.20, snowMask);
-          float nMacro = texture2D(uGrimeTex, dwA * 0.0062 + vec2(0.37, 0.13)).r;
-          float nSub = texture2D(uGrimeTex, rotSurf * 0.021 + vec2(0.71, 0.29)).r;
-          float ygPatch = smoothstep(0.68, 0.92, nMacro * 0.7 + nSub * 0.3);
-          float lushPatch = smoothstep(0.36, 0.78, (1.0 - nMacro) * 0.65 + nSub * 0.35);
-          // Subtle fresh green, olive, and sparse yellow-green meadow shifts
+          float nMacro = texture2D(uGrimeTex, dwA * 0.0058 + vec2(0.37, 0.13)).r;
+          float nSub = texture2D(uGrimeTex, rotSurf * 0.019 + vec2(0.71, 0.29)).r;
+          float ygPatch = smoothstep(0.56, 0.88, nMacro * 0.68 + nSub * 0.32);
+          float lushPatch = smoothstep(0.32, 0.74, (1.0 - nMacro) * 0.65 + nSub * 0.35);
+          float ridgeBright = smoothstep(0.18, 0.72, clamp((elevM - uMinElev) / max(32.0, uMaxElev - uMinElev), 0.0, 1.0));
           float mGain = farHint * patchMask * altMeadow * snowFade * (1.0 - cliffMask) * (1.0 - bankFactor);
-          col = mix(col, col * vec3(1.04, 1.08, 0.80), ygPatch * mGain * 0.22);
-          col = mix(col, col * vec3(0.86, 1.08, 0.80), lushPatch * mGain * 0.26);
+          col = mix(col, col * vec3(1.12, 1.18, 0.78), ygPatch * mGain * 0.30);
+          col = mix(col, col * vec3(0.80, 1.10, 0.76), lushPatch * mGain * 0.28);
+          col = mix(col, mix(col, vec3(0.46, 0.62, 0.26), 0.38), ridgeBright * mGain * smoothstep(140.0, 620.0, camDist) * 0.32);
         }
 
         // Blend distant ecology forest zones into rich canopy tone matching far clump impostors

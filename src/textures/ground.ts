@@ -52,8 +52,8 @@ function buildBiomeGround(biome: GroundBiomeId, size = 128): THREE.CanvasTexture
   const { canvas, ctx } = makeCanvas(size, size);
   const img = ctx.createImageData(size, size);
   fillGroundBiomeBuffer(img.data, size, biome);
-  if (biome === 'snow') {
-    // Preserve cool off-white, faint blue shadow recesses, wind ripples, pebbles & glint pixels
+  if (biome === 'snow' || biome === 'grass') {
+    // Preserve crisp pixel-art grass waves / white blossom flecks and cool snow recesses directly
     ctx.putImageData(img, 0, 0);
     return makeNearestTexture(canvas, true, true);
   }

@@ -16,7 +16,7 @@ export interface GroundBiomePreset {
 }
 
 export const GROUND_BIOME_PRESETS: Record<GroundBiomeId, GroundBiomePreset> = {
-  grass: { baseRgb: [46, 74, 30], accentRgb: [86, 120, 48], seed: 11, speckleChance: 0.94 },
+  grass: { baseRgb: [46, 108, 42], accentRgb: [132, 194, 58], seed: 11, speckleChance: 0.94 },
   dirt: { baseRgb: [58, 46, 32], accentRgb: [96, 78, 52], seed: 31, speckleChance: 0.9 },
   mud: { baseRgb: [44, 38, 28], accentRgb: [78, 66, 46], seed: 77, speckleChance: 0.92 },
   gravel: { baseRgb: [108, 110, 108], accentRgb: [176, 174, 166], seed: 103, speckleChance: 0.72, useStonePalette: true },
@@ -24,6 +24,92 @@ export const GROUND_BIOME_PRESETS: Record<GroundBiomeId, GroundBiomePreset> = {
   rock: { baseRgb: [96, 98, 98], accentRgb: [168, 166, 158], seed: 163, speckleChance: 0.82, useStonePalette: true },
   sand: { baseRgb: [96, 82, 56], accentRgb: [136, 118, 82], seed: 191, speckleChance: 0.9 },
 };
+
+/**
+ * Tileable pixel-art wind-swept meadow grass inspired by retro emerald/lime grass waves,
+ * crisp vertical blade stippling, and sparse tiny white blossom/highlight flecks.
+ */
+function sampleMeadowGrassPixel(
+  x: number,
+  y: number,
+  size: number,
+  offsetX: number,
+  offsetY: number,
+): [number, number, number] {
+  const wx = x + offsetX;
+  const wy = y + offsetY;
+  const u = wx / size;
+  const v = wy / size;
+
+  // Organic tileable meadow swells (no straight periodic diagonal stripes)
+  const warpA = (tileableNoise2D(u * 3, v * 3, 3, 3, 11) - 0.5) * 0.68;
+  const warpB = (tileableNoise2D(u * 5 + 0.37, v * 5 + 0.61, 5, 5, 19) - 0.5) * 0.45;
+  const swellA = tileableNoise2D(u * 4 + warpA * 0.4, v * 4 + warpB * 0.4, 4, 4, 37);
+  const swellB = tileableNoise2D(u * 8 - warpB * 0.3, v * 8 + warpA * 0.3, 8, 8, 53);
+  const macroWave = swellA * 0.64 + swellB * 0.36;
+
+  // Crisp grass-blade grain breaking up patch edges (pixel-art stipple)
+  const bladeCol = tileableNoise2D(u * 24, v * 12, 24, 12, 29);
+  const bladeFine = hash2D(wx | 0, (wy | 0) >> 1, 47);
+  const bladeTip = hash2D(wx | 0, wy | 0, 61);
+  const clump = tileableNoise2D(u * 10, v * 10, 10, 10, 83);
+
+  // Softly stepped lush retro meadow shades (deep emerald -> sunlit yellow-lime)
+  const raw = macroWave * 0.48 + clump * 0.22 + bladeCol * 0.16 + (bladeFine - 0.5) * 0.18;
+  let r: number;
+  let g: number;
+  let b: number;
+  if (raw < 0.26) {
+    // Rich emerald base
+    r = 46;
+    g = 104;
+    b = 38;
+  } else if (raw < 0.45) {
+    // Lush mid-emerald
+    r = 60;
+    g = 128;
+    b = 44;
+  } else if (raw < 0.65) {
+    // Fresh meadow green
+    r = 80;
+    g = 152;
+    b = 48;
+  } else if (raw < 0.82) {
+    // Sunlit lime patch
+    r = 110;
+    g = 178;
+    b = 54;
+  } else {
+    // Warm sunlit yellow-lime tips
+    r = 138;
+    g = 196;
+    b = 62;
+  }
+
+  // Slight organic per-pixel modulation so adjacent pixels feel woven like blades
+  const grain = (bladeTip - 0.5) * 14;
+  r += grain * 0.6;
+  g += grain;
+  b += grain * 0.45;
+
+  // Sparse tiny crisp white blossom / dew highlight pixels along sunlit crests
+  const fleck = hash2D(wx | 0, wy | 0, 97);
+  if (fleck > 0.990 && raw > 0.58) {
+    r = 220;
+    g = 232;
+    b = 206;
+  } else if (fleck > 0.995 && raw > 0.34) {
+    r = 208;
+    g = 222;
+    b = 194;
+  }
+
+  return [
+    Math.max(24, Math.min(230, Math.round(r))),
+    Math.max(48, Math.min(238, Math.round(g))),
+    Math.max(22, Math.min(218, Math.round(b))),
+  ];
+}
 
 function sampleSnowPixel(
   x: number,
@@ -246,6 +332,7 @@ export function sampleGroundBiomePixel(
   offsetX = 0,
   offsetY = 0,
 ): [number, number, number] {
+  if (biome === 'grass') return sampleMeadowGrassPixel(x, y, size, offsetX, offsetY);
   if (biome === 'snow') return sampleSnowPixel(x, y, size, offsetX, offsetY);
   if (biome === 'rock') return sampleRockSlabPixel(x, y, size, offsetX, offsetY);
   if (biome === 'gravel') return sampleCoastalGravelPixel(x, y, size, offsetX, offsetY);
@@ -270,16 +357,18 @@ export function fillGroundBiomeBuffer(
   offsetX = 0,
   offsetY = 0,
 ): void {
-  if (biome === 'snow' || biome === 'rock' || biome === 'gravel') {
+  if (biome === 'grass' || biome === 'snow' || biome === 'rock' || biome === 'gravel') {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const idx = (y * size + x) * 4;
         const [r, g, b] =
-          biome === 'snow'
-            ? sampleSnowPixel(x, y, size, offsetX, offsetY)
-            : biome === 'rock'
-              ? sampleRockSlabPixel(x, y, size, offsetX, offsetY)
-              : sampleCoastalGravelPixel(x, y, size, offsetX, offsetY);
+          biome === 'grass'
+            ? sampleMeadowGrassPixel(x, y, size, offsetX, offsetY)
+            : biome === 'snow'
+              ? sampleSnowPixel(x, y, size, offsetX, offsetY)
+              : biome === 'rock'
+                ? sampleRockSlabPixel(x, y, size, offsetX, offsetY)
+                : sampleCoastalGravelPixel(x, y, size, offsetX, offsetY);
         d[idx] = r;
         d[idx + 1] = g;
         d[idx + 2] = b;

@@ -410,6 +410,10 @@ export interface ForestInstance {
   groundKind?: GroundFloraKind;
   biomeZone?: GroundBiomeZone;
   tilt?: number;
+  shade?: number;
+  moisture?: number;
+  altRatio?: number;
+  snowCov?: number;
 }
 
 export function decodeTreeHeightM(code: number, species: ForestSpeciesCode): number {
@@ -1290,6 +1294,10 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
               groundKind: gk,
               biomeZone: zone,
               tilt,
+              shade: clamp(sample.density, 0, 1),
+              moisture,
+              altRatio,
+              snowCov,
             });
             return true;
           };
@@ -1905,6 +1913,43 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
                 pushGround('stone', 0.30 + varS * 0.28, 0.60 + varS * 0.52);
               }
             }
+            // Feather meadow grass smoothly into forest edge so no bald corridor appears beside trees
+            if (snowCov <= 0.08 && slopeDeg < 30 && (wDist === undefined || wDist >= 2.2) && out.length < maxInstances - 2) {
+              const edgeSatCount = sample.density < 0.26 ? 2 : 1;
+              const edgeShade = clamp(sample.density, 0, 1);
+              for (let ei = 0; ei < edgeSatCount; ei++) {
+                if (out.length >= maxInstances) break;
+                const exSeed = seedBase + 211 + ei * 41;
+                const rOffX = (hash2D(hx, hz, exSeed) - 0.5) * step * 0.85;
+                const rOffZ = (hash2D(hx, hz, exSeed + 5) - 0.5) * step * 0.85;
+                const rKeep = hash2D(hx, hz, exSeed + 9);
+                if (sample.density > 0.32 && rKeep > 0.62) continue;
+                const rKind = hash2D(hx, hz, exSeed + 11);
+                const rSize = hash2D(hx, hz, exSeed + 19);
+                const eKind: GroundFloraKind =
+                  rKind > 0.72 && moisture >= 0.36
+                    ? 'tallGrass'
+                    : rKind > 0.30
+                      ? 'grass'
+                      : 'broadGrass';
+                out.push({
+                  wx: wx + rOffX,
+                  wz: wz + rOffZ,
+                  species: SPECIES_NONE,
+                  heightM: (eKind === 'tallGrass' ? 0.50 : 0.36) + rSize * 0.28,
+                  widthM: (eKind === 'tallGrass' ? 1.18 : 1.10) + rSize * 0.58,
+                  trunkRadiusM: 0,
+                  yaw: hash2D(hx, hz, exSeed + 23) * Math.PI * 2,
+                  isUndergrowth: true,
+                  groundKind: eKind,
+                  biomeZone: zone,
+                  shade: edgeShade,
+                  moisture,
+                  altRatio,
+                  snowCov,
+                });
+              }
+            }
             continue;
           }
 
@@ -1915,30 +1960,83 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
           const flKind = fbm2D(wx * 0.018, wz * 0.018, 2, patchSeed + 613);
           const meadowGap = fbm2D(wx * 0.062, wz * 0.062, 2, patchSeed + 1607);
           const dryBias = clamp(
-            (0.54 - moisture) * 0.95 +
-              Math.max(0, altRatio - 0.55) * 0.75 +
-              Math.max(0, slopeDeg - 14) * 0.015 +
-              (isSoil ? 0.34 : 0),
+            (0.50 - moisture) * 0.85 +
+              Math.max(0, altRatio - 0.55) * 0.65 +
+              Math.max(0, slopeDeg - 14) * 0.014 +
+              (isSoil ? 0.30 : 0),
             0,
-            0.78,
+            0.64,
           );
 
-          const meadowBase = isSoil ? 0.34 : meadowGap < 0.24 ? 0.48 : 0.76;
-          const meadowProb = clamp(meadowBase * dScaleClamped, 0.0, 0.92);
+          const meadowBase = isSoil ? 0.36 : meadowGap < 0.20 ? 0.88 : 0.98;
+          const meadowProb = clamp(meadowBase * dScaleClamped, 0.0, 0.98);
           if (groundRoll < meadowProb) {
-            if (flCluster > 0.63 && !isSoil && varT > 0.44 && varT < 0.84 && season !== 'winter' && snowCov <= 0.08) {
-              const useCool = flKind > 0.55 || (flKind > 0.47 && varU > 0.5);
-              pushGround(useCool ? 'wildflowerCool' : 'wildflower', 0.40 + varS * 0.30, 0.80 + varS * 0.54);
-            } else if (varT > 0.95) {
-              pushGround('stone', 0.28 + varS * 0.28, 0.58 + varS * 0.54);
-            } else if (varT > 0.89 && !isSoil) {
+            if (flCluster > 0.60 && !isSoil && varT > 0.42 && varT < 0.86 && season !== 'winter' && snowCov <= 0.08) {
+              const useCool = flKind > 0.56 || (flKind > 0.48 && varU > 0.5);
+              pushGround(useCool ? 'wildflowerCool' : 'wildflower', 0.42 + varS * 0.28, 1.05 + varS * 0.62);
+            } else if (varT > 0.968) {
+              pushGround('stone', 0.28 + varS * 0.26, 0.62 + varS * 0.52);
+            } else if (varT > 0.925 && !isSoil) {
               pushGround('bush', 0.82 + varS * 0.82, 1.25 + varS * 1.05);
-            } else if (varT < dryBias * 0.56 || (dryBias > 0.42 && varU > 0.56)) {
-              pushGround('dryTuft', 0.40 + varS * 0.36, 0.78 + varS * 0.58);
-            } else if (tallPatch > 0.55 && moisture >= 0.36 && varT > 0.28) {
-              pushGround('tallGrass', 0.62 + varS * 0.48, 0.96 + varS * 0.68);
+            } else if (varT < dryBias * 0.32 || (dryBias > 0.50 && varU > 0.72)) {
+              pushGround('dryTuft', 0.42 + varS * 0.34, 1.05 + varS * 0.62);
+            } else if (tallPatch > 0.50 && moisture >= 0.34 && varT > 0.24) {
+              pushGround('tallGrass', 0.60 + varS * 0.44, 1.28 + varS * 0.72);
             } else {
-              pushGround('grass', 0.36 + varS * 0.32, 0.82 + varS * 0.58);
+              pushGround('grass', 0.40 + varS * 0.30, 1.15 + varS * 0.68);
+            }
+
+            // Staggered satellite meadow grass tufts for a lush continuous PS1 carpet
+            const budgetFrac = out.length / Math.max(1, maxInstances);
+            if (!isSoil && snowCov <= 0.08 && slopeDeg < 30 && budgetFrac < 0.92 && (wDist === undefined || wDist >= 2.2)) {
+              const extraCount = budgetFrac > 0.78 ? 1 : meadowGap < 0.24 ? 1 : 2;
+              const meadowShade = clamp(sample.density, 0, 1);
+              for (let ei = 0; ei < extraCount; ei++) {
+                if (out.length >= maxInstances) break;
+                const exSeed = seedBase + 131 + ei * 37;
+                const rOffX = (hash2D(hx, hz, exSeed) - 0.5) * step * 0.85;
+                const rOffZ = (hash2D(hx, hz, exSeed + 5) - 0.5) * step * 0.85;
+                const rKind = hash2D(hx, hz, exSeed + 11);
+                const rSize = hash2D(hx, hz, exSeed + 19);
+                const exX = wx + rOffX;
+                const exZ = wz + rOffZ;
+                let eKind: GroundFloraKind;
+                let eH: number;
+                let eW: number;
+                if (flCluster > 0.62 && rKind > 0.80 && season !== 'winter') {
+                  eKind = flKind > 0.56 ? 'wildflowerCool' : 'wildflower';
+                  eH = 0.36 + rSize * 0.26;
+                  eW = 0.98 + rSize * 0.56;
+                } else if (tallPatch > 0.48 && rKind > 0.56 && moisture >= 0.34) {
+                  eKind = 'tallGrass';
+                  eH = 0.52 + rSize * 0.38;
+                  eW = 1.24 + rSize * 0.68;
+                } else if (rKind > 0.22) {
+                  eKind = 'grass';
+                  eH = 0.38 + rSize * 0.28;
+                  eW = 1.18 + rSize * 0.64;
+                } else {
+                  eKind = 'broadGrass';
+                  eH = 0.38 + rSize * 0.26;
+                  eW = 1.18 + rSize * 0.62;
+                }
+                out.push({
+                  wx: exX,
+                  wz: exZ,
+                  species: SPECIES_NONE,
+                  heightM: eH,
+                  widthM: eW,
+                  trunkRadiusM: 0,
+                  yaw: hash2D(hx, hz, exSeed + 23) * Math.PI * 2,
+                  isUndergrowth: true,
+                  groundKind: eKind,
+                  biomeZone: zone,
+                  shade: meadowShade,
+                  moisture,
+                  altRatio,
+                  snowCov,
+                });
+              }
             }
           }
         }

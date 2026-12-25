@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 import { hash1D, hash2D, tileableNoise2D } from '../core/noise';
-import { TREE_FOLIAGE_PALETTE, WOOD_PALETTE, type RGB } from '../style/palettes';
+import { MEADOW_GRASS_PALETTE, TREE_FOLIAGE_PALETTE, WOOD_PALETTE, type RGB } from '../style/palettes';
 import { ditherBufferToPalette } from '../style/dither';
 import { makeCanvas, makeMipmappedTextureFromCanvas, makeMipmappedTextureFromRgba, makeNearestTexture } from './texUtils';
 import { speciesCrownBaseFrac } from '../terrain/bakedTrees';
@@ -427,6 +427,7 @@ function downscaleAlphaCut(
   preserveWood = false,
   woodPalette: ReadonlyArray<RGB> = WOOD_PALETTE,
   barkSnap: Uint8ClampedArray | null = null,
+  foliagePalette: ReadonlyArray<RGB> = TREE_FOLIAGE_PALETTE,
 ): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(outW, outH);
   const src = hi.getContext('2d')!.getImageData(0, 0, hi.width, hi.height).data;
@@ -471,7 +472,7 @@ function downscaleAlphaCut(
       }
     }
   }
-  ditherBufferToPalette(dst, outW, outH, TREE_FOLIAGE_PALETTE, 0.35, 28);
+  ditherBufferToPalette(dst, outW, outH, foliagePalette, 0.28, 22);
   if (woodMask && woodSnap) {
     // Only re-quantize when barkSnap wasn't already quantized to its exact species palette
     if (!barkSnap) {
@@ -685,7 +686,7 @@ function buildBushTexture(): THREE.CanvasTexture {
     const r2 = hash1D(i * 31, 1609);
     const x = w * (0.14 + r1 * 0.72);
     const y = h * (0.36 + r2 * 0.58);
-    ctx.fillStyle = pickFoliageColor(hash1D(i * 47, 1621) - (y > h * 0.7 ? 0.18 : 0));
+    ctx.fillStyle = pickFoliageColor(hash1D(i * 47, 1621) - (y > h * 0.74 ? 0.10 : 0));
     ctx.beginPath();
     ctx.ellipse(x, y, 18 + r1 * 12, 12 + r2 * 10, r1 * Math.PI, 0, Math.PI * 2);
     ctx.fill();
@@ -694,25 +695,35 @@ function buildBushTexture(): THREE.CanvasTexture {
 }
 
 function buildGrassTuftTexture(): THREE.CanvasTexture {
-  const out = 64;
+  // Crisp low-res 32x32 PS1 grass tuft with dense overlapping emerald/lime blades
+  const out = 32;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  for (let i = 0; i < 26; i++) {
+  // Dense dark emerald base cushion so tufts never look wispy or disconnected from ground
+  ctx.fillStyle = 'rgb(40,92,32)';
+  ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.80), Math.round(w * 0.84), Math.round(h * 0.20));
+  for (let i = 0; i < 38; i++) {
     const r1 = hash1D(i * 19, 1511);
     const r2 = hash1D(i * 37, 1523);
-    const x0 = w * (0.14 + r1 * 0.72);
-    const lean = (r2 - 0.5) * w * 0.44;
-    const tipY = h * (0.14 + (1 - r2) * 0.34);
-    ctx.fillStyle = r1 > 0.86 ? 'rgb(96,126,50)' : r1 > 0.42 ? 'rgb(62,94,38)' : 'rgb(42,74,28)';
+    const x0 = w * (0.06 + (i / 37) * 0.88 + (r1 - 0.5) * 0.08);
+    const lean = (r2 - 0.5) * w * 0.36;
+    const tipY = h * (0.14 + (1 - r2) * 0.36);
+    const bw = 5 + r1 * 3;
+    ctx.fillStyle =
+      r1 > 0.72
+        ? 'rgb(138,196,62)'
+        : r1 > 0.34
+          ? 'rgb(76,148,48)'
+          : 'rgb(42,98,34)';
     ctx.beginPath();
-    ctx.moveTo(x0 - 8, h);
-    ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.55, x0 + lean, tipY);
-    ctx.quadraticCurveTo(x0 + lean * 0.35 + 6, h * 0.6, x0 + 8, h);
+    ctx.moveTo(x0 - bw, h);
+    ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.58, x0 + lean, tipY);
+    ctx.quadraticCurveTo(x0 + lean * 0.35 + bw * 0.8, h * 0.62, x0 + bw, h);
     ctx.closePath();
     ctx.fill();
   }
-  return downscaleAlphaCut(hi, out, out);
+  return downscaleAlphaCut(hi, out, out, true, false, WOOD_PALETTE, null, MEADOW_GRASS_PALETTE);
 }
 
 function buildDwarfPineTexture(): THREE.CanvasTexture {
@@ -1388,78 +1399,95 @@ function buildDeadTreeTexture(): THREE.CanvasTexture {
 }
 
 function buildTallGrassTexture(): THREE.CanvasTexture {
-  const out = 64;
+  // Crisp low-res 32x32 PS1 tall meadow grass curtain with lush sweeping emerald/lime tips
+  const out = 32;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  for (let i = 0; i < 32; i++) {
+  ctx.fillStyle = 'rgb(38,88,32)';
+  ctx.fillRect(Math.round(w * 0.06), Math.round(h * 0.74), Math.round(w * 0.88), Math.round(h * 0.26));
+  for (let i = 0; i < 42; i++) {
     const r1 = hash1D(i * 23, 2819);
     const r2 = hash1D(i * 41, 2833);
-    const x0 = w * (0.1 + r1 * 0.8);
-    const lean = (r2 - 0.5) * w * 0.5;
-    const tipY = h * (0.04 + (1 - r2) * 0.24);
-    ctx.fillStyle = r1 > 0.78 ? 'rgb(104,132,54)' : r1 > 0.36 ? 'rgb(68,100,40)' : 'rgb(42,72,28)';
+    const x0 = w * (0.04 + (i / 41) * 0.92 + (r1 - 0.5) * 0.06);
+    const lean = (r2 - 0.5) * w * 0.42;
+    const tipY = h * (0.04 + (1 - r2) * 0.28);
+    const bw = 4.5 + r1 * 2.8;
+    ctx.fillStyle =
+      r1 > 0.68
+        ? 'rgb(144,200,66)'
+        : r1 > 0.30
+          ? 'rgb(78,150,48)'
+          : 'rgb(42,98,36)';
     ctx.beginPath();
-    ctx.moveTo(x0 - 7, h);
-    ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.45, x0 + lean, tipY);
-    ctx.quadraticCurveTo(x0 + lean * 0.35 + 6, h * 0.5, x0 + 7, h);
+    ctx.moveTo(x0 - bw, h);
+    ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.46, x0 + lean, tipY);
+    ctx.quadraticCurveTo(x0 + lean * 0.35 + bw * 0.8, h * 0.52, x0 + bw, h);
     ctx.closePath();
     ctx.fill();
   }
-  return downscaleAlphaCut(hi, out, out);
+  return downscaleAlphaCut(hi, out, out, true, false, WOOD_PALETTE, null, MEADOW_GRASS_PALETTE);
 }
 
 function buildWildflowerTexture(): THREE.CanvasTexture {
-  const out = 64;
+  // Low-res 32x32 retro PS1 wildflower clump matching meadow reference colors
+  const out = 32;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  // Soft green grass stems backing the blossoms
-  for (let i = 0; i < 24; i++) {
+  // Soft sunlit emerald/lime grass stems backing the blossoms
+  ctx.fillStyle = 'rgb(40,94,32)';
+  ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
+  for (let i = 0; i < 30; i++) {
     const r1 = hash1D(i * 19, 3109);
     const r2 = hash1D(i * 37, 3121);
-    const x0 = w * (0.10 + r1 * 0.80);
-    const lean = (r2 - 0.5) * w * 0.36;
-    const tipY = h * (0.28 + (1 - r2) * 0.34);
-    ctx.fillStyle = r1 > 0.72 ? 'rgb(98,128,46)' : r1 > 0.32 ? 'rgb(64,92,34)' : 'rgb(42,68,26)';
+    const x0 = w * (0.06 + (i / 29) * 0.88);
+    const lean = (r2 - 0.5) * w * 0.32;
+    const tipY = h * (0.26 + (1 - r2) * 0.34);
+    ctx.fillStyle = r1 > 0.68 ? 'rgb(138,196,62)' : r1 > 0.30 ? 'rgb(76,144,46)' : 'rgb(42,96,34)';
     ctx.beginPath();
-    ctx.moveTo(x0 - 7, h);
+    ctx.moveTo(x0 - 4.5, h);
     ctx.quadraticCurveTo(x0 + lean * 0.4, h * 0.62, x0 + lean, tipY);
-    ctx.quadraticCurveTo(x0 + lean * 0.4 + 6, h * 0.64, x0 + 7, h);
+    ctx.quadraticCurveTo(x0 + lean * 0.4 + 4.5, h * 0.64, x0 + 4.5, h);
     ctx.closePath();
     ctx.fill();
   }
-  // Delicate white daisies, golden buttercups, and soft cream meadow flowers
-  const flowers = 12;
+  // Crisp chunky white daisies, golden buttercups, and coral-red/rose-pink retro blossoms
+  const flowers = 10;
   for (let i = 0; i < flowers; i++) {
     const r1 = hash1D(i * 29, 3163);
     const r2 = hash1D(i * 43, 3181);
     const r3 = hash1D(i * 61, 3191);
     const x0 = w * (0.14 + r1 * 0.72);
-    const fx = x0 + (r2 - 0.5) * 32;
-    const fy = h * (0.16 + r3 * 0.46);
-    // Thin flower stalk
-    ctx.strokeStyle = 'rgb(74,104,38)';
-    ctx.lineWidth = 4;
+    const fx = x0 + (r2 - 0.5) * 16;
+    const fy = h * (0.16 + r3 * 0.44);
+    ctx.strokeStyle = 'rgb(78,136,42)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x0, h);
     ctx.quadraticCurveTo((x0 + fx) * 0.5, (h + fy) * 0.5, fx, fy);
     ctx.stroke();
-    // Petals (mostly crisp white daisies & warm yellow buttercups matching ref image 4)
-    const isYellow = r1 > 0.68;
-    const petalCol = isYellow ? 'rgb(240,206,74)' : r2 > 0.8 ? 'rgb(242,226,188)' : 'rgb(238,240,224)';
-    const petalR = 6 + r3 * 4;
-    const petals = isYellow ? 5 : 6;
+    const isRedPink = r1 > 0.72;
+    const isYellow = !isRedPink && r1 > 0.54;
+    const petalCol = isRedPink
+      ? (r2 > 0.48 ? 'rgb(218,68,78)' : 'rgb(232,128,144)')
+      : isYellow
+        ? 'rgb(242,208,74)'
+        : r2 > 0.8
+          ? 'rgb(246,236,204)'
+          : 'rgb(244,246,234)';
+    const petalR = 4.2 + r3 * 2.2;
+    const petals = isYellow || isRedPink ? 5 : 6;
     ctx.fillStyle = petalCol;
     for (let p = 0; p < petals; p++) {
       const a = (p / petals) * Math.PI * 2 + r2;
       ctx.beginPath();
-      ctx.ellipse(fx + Math.cos(a) * petalR, fy + Math.sin(a) * petalR * 0.82, petalR * 0.72, petalR * 0.46, a, 0, Math.PI * 2);
+      ctx.ellipse(fx + Math.cos(a) * petalR, fy + Math.sin(a) * petalR * 0.82, petalR * 0.74, petalR * 0.50, a, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = isYellow ? 'rgb(198,136,28)' : 'rgb(228,184,52)';
+    ctx.fillStyle = isRedPink ? 'rgb(168,42,48)' : isYellow ? 'rgb(198,136,28)' : 'rgb(228,184,52)';
     ctx.beginPath();
-    ctx.arc(fx, fy, petalR * 0.48, 0, Math.PI * 2);
+    ctx.arc(fx, fy, petalR * 0.52, 0, Math.PI * 2);
     ctx.fill();
   }
   const { canvas, ctx: outCtx } = makeCanvas(out, out);
@@ -1484,52 +1512,54 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
 
 /** Cool-toned wildflower cluster (muted lavender & soft dusty cornflower on olive-green stems). */
 function buildWildflowerCoolTexture(): THREE.CanvasTexture {
-  const out = 64;
+  const out = 32;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  for (let i = 0; i < 22; i++) {
+  ctx.fillStyle = 'rgb(40,92,34)';
+  ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
+  for (let i = 0; i < 28; i++) {
     const r1 = hash1D(i * 23, 3301);
     const r2 = hash1D(i * 41, 3313);
-    const x0 = w * (0.12 + r1 * 0.76);
-    const lean = (r2 - 0.5) * w * 0.34;
-    const tipY = h * (0.30 + (1 - r2) * 0.34);
-    ctx.fillStyle = r1 > 0.72 ? 'rgb(88,112,50)' : r1 > 0.32 ? 'rgb(60,84,38)' : 'rgb(40,62,28)';
+    const x0 = w * (0.06 + (i / 27) * 0.88);
+    const lean = (r2 - 0.5) * w * 0.30;
+    const tipY = h * (0.28 + (1 - r2) * 0.34);
+    ctx.fillStyle = r1 > 0.68 ? 'rgb(130,186,58)' : r1 > 0.30 ? 'rgb(72,138,44)' : 'rgb(40,94,34)';
     ctx.beginPath();
-    ctx.moveTo(x0 - 6, h);
+    ctx.moveTo(x0 - 4.2, h);
     ctx.quadraticCurveTo(x0 + lean * 0.4, h * 0.64, x0 + lean, tipY);
-    ctx.quadraticCurveTo(x0 + lean * 0.4 + 6, h * 0.66, x0 + 6, h);
+    ctx.quadraticCurveTo(x0 + lean * 0.4 + 4.2, h * 0.66, x0 + 4.2, h);
     ctx.closePath();
     ctx.fill();
   }
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < 9; i++) {
     const r1 = hash1D(i * 31, 3347);
     const r2 = hash1D(i * 47, 3361);
     const r3 = hash1D(i * 67, 3371);
     const x0 = w * (0.14 + r1 * 0.72);
-    const fx = x0 + (r2 - 0.5) * 30;
+    const fx = x0 + (r2 - 0.5) * 15;
     const fy = h * (0.18 + r3 * 0.44);
-    ctx.strokeStyle = 'rgb(68,94,42)';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgb(72,130,44)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x0, h);
     ctx.quadraticCurveTo((x0 + fx) * 0.5, (h + fy) * 0.5, fx, fy);
     ctx.stroke();
-    // Muted dusty lavender & soft cornflower-blue blossoms (no bright red/orange)
+    // Muted dusty lavender & soft cornflower-blue blossoms
     const isBlue = r1 > 0.52;
-    const petalCol = isBlue ? 'rgb(142,158,196)' : 'rgb(176,160,192)';
-    const petalR = 5.5 + r3 * 4;
+    const petalCol = isBlue ? 'rgb(142,162,204)' : 'rgb(184,162,200)';
+    const petalR = 3.8 + r3 * 2.2;
     const petals = 5;
     ctx.fillStyle = petalCol;
     for (let p = 0; p < petals; p++) {
       const a = (p / petals) * Math.PI * 2 + r2;
       ctx.beginPath();
-      ctx.ellipse(fx + Math.cos(a) * petalR, fy + Math.sin(a) * petalR * 0.85, petalR * 0.72, petalR * 0.48, a, 0, Math.PI * 2);
+      ctx.ellipse(fx + Math.cos(a) * petalR, fy + Math.sin(a) * petalR * 0.85, petalR * 0.74, petalR * 0.50, a, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = isBlue ? 'rgb(186,178,132)' : 'rgb(194,174,118)';
+    ctx.fillStyle = isBlue ? 'rgb(190,180,132)' : 'rgb(198,176,120)';
     ctx.beginPath();
-    ctx.arc(fx, fy, petalR * 0.42, 0, Math.PI * 2);
+    ctx.arc(fx, fy, petalR * 0.48, 0, Math.PI * 2);
     ctx.fill();
   }
   const { canvas, ctx: outCtx } = makeCanvas(out, out);
@@ -1552,32 +1582,35 @@ function buildWildflowerCoolTexture(): THREE.CanvasTexture {
   return makeNearestTexture(canvas, false, true);
 }
 
-/** Muted dry straw/ochre grass tuft for open meadows, dry heath, rock edges, and alpine benches. */
+/** Crisp 32x32 warm olive-sage meadow grass tuft (no harsh burnt-brown blobs). */
 function buildDryTuftTexture(): THREE.CanvasTexture {
-  const out = 64;
+  const out = 32;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
+  ctx.fillStyle = 'rgb(64,104,38)';
+  ctx.fillRect(Math.round(w * 0.12), Math.round(h * 0.82), Math.round(w * 0.76), Math.round(h * 0.18));
   for (let i = 0; i < 30; i++) {
     const r1 = hash1D(i * 17, 3511);
     const r2 = hash1D(i * 37, 3529);
-    const x0 = w * (0.14 + r1 * 0.72);
-    const lean = (r2 - 0.5) * w * 0.48;
-    const tipY = h * (0.20 + Math.abs(r2 - 0.5) * 0.65);
+    const x0 = w * (0.10 + (i / 29) * 0.80 + (r1 - 0.5) * 0.08);
+    const lean = (r2 - 0.5) * w * 0.40;
+    const tipY = h * (0.20 + Math.abs(r2 - 0.5) * 0.52);
+    const bw = 4.5 + r1 * 2.5;
     ctx.fillStyle =
-      r1 > 0.74
-        ? 'rgb(114,116,60)'
-        : r1 > 0.38
-          ? 'rgb(88,96,46)'
-          : 'rgb(62,78,36)';
+      r1 > 0.70
+        ? 'rgb(148,186,66)'
+        : r1 > 0.36
+          ? 'rgb(106,146,52)'
+          : 'rgb(68,112,40)';
     ctx.beginPath();
-    ctx.moveTo(x0 - 8, h);
+    ctx.moveTo(x0 - bw, h);
     ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.58, x0 + lean, tipY);
-    ctx.quadraticCurveTo(x0 + lean * 0.35 + 7, h * 0.62, x0 + 8, h);
+    ctx.quadraticCurveTo(x0 + lean * 0.35 + bw * 0.8, h * 0.62, x0 + bw, h);
     ctx.closePath();
     ctx.fill();
   }
-  return downscaleAlphaCut(hi, out, out);
+  return downscaleAlphaCut(hi, out, out, true, false, WOOD_PALETTE, null, MEADOW_GRASS_PALETTE);
 }
 
 /** Small muted mossy fieldstone card for meadows, forest edges, and rocky slopes. */
@@ -3481,27 +3514,34 @@ function buildFernShadeTexture(): THREE.CanvasTexture {
   return downsampleAlphaCutout(hi, out, out);
 }
 
-/** Broader drooping woodland grass & sedge blades. */
+/** Broader drooping woodland & meadow grass blades (low-res 32x32 crisp PS1 texture). */
 function buildBroadGrassTexture(): THREE.CanvasTexture {
-  const out = 64;
+  const out = 32;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  for (let i = 0; i < 18; i++) {
+  ctx.fillStyle = 'rgb(38,88,32)';
+  ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
+  for (let i = 0; i < 24; i++) {
     const r1 = hash1D(i * 19, 6311);
     const r2 = hash1D(i * 37, 6323);
-    const bx = w * (0.14 + (i / 17) * 0.72 + (r1 - 0.5) * 0.08);
-    const lean = (i / 17 - 0.5) * 1.45 + (r2 - 0.5) * 0.45;
-    const tipX = Math.max(8, Math.min(w - 8, bx + lean * w * 0.28));
+    const bx = w * (0.08 + (i / 23) * 0.84 + (r1 - 0.5) * 0.07);
+    const lean = (i / 23 - 0.5) * 1.35 + (r2 - 0.5) * 0.40;
+    const tipX = Math.max(4, Math.min(w - 4, bx + lean * w * 0.28));
     const tipY = h * (0.14 + r2 * 0.34);
     const midX = (bx + tipX) * 0.5;
     const midY = h * (0.48 + r1 * 0.14);
-    const bw = 11 + r1 * 5;
-    ctx.fillStyle = r2 > 0.78 ? 'rgb(88,108,42)' : r2 > 0.38 ? 'rgb(62,84,34)' : 'rgb(42,62,28)';
+    const bw = 7 + r1 * 3.5;
+    ctx.fillStyle =
+      r2 > 0.68
+        ? 'rgb(134,190,58)'
+        : r2 > 0.32
+          ? 'rgb(72,138,44)'
+          : 'rgb(40,92,34)';
     ctx.beginPath();
     ctx.moveTo(bx - bw * 0.5, h);
     ctx.quadraticCurveTo(midX - bw * 0.22, midY, tipX, tipY);
-    ctx.quadraticCurveTo(midX + bw * 0.38, midY + 4, bx + bw * 0.5, h);
+    ctx.quadraticCurveTo(midX + bw * 0.38, midY + 2, bx + bw * 0.5, h);
     ctx.closePath();
     ctx.fill();
   }

@@ -1710,6 +1710,13 @@ function renderWorldFrame(dtSim: number): void {
     CONFIG.ENABLE_CLOUDS && CONFIG.ENABLE_CLOUD_SHADOWS && world.sky.getCloudQualityConfig().shadowEnabled
       ? 1.0
       : 0.0;
+  world.vegetation.setCloudShadowState(
+    sharedUniforms.uCloudShadowTex.value,
+    sharedUniforms.uCloudShadowOffset.value,
+    sharedUniforms.uCloudShadowScale.value,
+    sharedUniforms.uCloudCoverage.value,
+    sharedUniforms.uCloudShadowsOn.value,
+  );
 
   // Blinding full-screen cloud whiteout disabled so visibility stays crisp when inside a cloud
   post.setCloudWhiteout(0, cloudLight.lit.r, cloudLight.lit.g, cloudLight.lit.b);

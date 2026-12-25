@@ -78,6 +78,21 @@ export const TREE_FOLIAGE_PALETTE: ReadonlyArray<RGB> = [
   [82, 96, 42], // rare yellow-green accent
 ];
 
+/**
+ * Crisp retro PS1 meadow grass palette (deep emerald shadows -> sunlit lime tips)
+ * so grass blades match the lush meadow terrain instead of crushing to muddy olive.
+ */
+export const MEADOW_GRASS_PALETTE: ReadonlyArray<RGB> = [
+  [34, 78, 30], // deep emerald base shadow
+  [46, 102, 36], // rich shaded meadow green
+  [60, 128, 42], // lush mid-emerald
+  [78, 152, 48], // vibrant fresh meadow green
+  [104, 174, 52], // sunlit grass green
+  [132, 194, 60], // bright lime blade highlight
+  [158, 208, 72], // sparse sunlit yellow-lime tip
+  [68, 114, 40], // subtle olive-green depth blade
+];
+
 export const STONE_PALETTE: ReadonlyArray<RGB> = [
   [30, 33, 36],
   [46, 50, 54],
