@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { hash1D, hash2D, tileableNoise2D } from '../core/noise';
 import { MEADOW_GRASS_PALETTE, TREE_FOLIAGE_PALETTE, WOOD_PALETTE, type RGB } from '../style/palettes';
 import { ditherBufferToPalette } from '../style/dither';
-import { makeCanvas, makeMipmappedTextureFromCanvas, makeMipmappedTextureFromRgba, makeNearestTexture } from './texUtils';
+import { makeCanvas, makeMipmappedTextureFromCanvas, makeMipmappedTextureFromRgba, makeNearestTexture, resampleCanvasNearest, STANDARD_TEX_H, STANDARD_TEX_W } from './texUtils';
 import { speciesCrownBaseFrac } from '../terrain/bakedTrees';
 import {
   SPECIES_ALDER,
@@ -67,8 +67,8 @@ export const BILLBOARD_CELL_H = 96;
 export const IMPOSTOR_ATLAS_COLS = 4;
 export const IMPOSTOR_SNOW_ROW_OFFSET = 4;
 export const IMPOSTOR_ATLAS_ROWS = 8;
-export const IMPOSTOR_CELL_W = 128;
-export const IMPOSTOR_CELL_H = 80;
+export const IMPOSTOR_CELL_W = 64;
+export const IMPOSTOR_CELL_H = 96;
 
 export interface FoliageTextureSet {
   conifer: THREE.Texture;
@@ -792,7 +792,7 @@ function buildGrassTuftTexture(): THREE.CanvasTexture {
   const w = hi.width;
   const h = hi.height;
   // Dense dark mossy base cushion so tufts blend cleanly into ground turf
-  ctx.fillStyle = 'rgb(30,54,24)';
+  ctx.fillStyle = 'rgb(24,42,18)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.80), Math.round(w * 0.84), Math.round(h * 0.20));
   for (let i = 0; i < 38; i++) {
     const r1 = hash1D(i * 19, 1511);
@@ -803,10 +803,10 @@ function buildGrassTuftTexture(): THREE.CanvasTexture {
     const bw = 5 + r1 * 3;
     ctx.fillStyle =
       r1 > 0.72
-        ? 'rgb(84,122,50)'
+        ? 'rgb(66,90,42)'
         : r1 > 0.34
-          ? 'rgb(56,94,38)'
-          : 'rgb(34,62,28)';
+          ? 'rgb(44,68,30)'
+          : 'rgb(26,46,20)';
     ctx.beginPath();
     ctx.moveTo(x0 - bw, h);
     ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.58, x0 + lean, tipY);
@@ -1495,7 +1495,7 @@ function buildTallGrassTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  ctx.fillStyle = 'rgb(28,52,24)';
+  ctx.fillStyle = 'rgb(22,40,18)';
   ctx.fillRect(Math.round(w * 0.06), Math.round(h * 0.74), Math.round(w * 0.88), Math.round(h * 0.26));
   for (let i = 0; i < 42; i++) {
     const r1 = hash1D(i * 23, 2819);
@@ -1506,10 +1506,10 @@ function buildTallGrassTexture(): THREE.CanvasTexture {
     const bw = 4.5 + r1 * 2.8;
     ctx.fillStyle =
       r1 > 0.68
-        ? 'rgb(88,126,52)'
+        ? 'rgb(68,92,42)'
         : r1 > 0.30
-          ? 'rgb(58,96,40)'
-          : 'rgb(34,62,28)';
+          ? 'rgb(46,70,30)'
+          : 'rgb(26,46,20)';
     ctx.beginPath();
     ctx.moveTo(x0 - bw, h);
     ctx.quadraticCurveTo(x0 + lean * 0.35, h * 0.46, x0 + lean, tipY);
@@ -1527,7 +1527,7 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
   const w = hi.width;
   const h = hi.height;
   // Muted natural meadow grass stems backing the blossoms
-  ctx.fillStyle = 'rgb(30,56,24)';
+  ctx.fillStyle = 'rgb(24,42,18)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
   for (let i = 0; i < 30; i++) {
     const r1 = hash1D(i * 19, 3109);
@@ -1535,7 +1535,7 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
     const x0 = w * (0.06 + (i / 29) * 0.88);
     const lean = (r2 - 0.5) * w * 0.32;
     const tipY = h * (0.26 + (1 - r2) * 0.34);
-    ctx.fillStyle = r1 > 0.68 ? 'rgb(80,116,48)' : r1 > 0.30 ? 'rgb(54,90,38)' : 'rgb(34,60,28)';
+    ctx.fillStyle = r1 > 0.68 ? 'rgb(62,86,40)' : r1 > 0.30 ? 'rgb(42,66,28)' : 'rgb(26,46,20)';
     ctx.beginPath();
     ctx.moveTo(x0 - 4.5, h);
     ctx.quadraticCurveTo(x0 + lean * 0.4, h * 0.62, x0 + lean, tipY);
@@ -1552,7 +1552,7 @@ function buildWildflowerTexture(): THREE.CanvasTexture {
     const x0 = w * (0.14 + r1 * 0.72);
     const fx = x0 + (r2 - 0.5) * 16;
     const fy = h * (0.16 + r3 * 0.44);
-    ctx.strokeStyle = 'rgb(52,84,34)';
+    ctx.strokeStyle = 'rgb(40,64,26)';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x0, h);
@@ -3630,7 +3630,7 @@ function buildBroadGrassTexture(): THREE.CanvasTexture {
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  ctx.fillStyle = 'rgb(30,54,24)';
+  ctx.fillStyle = 'rgb(24,42,18)';
   ctx.fillRect(Math.round(w * 0.08), Math.round(h * 0.78), Math.round(w * 0.84), Math.round(h * 0.22));
   for (let i = 0; i < 24; i++) {
     const r1 = hash1D(i * 19, 6311);
@@ -3644,10 +3644,10 @@ function buildBroadGrassTexture(): THREE.CanvasTexture {
     const bw = 7 + r1 * 3.5;
     ctx.fillStyle =
       r2 > 0.68
-        ? 'rgb(82,118,48)'
+        ? 'rgb(64,88,40)'
         : r2 > 0.32
-          ? 'rgb(54,90,38)'
-          : 'rgb(34,60,28)';
+          ? 'rgb(42,66,28)'
+          : 'rgb(26,46,20)';
     ctx.beginPath();
     ctx.moveTo(bx - bw * 0.5, h);
     ctx.quadraticCurveTo(midX - bw * 0.22, midY, tipX, tipY);
@@ -4665,7 +4665,8 @@ export function createFoliageTextures(): FoliageTextureSet {
   const impostorAtlas = buildImpostorAtlasTexture();
 
   const toMipTree = (src: THREE.CanvasTexture, mipContrastSoften: number): THREE.Texture => {
-    const tex = makeMipmappedTextureFromCanvas(src.image as HTMLCanvasElement, {
+    const stdCanvas = resampleCanvasNearest(src.image as HTMLCanvasElement, STANDARD_TEX_W, STANDARD_TEX_H);
+    const tex = makeMipmappedTextureFromCanvas(stdCanvas, {
       alphaTest: 0.45,
       maxLevels: 5,
       dilatePasses: 3,

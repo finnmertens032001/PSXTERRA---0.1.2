@@ -48,6 +48,7 @@ import {
 } from '../world/forestField';
 import {
   bakeTreesForMap,
+  buildImpostorBlocksForCell,
   computeMapTreeSeed,
   decodeBakedTree,
   isBroadleafLikeSpecies,
@@ -61,6 +62,7 @@ import { computeMapEcology, FOREST_WEIGHT_COUNT } from '../world/biomeEcology';
 import { lookupClimateWeights } from '../world/climate';
 import { BIOME_FOREST, BIOME_GRASS, BIOME_SOIL } from '../terrain/mapTypes';
 import { BILLBOARD_ATLAS_ROWS, BILLBOARD_SNOW_ROW_OFFSET } from '../textures/foliage';
+import { MEADOW_GRASS_PALETTE } from '../style/palettes';
 
 const SPECIES_CODES = {
   conifer: SPECIES_CONIFER,
@@ -504,11 +506,12 @@ describe('Regional Ecological Identity & Tree Ecosystem Refinement', () => {
     }
   });
 
-  it('enforces strict 32x32 retro pixel-art texture sizing and crossed-plane rendering', () => {
+  it('enforces crisp native 64x96 retro pixel-art texture sizing and crossed-plane rendering', () => {
     const texSrc = fs.readFileSync(path.resolve('src/textures/regionalFoliage.ts'), 'utf8');
-    expect(texSrc).toMatch(/const TEX_SIZE = 32\b/);
-    expect(texSrc).toMatch(/NearestFilter/);
-    expect(texSrc).not.toMatch(/\b(256|512|1024|2048)\b/);
+    expect(texSrc).toContain('const OUT_W = STANDARD_TEX_W;');
+    expect(texSrc).toContain('const OUT_H = STANDARD_TEX_H;');
+    expect(texSrc).toContain('const SS = 4;');
+    expect(texSrc).toContain('makeNearestTexture(canvas, false, true, { keepSize: true })');
     expect(texSrc).not.toMatch(/MeshStandardMaterial|MeshPhysicalMaterial|roughnessMap|normalMap/);
 
     const rendererSrc = fs.readFileSync(path.resolve('src/world/bakedTreeRenderer.ts'), 'utf8');
@@ -518,5 +521,85 @@ describe('Regional Ecological Identity & Tree Ecosystem Refinement', () => {
     expect(rendererSrc).toContain('this.t1WesternRedcedars = this.createBucket(this.cardGeo,');
     expect(rendererSrc).toContain('this.t1RedAlders = this.createBucket(this.cardGeo,');
     expect(rendererSrc).toContain('this.t1SiberianSpruces = this.createBucket(this.cardGeo,');
+
+    // No regular horizontal modulo zebra-striping left in regional foliage builders
+    expect(texSrc).not.toMatch(/\by\s*%\s*[234]\s*===\s*0\b/);
+    expect(texSrc).toContain('paintFeatheryTier');
+    expect(texSrc).toContain('paintBarkTrunk');
+  });
+
+  it('verifies all 7 ecological test coordinates and preserves regional species on impostor blocks', () => {
+    const forks = computeRegionalEcologyProfile(47.95, -124.385);
+    const hoh = computeRegionalEcologyProfile(47.86, -123.934);
+    const rovaniemi = computeRegionalEcologyProfile(66.5039, 25.7294);
+    const bukk = computeRegionalEcologyProfile(48.1, 20.45);
+    const smoky = computeRegionalEcologyProfile(35.6118, -83.4895);
+    const yakushima = computeRegionalEcologyProfile(30.358, 130.528);
+    const engadin = computeRegionalEcologyProfile(46.5, 9.9);
+
+    expect(forks.dominantId).toBe('pacific_northwest');
+    expect(hoh.dominantId).toBe('pacific_northwest');
+    expect(rovaniemi.dominantId).toBe('boreal_taiga');
+    expect(rovaniemi.eurasianBoreal01).toBe(0); // Siberian spruce starts east of 42°E
+    expect(bukk.dominantId).toBe('central_european_mixed');
+    expect(smoky.dominantId).toBe('temperate_default');
+    expect(yakushima.dominantId).toBe('temperate_default');
+    expect(evaluateRegionalEcologyAt(engadin, 0.55, 0.55).alpineSubalpine).toBeGreaterThan(0.7);
+
+    // High-elevation Great Smoky Mountains fixture transitions smoothly without forcing foreign PNW species
+    const smokyHigh = makeRegionalForestFixture({
+      lat: 35.6118,
+      lon: -83.4895,
+      baseElevM: 420,
+      ridgeBoostM: 180,
+      treeLineM: 650,
+    });
+    expect(smokyHigh.speciesCounts.get(SPECIES_DOUGLAS_FIR) ?? 0).toBe(0);
+    expect(smokyHigh.speciesCounts.get(SPECIES_SIBERIAN_SPRUCE) ?? 0).toBe(0);
+
+    // Regional impostor blocks preserve dominant regional species instead of collapsing to generic SPECIES_CONIFER
+    const forksFixture = makeRegionalForestFixture({ lat: 47.95, lon: -124.385, baseElevM: 110, sizeM: 128, gridSize: 33 });
+    const seed = computeMapTreeSeed(47.95, -124.385);
+    let regionalImpostorBlocks = 0;
+    for (const cell of forksFixture.baked.cells) {
+      const blocks = buildImpostorBlocksForCell(cell, forksFixture.baked.cellSizeM, seed, () => 110, new Set());
+      for (const b of blocks) {
+        if (isRegionalSpecies(b.species)) regionalImpostorBlocks++;
+      }
+    }
+    expect(regionalImpostorBlocks).toBeGreaterThan(0);
+  });
+
+  it('mutes excessively bright grass across palette, textures, shader, and vegetation AO', () => {
+    for (const [r, g, b] of MEADOW_GRASS_PALETTE) {
+      expect(r).toBeLessThanOrEqual(72);
+      expect(g).toBeLessThanOrEqual(96);
+      expect(b).toBeLessThanOrEqual(46);
+    }
+
+    const shaderSrc = fs.readFileSync(path.resolve('src/terrain/biomeTerrainShader.ts'), 'utf8');
+    expect(shaderSrc).not.toContain('vec3(1.18, 1.22, 0.76)');
+    expect(shaderSrc).not.toContain('vec3(0.76, 0.78, 0.22)');
+    expect(shaderSrc).not.toContain('vec3(0.76, 1.18, 0.58)');
+
+    const vegSrc = fs.readFileSync(path.resolve('src/world/vegetation.ts'), 'utf8');
+    expect(vegSrc).toContain('mix(0.48, 0.84, smoothstep(0.0, 0.85, vVegLocalV))');
+    expect(vegSrc).toContain('const b = 0.68 + n * 0.16;');
+    expect(vegSrc).toContain('const baseB = 0.68 + tn * 0.16;');
+  });
+
+  it('keeps fast-travel streaming queues bounded and uses reusable scratch pools', () => {
+    const rendererSrc = fs.readFileSync(path.resolve('src/world/bakedTreeRenderer.ts'), 'utf8');
+    expect(rendererSrc).toContain('private readonly cellScratch =');
+    expect(rendererSrc).toContain('private packScratch:');
+    expect(rendererSrc).toContain('if (built >= 1 && now - t0 >= budgetMs) break;');
+    expect(rendererSrc).toContain('const buildBudgetMs = this.playerSpeedMps > 20 ? 2.6 : 4.2;');
+
+    const vegSrc = fs.readFileSync(path.resolve('src/world/vegetation.ts'), 'utf8');
+    expect(vegSrc).toContain('this.farGrassQueuedKeys.delete(item.key);');
+    expect(vegSrc).toContain('this.buildQueuedKeys.delete(item.key);');
+    expect(vegSrc).toContain('private visibleNearScratch:');
+    expect(vegSrc).toContain('private visibleFarScratch:');
+    expect(vegSrc).toContain('const isFast = this.playerSpeedMps > 20;');
   });
 });

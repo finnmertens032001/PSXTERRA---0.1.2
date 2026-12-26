@@ -83,14 +83,14 @@ export const TREE_FOLIAGE_PALETTE: ReadonlyArray<RGB> = [
  * matched to the terrain turf so 3D grass tufts blend seamlessly in both meadows and shaded forests.
  */
 export const MEADOW_GRASS_PALETTE: ReadonlyArray<RGB> = [
-  [28, 48, 24], // deep grounded shadow base
-  [36, 64, 28], // rich shaded meadow green
-  [44, 78, 34], // muted mid-emerald
-  [54, 92, 38], // natural meadow green
-  [66, 108, 44], // soft sunlit blade green
-  [80, 120, 48], // warm muted blade highlight
-  [94, 132, 56], // sparse sunlit tip (never neon)
-  [52, 82, 36], // subtle olive-green depth blade
+  [22, 36, 18], // deep grounded shadow base
+  [28, 46, 22], // rich shaded meadow green
+  [34, 56, 26], // muted mid-emerald
+  [42, 66, 30], // natural meadow green
+  [50, 76, 34], // soft sunlit blade green
+  [58, 84, 38], // warm muted blade highlight
+  [68, 92, 42], // sparse sunlit tip (never neon)
+  [40, 62, 28], // subtle olive-green depth blade
 ];
 
 export const STONE_PALETTE: ReadonlyArray<RGB> = [

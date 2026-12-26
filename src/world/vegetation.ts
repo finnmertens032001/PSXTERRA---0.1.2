@@ -1133,7 +1133,7 @@ function makeFoliageBandMaterial(
           isGroundCard
             ? `
         // Ground-contact AO at blade base & muted natural lift toward blade tips (matches ground turf)
-        diffuseColor.rgb *= mix(0.58, 0.96, smoothstep(0.0, 0.85, vVegLocalV));
+        diffuseColor.rgb *= mix(0.48, 0.84, smoothstep(0.0, 0.85, vVegLocalV));
         // Snowline frosting on grass, wildflowers, ferns & shrubs (heavier on blade tips)
         if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 105.0) {
           float _sElev = smoothstep(uSnowLineM - 95.0, uSnowLineM + 85.0, vVegWorldPos.y);
@@ -1581,6 +1581,12 @@ export class VegetationSystem {
   private packDirty = true;
   private lastPackedCellSig = '';
   private activeCounts: VegetationCounts = { nearTrees: 0, midClumps: 0, undergrowth: 0 };
+  private lastPlayerX = Infinity;
+  private lastPlayerZ = Infinity;
+  private lastMoveTime = -1;
+  private playerSpeedMps = 0;
+  private visibleNearScratch: Array<{ cell: CachedCell; distSq: number }> = [];
+  private visibleFarScratch: Array<{ cell: FarGrassCell; distSq: number }> = [];
 
   constructor(
     scene: THREE.Scene,
@@ -2463,7 +2469,7 @@ export class VegetationSystem {
 
     const pushTint = (arr: number[], inst: ForestInstance, warmShift = 0): void => {
       const n = hash2D(Math.round(inst.wx * 3), Math.round(inst.wz * 3), 9923);
-      const b = 0.86 + n * 0.20;
+      const b = 0.68 + n * 0.16;
       let r = b + warmShift * 0.08 + (n - 0.5) * 0.05;
       let g = b + (0.5 - n) * 0.04;
       let bl = b - warmShift * 0.06;
@@ -3172,7 +3178,7 @@ export class VegetationSystem {
 
         // Soft tint matching close-up turf/grass palette
         const tn = hash2D(Math.round(wx * 0.5), Math.round(wz * 0.5), 9923);
-        const baseB = 0.86 + tn * 0.18;
+        const baseB = 0.68 + tn * 0.16;
         const warmShift = isFlower ? 0.3 : 0;
         let r = baseB + warmShift * 0.08;
         let g = baseB;
@@ -3234,6 +3240,23 @@ export class VegetationSystem {
       }
     }
 
+    // Prune out-of-range queued cells and refresh priorities relative to current position
+    const keepSq = keepR * keepR;
+    let farWrite = 0;
+    for (let i = 0; i < this.farGrassQueue.length; i++) {
+      const item = this.farGrassQueue[i];
+      const cx = (item.cellX + 0.5) * FAR_GRASS_CELL_M;
+      const cz = (item.cellZ + 0.5) * FAR_GRASS_CELL_M;
+      const dSq = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+      if (dSq > keepSq) {
+        this.farGrassQueuedKeys.delete(item.key);
+        continue;
+      }
+      item.distSq = dSq;
+      this.farGrassQueue[farWrite++] = item;
+    }
+    this.farGrassQueue.length = farWrite;
+
     const gx0 = Math.floor((px - farR) / FAR_GRASS_CELL_M);
     const gx1 = Math.floor((px + farR) / FAR_GRASS_CELL_M);
     const gz0 = Math.floor((pz - farR) / FAR_GRASS_CELL_M);
@@ -3280,7 +3303,8 @@ export class VegetationSystem {
     const minDist = Math.max(0, this.getEffectiveGroundRadius() * 0.42 - FAR_GRASS_CELL_M * 0.75);
     const maxSq = (farR + FAR_GRASS_CELL_M * 0.85) ** 2;
 
-    const visible: Array<{ cell: FarGrassCell; distSq: number }> = [];
+    const visible = this.visibleFarScratch;
+    visible.length = 0;
     for (const c of this.farGrassCells.values()) {
       const dx = c.cx - px;
       const dz = c.cz - pz;
@@ -3326,6 +3350,23 @@ export class VegetationSystem {
         this.packDirty = true;
       }
     }
+
+    // Prune out-of-range queued cells and refresh priorities relative to current position
+    const keepSq = keepR * keepR;
+    let nearWrite = 0;
+    for (let i = 0; i < this.buildQueue.length; i++) {
+      const item = this.buildQueue[i];
+      const cx = (item.cellX + 0.5) * NEAR_CELL_M;
+      const cz = (item.cellZ + 0.5) * NEAR_CELL_M;
+      const dSq = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+      if (dSq > keepSq) {
+        this.buildQueuedKeys.delete(item.key);
+        continue;
+      }
+      item.distSq = dSq;
+      this.buildQueue[nearWrite++] = item;
+    }
+    this.buildQueue.length = nearWrite;
 
     const gx0 = Math.floor((px - streamR) / NEAR_CELL_M);
     const gx1 = Math.floor((px + streamR) / NEAR_CELL_M);
@@ -3419,7 +3460,8 @@ export class VegetationSystem {
     const maxNearTrees = this.cfg.MAX_NEAR_TREES;
 
     // Order near cells nearest-first so instance cap keeps the closest canopy & ground cover crisp
-    const visibleNear: Array<{ cell: CachedCell; distSq: number }> = [];
+    const visibleNear = this.visibleNearScratch;
+    visibleNear.length = 0;
     for (const c of this.nearCells.values()) {
       const dx = c.cx - px;
       const dz = c.cz - pz;
@@ -3677,9 +3719,20 @@ export class VegetationSystem {
 
     const px = playerPos.x;
     const pz = playerPos.z;
+    if (this.lastMoveTime >= 0 && Number.isFinite(this.lastPlayerX)) {
+      const dt = elapsed - this.lastMoveTime;
+      if (dt > 0.001 && dt < 1.0) {
+        const instSpeed = Math.hypot(px - this.lastPlayerX, pz - this.lastPlayerZ) / dt;
+        this.playerSpeedMps = this.playerSpeedMps * 0.72 + instSpeed * 0.28;
+      }
+    }
+    this.lastMoveTime = elapsed;
+    this.lastPlayerX = px;
+    this.lastPlayerZ = pz;
+
     const needScan =
       !Number.isFinite(this.lastScanX) ||
-      Math.hypot(px - this.lastScanX, pz - this.lastScanZ) > 20 ||
+      Math.hypot(px - this.lastScanX, pz - this.lastScanZ) > 28 ||
       (this.buildQueue.length === 0 && elapsed - this.lastScanTime > 1.2);
     if (needScan) {
       this.scanNeededCells(px, pz);
@@ -3689,14 +3742,15 @@ export class VegetationSystem {
       this.lastScanTime = elapsed;
     }
 
-    this.pumpCellBuilds(4.5);
-    this.pumpFarGrassBuilds(2.2);
+    const isFast = this.playerSpeedMps > 20;
+    this.pumpCellBuilds(isFast ? 2.4 : 3.6);
+    this.pumpFarGrassBuilds(isFast ? 1.2 : 1.8);
 
     const yaw = camera.rotation.y;
     const pitch = camera.rotation.x;
     const camMoved = !Number.isFinite(this.lastPackX) ? Infinity : Math.hypot(px - this.lastPackX, pz - this.lastPackZ);
     const camTurned = Math.abs(yaw - this.lastPackYaw) + Math.abs(pitch - this.lastPackPitch);
-    if (this.packDirty || this.farPackDirty || camMoved > 1.5 || camTurned > 0.03) {
+    if (this.packDirty || this.farPackDirty || camMoved > 4.0 || camTurned > 0.05) {
       this.packVisibleInstances(camera, px, pz, this.packDirty);
       this.packVisibleFarGrass(px, pz, this.farPackDirty);
       this.packDirty = false;

@@ -14,7 +14,7 @@ import { clamp } from '../core/math';
 import { hash2D } from '../core/noise';
 import { bayerThreshold } from '../style/dither';
 import { RUST_METAL_PALETTE, WOOD_PALETTE } from '../style/palettes';
-import { finalizePixelTexture, makeCanvas, makeNearestTexture } from '../textures/texUtils';
+import { finalizePixelTexture, makeCanvas, makeNearestTexture, resampleHorizontalStripNearest, STANDARD_TEX_H, STANDARD_TEX_W } from '../textures/texUtils';
 
 /** Warm balanced amber-orange torch palette (preserves ground, grass, bark, and snow hues). */
 export const TORCH_COLOR_BASE = 0xffce8e;
@@ -138,7 +138,8 @@ export function buildFlameSpriteSheet(): THREE.CanvasTexture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  const tex = makeNearestTexture(canvas, false, true);
+  const stdStrip = resampleHorizontalStripNearest(canvas, frames, STANDARD_TEX_W, STANDARD_TEX_H);
+  const tex = makeNearestTexture(stdStrip, false, true, { keepSize: true });
   tex.repeat.set(1 / frames, 1);
   return tex;
 }

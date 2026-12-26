@@ -10,7 +10,7 @@
  *   - elephantGrass        — tall dense broad-bladed arching grass for damp hollows
  *   - bleachedBranch       — sun-bleached bone-pale dead branch cluster on the ground
  *   - graniteOutcrop       — rare stacked/rounded weathered pale-grey granite kopje boulders
- *  Tileable Ground Variant Atlas (3 low-res 64x64 PS1 tileable variants packed horizontally 192x64):
+ *  Tileable Ground Variant Atlas (3 low-res 64x96 PS1 tileable variants packed horizontally 192x96):
  *   - Tile 0: rust-red laterite soil with ironstone grit
  *   - Tile 1: sandy tan soil with warm ochre pebbles
  *   - Tile 2: dark cracked mud with desiccated polygon cracks
@@ -21,7 +21,12 @@
 import * as THREE from 'three';
 import { hash1D, tileableNoise2D } from '../core/noise';
 import { type RGB } from '../style/palettes';
-import { makeCanvas } from './texUtils';
+import {
+  makeCanvas,
+  resampleHorizontalStripNearest,
+  STANDARD_TEX_H,
+  STANDARD_TEX_W,
+} from './texUtils';
 import {
   downscaleAlphaCut,
   paintOrganicBarkTrunk,
@@ -665,7 +670,8 @@ function buildSavannaGroundVariantsTexture(): THREE.CanvasTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  const tex = new THREE.CanvasTexture(canvas);
+  const stdStrip = resampleHorizontalStripNearest(canvas, 3, STANDARD_TEX_W, STANDARD_TEX_H);
+  const tex = new THREE.CanvasTexture(stdStrip);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;

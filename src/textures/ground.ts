@@ -178,11 +178,11 @@ function buildForestFloorTexture(size = 128): THREE.CanvasTexture {
       let g: number;
       let b: number;
       if (isMoss) {
-        // Rich damp woodland moss (deep forest to vibrant muted olive-emerald)
+        // Muted damp woodland moss harmonized with olive-sage meadow grass
         const mLit = mossEdge * 0.65 + grain * 0.35;
-        r = 32 + mLit * 28 + humus * 8;
-        g = 68 + mLit * 52 + humus * 14;
-        b = 20 + mLit * 14;
+        r = 36 + mLit * 26 + humus * 8;
+        g = 56 + mLit * 34 + humus * 10;
+        b = 24 + mLit * 12;
       } else if (isLeafBed) {
         // Distinct warm russet-brown leaf & needle humus mat
         const lVar = soilMed * 0.6 + grain * 0.4;

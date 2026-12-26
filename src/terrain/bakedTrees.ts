@@ -868,7 +868,7 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       const cellAltRatio = clamp(cellElevPre / Math.max(120, treeLineM), 0, 1.2);
       if (
         regionalIdentity &&
-        regionalIdentity.dominantId !== 'temperate_default' &&
+        (regionalIdentity.dominantId !== 'temperate_default' || cellAltRatio > 0.30) &&
         !insideGladeRing &&
         !inMtnConiferStand &&
         !isMediterraneanSpecies(instSpecies) &&
@@ -1349,6 +1349,8 @@ export function buildImpostorBlocksForCell(
       repSpecies = a.dominantSpecies;
     } else if (a.warmOrMedW > 0 && a.dominantWarmSpecies !== SPECIES_NONE) {
       repSpecies = a.dominantWarmSpecies;
+    } else if (isRegionalSpecies(a.dominantSpecies)) {
+      repSpecies = a.dominantSpecies;
     } else if (a.mtnConiferW >= a.coniferW * 0.55 && a.mtnConiferW >= a.broadW * 1.2 && a.mtnConiferW >= a.mixedW) {
       repSpecies = SPECIES_MTN_SPRUCE_NARROW;
     } else if (a.coniferW >= a.broadW * 1.35 && a.coniferW >= a.mixedW) {

@@ -16,7 +16,7 @@ export interface GroundBiomePreset {
 }
 
 export const GROUND_BIOME_PRESETS: Record<GroundBiomeId, GroundBiomePreset> = {
-  grass: { baseRgb: [46, 108, 42], accentRgb: [132, 194, 58], seed: 11, speckleChance: 0.94 },
+  grass: { baseRgb: [44, 62, 32], accentRgb: [88, 106, 52], seed: 11, speckleChance: 0.94 },
   dirt: { baseRgb: [58, 46, 32], accentRgb: [96, 78, 52], seed: 31, speckleChance: 0.9 },
   mud: { baseRgb: [108, 102, 90], accentRgb: [176, 170, 154], seed: 77, speckleChance: 0.88 },
   gravel: { baseRgb: [108, 110, 108], accentRgb: [176, 174, 166], seed: 103, speckleChance: 0.72, useStonePalette: true },
@@ -26,8 +26,8 @@ export const GROUND_BIOME_PRESETS: Record<GroundBiomeId, GroundBiomePreset> = {
 };
 
 /**
- * Tileable pixel-art wind-swept meadow grass inspired by retro emerald/lime grass waves,
- * crisp vertical blade stippling, and sparse tiny white blossom/highlight flecks.
+ * Tileable earthy PS1 olive-sage meadow grass with organic turf mottling,
+ * muted grass-blade grain, and sparse soft wildflower flecks (never neon lime).
  */
 function sampleMeadowGrassPixel(
   x: number,
@@ -48,66 +48,75 @@ function sampleMeadowGrassPixel(
   const swellB = tileableNoise2D(u * 8 - warpB * 0.3, v * 8 + warpA * 0.3, 8, 8, 53);
   const macroWave = swellA * 0.64 + swellB * 0.36;
 
-  // Crisp grass-blade grain breaking up patch edges (pixel-art stipple)
+  // Crisp grass-blade grain & subtle warm moss/soil break-up
   const bladeCol = tileableNoise2D(u * 24, v * 12, 24, 12, 29);
   const bladeFine = hash2D(wx | 0, (wy | 0) >> 1, 47);
   const bladeTip = hash2D(wx | 0, wy | 0, 61);
   const clump = tileableNoise2D(u * 10, v * 10, 10, 10, 83);
+  const soilMottle = tileableNoise2D(u * 7 + 0.19, v * 7 + 0.43, 7, 7, 127);
 
-  // Softly stepped lush retro meadow shades (deep emerald -> sunlit yellow-lime)
+  // Earthy muted PS1 olive-sage shades matching the forest slope reference
   const raw = macroWave * 0.48 + clump * 0.22 + bladeCol * 0.16 + (bladeFine - 0.5) * 0.18;
   let r: number;
   let g: number;
   let b: number;
   if (raw < 0.26) {
-    // Rich emerald base
-    r = 46;
-    g = 104;
-    b = 38;
+    // Deep mossy shadow turf
+    r = 38;
+    g = 54;
+    b = 28;
   } else if (raw < 0.45) {
-    // Lush mid-emerald
-    r = 60;
-    g = 128;
-    b = 44;
+    // Muted woodland meadow green
+    r = 49;
+    g = 68;
+    b = 34;
   } else if (raw < 0.65) {
-    // Fresh meadow green
-    r = 80;
-    g = 152;
-    b = 48;
+    // Natural earthy olive-sage grass
+    r = 62;
+    g = 82;
+    b = 40;
   } else if (raw < 0.82) {
-    // Sunlit lime patch
-    r = 110;
-    g = 178;
-    b = 54;
+    // Soft sunlit sage-olive
+    r = 76;
+    g = 96;
+    b = 46;
   } else {
-    // Warm sunlit yellow-lime tips
-    r = 138;
-    g = 196;
-    b = 62;
+    // Warm dry-olive crest tips
+    r = 92;
+    g = 110;
+    b = 54;
+  }
+
+  // Subtle warm earthy humus/dry-blade patches so wide clearings never look like flat green paint
+  if (soilMottle > 0.72) {
+    const t = Math.min(0.45, (soilMottle - 0.72) * 1.6);
+    r = r + (74 - r) * t;
+    g = g + (68 - g) * t;
+    b = b + (40 - b) * t;
   }
 
   // Slight organic per-pixel modulation so adjacent pixels feel woven like blades
-  const grain = (bladeTip - 0.5) * 14;
-  r += grain * 0.6;
-  g += grain;
-  b += grain * 0.45;
+  const grain = (bladeTip - 0.5) * 12;
+  r += grain * 0.7;
+  g += grain * 0.9;
+  b += grain * 0.5;
 
-  // Sparse tiny crisp white blossom / dew highlight pixels along sunlit crests
+  // Sparse muted off-white daisy / pale dew flecks along sunlit crests
   const fleck = hash2D(wx | 0, wy | 0, 97);
-  if (fleck > 0.990 && raw > 0.58) {
-    r = 220;
-    g = 232;
-    b = 206;
-  } else if (fleck > 0.995 && raw > 0.34) {
-    r = 208;
-    g = 222;
-    b = 194;
+  if (fleck > 0.992 && raw > 0.60) {
+    r = 180;
+    g = 186;
+    b = 158;
+  } else if (fleck > 0.996 && raw > 0.36) {
+    r = 166;
+    g = 174;
+    b = 148;
   }
 
   return [
-    Math.max(24, Math.min(230, Math.round(r))),
-    Math.max(48, Math.min(238, Math.round(g))),
-    Math.max(22, Math.min(218, Math.round(b))),
+    Math.max(24, Math.min(198, Math.round(r))),
+    Math.max(36, Math.min(204, Math.round(g))),
+    Math.max(18, Math.min(176, Math.round(b))),
   ];
 }
 

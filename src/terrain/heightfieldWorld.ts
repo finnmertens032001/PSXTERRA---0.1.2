@@ -16,7 +16,7 @@ import { fbm2D, hash2D } from '../core/noise';
 import type { PsxSharedUniforms } from '../style/psxShaderChunks';
 import type { FoliageTextureSet } from '../textures/foliage';
 import type { GroundTextureSet } from '../textures/ground';
-import { makeMipmappedTextureFromRgba } from '../textures/texUtils';
+import { makeMipmappedTextureFromRgba, STANDARD_TEX_H, STANDARD_TEX_W } from '../textures/texUtils';
 import type { WaterTextureSet } from '../textures/water';
 import {
   estimateTreeLineM,
@@ -310,23 +310,24 @@ export class HeightfieldWorld {
     this.biomeBankTex.needsUpdate = true;
 
     if (!this.mainGroundAtlas) {
-      const tilePx = 128;
+      const tileW = STANDARD_TEX_W;
+      const tileH = STANDARD_TEX_H;
       const atlasCanvas = document.createElement('canvas');
-      atlasCanvas.width = tilePx * 2;
-      atlasCanvas.height = tilePx * 2;
+      atlasCanvas.width = tileW * 2;
+      atlasCanvas.height = tileH * 2;
       const ctx = atlasCanvas.getContext('2d')!;
       ctx.imageSmoothingEnabled = false;
       // Top row (flipY=true => v in [0.5, 1.0]): forestFloor=(0,0), grass=(1,0)
       // Bottom row (flipY=true => v in [0.0, 0.5]): rock=(0,1), dirt=(1,1)
-      ctx.drawImage(this.groundTex.forestFloor.image as CanvasImageSource, 0, 0, tilePx, tilePx);
-      ctx.drawImage(this.groundTex.grass.image as CanvasImageSource, tilePx, 0, tilePx, tilePx);
-      ctx.drawImage(this.groundTex.rock.image as CanvasImageSource, 0, tilePx, tilePx, tilePx);
-      ctx.drawImage(this.groundTex.dirt.image as CanvasImageSource, tilePx, tilePx, tilePx, tilePx);
-      const atlasImg = ctx.getImageData(0, 0, tilePx * 2, tilePx * 2);
-      this.mainGroundAtlas = makeMipmappedTextureFromRgba(atlasImg.data, tilePx * 2, tilePx * 2, {
+      ctx.drawImage(this.groundTex.forestFloor.image as CanvasImageSource, 0, 0, tileW, tileH);
+      ctx.drawImage(this.groundTex.grass.image as CanvasImageSource, tileW, 0, tileW, tileH);
+      ctx.drawImage(this.groundTex.rock.image as CanvasImageSource, 0, tileH, tileW, tileH);
+      ctx.drawImage(this.groundTex.dirt.image as CanvasImageSource, tileW, tileH, tileW, tileH);
+      const atlasImg = ctx.getImageData(0, 0, tileW * 2, tileH * 2);
+      this.mainGroundAtlas = makeMipmappedTextureFromRgba(atlasImg.data, tileW * 2, tileH * 2, {
         opaque: true,
-        cellWidth: tilePx,
-        cellHeight: tilePx,
+        cellWidth: tileW,
+        cellHeight: tileH,
         maxLevels: 5,
         mipContrastSoften: 0.14,
         repeat: false,
@@ -335,39 +336,39 @@ export class HeightfieldWorld {
     }
 
     if (!this.extraGroundAtlas) {
-      const tilePx = 128;
+      const tileW = STANDARD_TEX_W;
+      const tileH = STANDARD_TEX_H;
       const atlasCanvas = document.createElement('canvas');
-      atlasCanvas.width = tilePx * 4;
-      atlasCanvas.height = tilePx * 2;
+      atlasCanvas.width = tileW * 4;
+      atlasCanvas.height = tileH * 2;
       const ctx = atlasCanvas.getContext('2d')!;
       ctx.imageSmoothingEnabled = false;
       // Left 2x2 (u in [0.0, 0.5]):
       //   Top row (flipY=true => v in [0.5, 1.0]): sand=(0,0), gravel=(1,0)
       //   Bottom row (flipY=true => v in [0.0, 0.5]): mud=(0,1), snow=(1,1)
-      ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, 0, 0, tilePx, tilePx);
-      ctx.drawImage(this.groundTex.gravel.image as CanvasImageSource, tilePx, 0, tilePx, tilePx);
-      ctx.drawImage(this.groundTex.mud.image as CanvasImageSource, 0, tilePx, tilePx, tilePx);
-      ctx.drawImage(this.groundTex.snow.image as CanvasImageSource, tilePx, tilePx, tilePx, tilePx);
+      ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, 0, 0, tileW, tileH);
+      ctx.drawImage(this.groundTex.gravel.image as CanvasImageSource, tileW, 0, tileW, tileH);
+      ctx.drawImage(this.groundTex.mud.image as CanvasImageSource, 0, tileH, tileW, tileH);
+      ctx.drawImage(this.groundTex.snow.image as CanvasImageSource, tileW, tileH, tileW, tileH);
       // Right 2x2 (u in [0.5, 1.0]): African Savanna ground variants packed into the same sampler2D unit
       //   (2,0)=rust-red laterite, (3,0)=sandy tan soil, (2,1)=dark cracked mud, (3,1)=spare
       const savImg = this.foliageTex?.savannaGroundVariants?.image as CanvasImageSource | undefined;
       if (savImg) {
-        const srcTile = 64;
-        ctx.drawImage(savImg, 0, 0, srcTile, srcTile, tilePx * 2, 0, tilePx, tilePx);
-        ctx.drawImage(savImg, srcTile, 0, srcTile, srcTile, tilePx * 3, 0, tilePx, tilePx);
-        ctx.drawImage(savImg, srcTile * 2, 0, srcTile, srcTile, tilePx * 2, tilePx, tilePx, tilePx);
-        ctx.drawImage(savImg, srcTile, 0, srcTile, srcTile, tilePx * 3, tilePx, tilePx, tilePx);
+        ctx.drawImage(savImg, 0, 0, tileW, tileH, tileW * 2, 0, tileW, tileH);
+        ctx.drawImage(savImg, tileW, 0, tileW, tileH, tileW * 3, 0, tileW, tileH);
+        ctx.drawImage(savImg, tileW * 2, 0, tileW, tileH, tileW * 2, tileH, tileW, tileH);
+        ctx.drawImage(savImg, tileW, 0, tileW, tileH, tileW * 3, tileH, tileW, tileH);
       } else {
-        ctx.drawImage(this.groundTex.dirt.image as CanvasImageSource, tilePx * 2, 0, tilePx, tilePx);
-        ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, tilePx * 3, 0, tilePx, tilePx);
-        ctx.drawImage(this.groundTex.mud.image as CanvasImageSource, tilePx * 2, tilePx, tilePx, tilePx);
-        ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, tilePx * 3, tilePx, tilePx, tilePx);
+        ctx.drawImage(this.groundTex.dirt.image as CanvasImageSource, tileW * 2, 0, tileW, tileH);
+        ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, tileW * 3, 0, tileW, tileH);
+        ctx.drawImage(this.groundTex.mud.image as CanvasImageSource, tileW * 2, tileH, tileW, tileH);
+        ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, tileW * 3, tileH, tileW, tileH);
       }
-      const atlasImg = ctx.getImageData(0, 0, tilePx * 4, tilePx * 2);
-      this.extraGroundAtlas = makeMipmappedTextureFromRgba(atlasImg.data, tilePx * 4, tilePx * 2, {
+      const atlasImg = ctx.getImageData(0, 0, tileW * 4, tileH * 2);
+      this.extraGroundAtlas = makeMipmappedTextureFromRgba(atlasImg.data, tileW * 4, tileH * 2, {
         opaque: true,
-        cellWidth: tilePx,
-        cellHeight: tilePx,
+        cellWidth: tileW,
+        cellHeight: tileH,
         maxLevels: 5,
         mipContrastSoften: 0.14,
         repeat: false,

@@ -9,7 +9,12 @@
 
 import * as THREE from 'three';
 import { hash2D, tileableNoise2D } from '../core/noise';
-import { makeCanvas } from './texUtils';
+import {
+  makeCanvas,
+  resampleCanvasNearest,
+  STANDARD_TEX_H,
+  STANDARD_TEX_W,
+} from './texUtils';
 
 const BAYER_4 = [
   0, 8, 2, 10,
@@ -126,7 +131,8 @@ function finishPs1Tex(
   repeat: boolean,
   cutout = false,
 ): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
+  const stdCanvas = resampleCanvasNearest(canvas, STANDARD_TEX_W, STANDARD_TEX_H);
+  const tex = new THREE.CanvasTexture(stdCanvas);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = cutout ? THREE.NearestFilter : THREE.NearestMipmapNearestFilter;
   tex.generateMipmaps = !cutout;

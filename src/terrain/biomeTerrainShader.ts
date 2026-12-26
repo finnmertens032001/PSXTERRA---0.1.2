@@ -173,25 +173,26 @@ export function createBiomeTerrainMaterial(
         varying vec3 vBiomeWorldPos;
         varying vec3 vBiomeWorldNormal;
 
-        // 2x2 main atlas quadrants (flipY = true): forestFloor=(0,0.5), grass=(0.5,0.5), rock=(0,0), dirt=(0.5,0)
-        // Half-texel clamp inside each 128x128 quadrant (0.5 / 128 = 0.00390625) prevents neighbor bleed seams.
+        // 2x2 main atlas quadrants (128x192, 64x96 cells, flipY = true): forestFloor=(0,0.5), grass=(0.5,0.5), rock=(0,0), dirt=(0.5,0)
+        // Half-texel clamp inside each 64x96 quadrant (x: 0.5/64, y: 0.5/96) prevents neighbor bleed seams.
         vec3 sampleMainGround(vec2 qBase, vec2 tileUv) {
-          vec2 qUv = qBase + clamp(fract(tileUv), 0.00390625, 0.99609375) * 0.5;
+          vec2 cUv = clamp(fract(tileUv), vec2(0.0078125, 0.00520833), vec2(0.9921875, 0.99479167));
+          vec2 qUv = qBase + cUv * 0.5;
           return texture2D(uMainGroundAtlas, qUv).rgb;
         }
 
-        // 4x2 extra atlas (512x256, 128x128 cells, flipY = true):
+        // 4x2 extra atlas (256x192, 64x96 cells, flipY = true):
         //   Left 2x2 (u in [0,0.5]): sand=(0,0.5), gravel=(0.5,0.5), mud=(0,0), snow=(0.5,0)
         //   Right 2x2 (u in [0.5,1]): savanna laterite=(col2,row0), sandy tan=(col3,row0), cracked mud=(col2,row1)
-        // Half-texel clamp inside each 128x128 cell (0.5 / 128 = 0.00390625) prevents neighbor bleed seams.
+        // Half-texel clamp inside each 64x96 cell (x: 0.5/64, y: 0.5/96) prevents neighbor bleed seams.
         vec3 sampleExtraGround(vec2 qBase, vec2 tileUv) {
-          vec2 cUv = clamp(fract(tileUv), 0.00390625, 0.99609375);
+          vec2 cUv = clamp(fract(tileUv), vec2(0.0078125, 0.00520833), vec2(0.9921875, 0.99479167));
           vec2 qUv = vec2(qBase.x * 0.5 + cUv.x * 0.25, qBase.y + cUv.y * 0.5);
           return texture2D(uExtraGroundAtlas, qUv).rgb;
         }
 
         vec3 sampleSavannaGround(float tileIdx, vec2 tileUv) {
-          vec2 cUv = clamp(fract(tileUv), 0.00390625, 0.99609375);
+          vec2 cUv = clamp(fract(tileUv), vec2(0.0078125, 0.00520833), vec2(0.9921875, 0.99479167));
           float uBase = tileIdx == 1.0 ? 0.75 : 0.50;
           float vBase = tileIdx == 2.0 ? 0.00 : 0.50;
           return texture2D(uExtraGroundAtlas, vec2(uBase + cUv.x * 0.25, vBase + cUv.y * 0.5)).rgb;
@@ -243,11 +244,11 @@ export function createBiomeTerrainMaterial(
           float windWave = gustA * 0.58 + gustB * 0.42;
           float windCrest = smoothstep(0.32, 0.86, windWave * 0.72 + nFine * 0.28);
 
-          // 4 lush reference meadow shades (deep emerald -> fresh meadow -> sunlit lime -> yellow-lime crest)
-          vec3 deepEmerald = baseG * vec3(0.74, 0.90, 0.70);
-          vec3 midMeadow = baseG * vec3(0.92, 1.02, 0.80);
-          vec3 sunlitLime = baseG * vec3(1.08, 1.18, 0.78);
-          vec3 yellowLime = baseG * vec3(1.18, 1.22, 0.76);
+          // 4 natural muted earthy olive-sage meadow shades (no neon green boost)
+          vec3 deepEmerald = baseG * vec3(0.76, 0.78, 0.72);
+          vec3 midMeadow = baseG * vec3(0.92, 0.94, 0.86);
+          vec3 sunlitLime = baseG * vec3(1.02, 1.02, 0.88);
+          vec3 yellowLime = baseG * vec3(1.06, 1.04, 0.84);
 
           vec3 col = mix(deepEmerald, midMeadow, smoothstep(0.16, 0.68, nMacro));
           col = mix(col, sunlitLime, windCrest * 0.36);
@@ -1096,10 +1097,10 @@ export function createBiomeTerrainMaterial(
 
             // Fresh muted PS1 alpine grass in 4 natural shades (bright, olive, deep green, sparse yellow-green)
             vec3 grassBase = sampleMeadowGrassLayered(vBiomeWorldPos.xz, tileUv * 1.15, camDist);
-            vec3 deepAlp = grassBase * vec3(0.74, 0.88, 0.72);
-            vec3 oliveAlp = mix(grassBase * vec3(0.92, 1.00, 0.78), vec3(0.26, 0.38, 0.19), 0.30);
-            vec3 brightAlp = mix(grassBase * vec3(1.02, 1.14, 0.82), vec3(0.34, 0.46, 0.22), 0.25);
-            vec3 yGreenTuft = vec3(0.38, 0.43, 0.21) * detailVar;
+            vec3 deepAlp = grassBase * vec3(0.76, 0.78, 0.72);
+            vec3 oliveAlp = mix(grassBase * vec3(0.88, 0.89, 0.78), vec3(0.22, 0.28, 0.16), 0.34);
+            vec3 brightAlp = mix(grassBase * vec3(0.96, 0.96, 0.82), vec3(0.28, 0.34, 0.18), 0.28);
+            vec3 yGreenTuft = vec3(0.32, 0.36, 0.18) * detailVar;
             float gShade = nMacro * 0.58 + nPatch * 0.42;
             vec3 alpCol = mix(deepAlp, oliveAlp, smoothstep(0.20, 0.68, gShade));
             alpCol = mix(alpCol, brightAlp, smoothstep(0.48, 0.86, nPatch * 0.6 + (1.0 - nMacro) * 0.4) * 0.55);
@@ -1263,10 +1264,10 @@ export function createBiomeTerrainMaterial(
           }
           if (gClear > 0.01 || gRim > 0.01) {
             float mPatch = sin(vBiomeWorldPos.x * 0.075 + cos(vBiomeWorldPos.z * 0.068)) * cos(vBiomeWorldPos.z * 0.071) * 0.5 + 0.5;
-            vec3 brightEmerald = vec3(0.46, 0.66, 0.16);
-            vec3 sunlitChartreuse = vec3(0.76, 0.78, 0.22);
-            vec3 gladeGrass = mix(brightEmerald, sunlitChartreuse, mPatch) * (0.85 + grimeFine.g * 0.35);
-            vec3 mossyRim = mix(vec3(0.28, 0.40, 0.19), vec3(0.38, 0.46, 0.22), mPatch) * (0.88 + grime.g * 0.24);
+            vec3 brightEmerald = vec3(0.24, 0.31, 0.14);
+            vec3 sunlitChartreuse = vec3(0.32, 0.36, 0.17);
+            vec3 gladeGrass = mix(brightEmerald, sunlitChartreuse, mPatch) * (0.86 + grimeFine.g * 0.28);
+            vec3 mossyRim = mix(vec3(0.20, 0.27, 0.14), vec3(0.27, 0.33, 0.17), mPatch) * (0.88 + grime.g * 0.24);
             float maskClear = gClear * uGladeGolden * (1.0 - bW) * (1.0 - cliffMask);
             float maskRim = gRim * uGladeGolden * (1.0 - bW) * (1.0 - cliffMask);
             col = mix(col, gladeGrass, maskClear * 0.68);
@@ -1286,7 +1287,7 @@ export function createBiomeTerrainMaterial(
             vec2 litRot = vec2(vBiomeWorldPos.x * 0.80 - vBiomeWorldPos.z * 0.60, vBiomeWorldPos.x * 0.60 + vBiomeWorldPos.z * 0.80);
             vec3 baseFloor = sampleMainGround(vec2(0.0, 0.5), litRot * 0.145) * 1.15;
             vec3 humusSoil = sampleMainGround(vec2(0.5, 0.0), vBiomeWorldPos.xz * 0.125) * 1.05;
-            vec3 mossCarpet = sampleMainGround(vec2(0.5, 0.5), vBiomeWorldPos.xz * 0.13) * vec3(0.74, 1.08, 0.62);
+            vec3 mossCarpet = sampleMainGround(vec2(0.5, 0.5), vBiomeWorldPos.xz * 0.13) * vec3(0.72, 0.78, 0.62);
 
             float mossNoise = texture2D(uGrimeTex, litRot * 0.042 + vec2(0.19, 0.61)).r;
             float wLeaf = max(0.0, lit.r);
@@ -1297,7 +1298,7 @@ export function createBiomeTerrainMaterial(
             if (wSum > 0.01) {
               vec3 leafTex = mix(baseFloor, humusSoil, 0.34) * vec3(1.18, 0.90, 0.62);
               vec3 needleTex = mix(baseFloor, humusSoil, 0.42) * vec3(0.96, 0.78, 0.54);
-              vec3 mossTex = mossCarpet * vec3(0.76, 1.18, 0.58) * (0.90 + grimeFine.g * 0.30);
+              vec3 mossTex = mossCarpet * vec3(0.70, 0.90, 0.54) * (0.90 + grimeFine.g * 0.30);
               vec3 litCombined = (leafTex * wLeaf + needleTex * wNeedle + mossTex * wMoss) / wSum;
               // Visible irregular leaf-litter / needle-bed / moss ring around real tree trunks
               float litBlend = clamp((smoothstep(0.20, 0.80, litA + dithLit)) * 0.68, 0.0, 0.68) * envKeep * nearFloorFade;
@@ -1323,9 +1324,9 @@ export function createBiomeTerrainMaterial(
           float lushPatch = smoothstep(0.32, 0.74, (1.0 - nMacro) * 0.65 + nSub * 0.35);
           float ridgeBright = smoothstep(0.18, 0.72, clamp((elevM - uMinElev) / max(32.0, uMaxElev - uMinElev), 0.0, 1.0));
           float mGain = farHint * greenFarKeep * patchMask * altMeadow * snowFade * (1.0 - cliffMask) * (1.0 - bankFactor);
-          col = mix(col, col * vec3(1.12, 1.18, 0.78), ygPatch * mGain * 0.30);
-          col = mix(col, col * vec3(0.80, 1.10, 0.76), lushPatch * mGain * 0.28);
-          col = mix(col, mix(col, vec3(0.46, 0.62, 0.26), 0.38), ridgeBright * mGain * smoothstep(140.0, 620.0, camDist) * 0.32);
+          col = mix(col, col * vec3(0.96, 1.00, 0.72), ygPatch * mGain * 0.28);
+          col = mix(col, col * vec3(0.72, 0.92, 0.68), lushPatch * mGain * 0.28);
+          col = mix(col, mix(col, vec3(0.34, 0.46, 0.22), 0.34), ridgeBright * mGain * smoothstep(140.0, 620.0, camDist) * 0.28);
         }
 
         // Blend distant ecology forest zones into rich canopy tone matching far clump impostors

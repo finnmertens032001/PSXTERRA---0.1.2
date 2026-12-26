@@ -21,12 +21,94 @@ export function makeCanvas(w: number, h: number): {
   return { canvas, ctx };
 }
 
+export const STANDARD_TEX_W = 64;
+export const STANDARD_TEX_H = 96;
+
+/**
+ * Resamples a canvas to the target dimensions using strict nearest-neighbor sampling.
+ * Preserves exact original RGB colors, palettes, brightness, contrast, and alpha cutoff
+ * with zero interpolation blur.
+ */
+export function resampleCanvasNearest(
+  src: HTMLCanvasElement,
+  dstW = STANDARD_TEX_W,
+  dstH = STANDARD_TEX_H,
+): HTMLCanvasElement {
+  if (src.width === dstW && src.height === dstH) return src;
+  const { canvas: dst, ctx } = makeCanvas(dstW, dstH);
+  const srcCtx = src.getContext('2d', { willReadFrequently: true })!;
+  const sData = srcCtx.getImageData(0, 0, src.width, src.height).data;
+  const dImg = ctx.createImageData(dstW, dstH);
+  const dData = dImg.data;
+  const sw = src.width;
+  const sh = src.height;
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(sh - 1, Math.floor(((y + 0.5) * sh) / dstH));
+    const sRow = sy * sw * 4;
+    const dRow = y * dstW * 4;
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.min(sw - 1, Math.floor(((x + 0.5) * sw) / dstW));
+      const si = sRow + sx * 4;
+      const di = dRow + x * 4;
+      dData[di] = sData[si];
+      dData[di + 1] = sData[si + 1];
+      dData[di + 2] = sData[si + 2];
+      dData[di + 3] = sData[si + 3];
+    }
+  }
+  ctx.putImageData(dImg, 0, 0);
+  return dst;
+}
+
+/**
+ * Standardizes each cell of a horizontal spritesheet/tile strip to cellW x cellH (64x96)
+ * using strict nearest-neighbor sampling while preserving cell boundaries and UVs.
+ */
+export function resampleHorizontalStripNearest(
+  src: HTMLCanvasElement,
+  cells: number,
+  cellW = STANDARD_TEX_W,
+  cellH = STANDARD_TEX_H,
+): HTMLCanvasElement {
+  const dstW = cells * cellW;
+  const dstH = cellH;
+  if (src.width === dstW && src.height === dstH) return src;
+  const { canvas: dst, ctx } = makeCanvas(dstW, dstH);
+  const srcCtx = src.getContext('2d', { willReadFrequently: true })!;
+  const sData = srcCtx.getImageData(0, 0, src.width, src.height).data;
+  const dImg = ctx.createImageData(dstW, dstH);
+  const dData = dImg.data;
+  const sw = src.width;
+  const sh = src.height;
+  const srcCellW = sw / cells;
+  for (let c = 0; c < cells; c++) {
+    const scx0 = c * srcCellW;
+    const dcx0 = c * cellW;
+    for (let y = 0; y < dstH; y++) {
+      const sy = Math.min(sh - 1, Math.floor(((y + 0.5) * sh) / dstH));
+      for (let x = 0; x < cellW; x++) {
+        const sx = Math.min(sw - 1, Math.floor(scx0 + ((x + 0.5) * srcCellW) / cellW));
+        const si = (sy * sw + sx) * 4;
+        const di = (y * dstW + (dcx0 + x)) * 4;
+        dData[di] = sData[si];
+        dData[di + 1] = sData[si + 1];
+        dData[di + 2] = sData[si + 2];
+        dData[di + 3] = sData[si + 3];
+      }
+    }
+  }
+  ctx.putImageData(dImg, 0, 0);
+  return dst;
+}
+
 export function makeNearestTexture(
   canvas: HTMLCanvasElement,
   repeat = true,
   isColor = true,
+  opts?: { keepSize?: boolean },
 ): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
+  const finalCanvas = opts?.keepSize ? canvas : resampleCanvasNearest(canvas, STANDARD_TEX_W, STANDARD_TEX_H);
+  const tex = new THREE.CanvasTexture(finalCanvas);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;

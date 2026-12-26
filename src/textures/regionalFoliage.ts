@@ -1,52 +1,193 @@
 /**
- * Authentic late-1990s / early-2000s PS1/PS2 pixel-art crossed-plane tree textures
+ * Authentic late-1990s / early-2000s PS1/PS2 crossed-plane tree textures
  * for regional ecological species (Max Payne / MU Online S2-S5 / MediEvil aesthetic).
  *
- * STRICT TEXTURE SIZE: Every species texture is authored directly at 32x32 pixels
- * with strict 1-bit alpha cutoff (0 or 255), zero detached floating islands,
- * and nearest-filtered crisp pixel silhouettes.
+ * Authored via 4x supersampled canvas painting (256x384) and crisp nearest-cut
+ * downscaling directly to native 64x96 pixels (STANDARD_TEX_W x STANDARD_TEX_H)
+ * matching the feathery needle-spray and furrowed-bark detail of the classic
+ * conifer/pine sprites. Zero 32x32 upscaling blocks, strict 1-bit alpha cutoff
+ * (0 or 255), zero detached islands, NearestFilter.
  *
- * Distinct silhouettes (not recolored copies):
- *  - Western hemlock   (Tsuga heterophylla)   : slender tapered pyramid, drooping/nodding top leader, lacy teal-green boughs
- *  - Douglas-fir       (Pseudotsuga menziesii): towering massive tiered cone over thick visible furrowed reddish-brown trunk
- *  - Sitka spruce      (Picea sitchensis)     : broad-based spiky tiered blue-green conifer with drooping lower skirts
- *  - Western redcedar  (Thuja plicata)        : flared fluted cinnamon buttress trunk + draping bronze-emerald curtains
- *  - Red alder         (Alnus rubra)          : pale grey-mottled slender trunk + airy rounded yellow-green broadleaf crown
+ * Species:
+ *  - Western hemlock   (Tsuga heterophylla)   : slender tapered pyramid, nodding top leader, feathery dark teal-green boughs
+ *  - Douglas-fir       (Pseudotsuga menziesii): towering massive tiered cone over thick furrowed reddish-brown trunk
+ *  - Sitka spruce      (Picea sitchensis)     : broad-based bristly blue-green conifer with sweeping upturned lower skirts
+ *  - Western redcedar  (Thuja plicata)        : flared fluted cinnamon buttress trunk + draping vertical bronze-olive curtains
+ *  - Red alder         (Alnus rubra)          : pale grey-mottled slender forked trunk + airy lobed earthy olive-green crown
  *  - Siberian spruce   (Picea obovata)        : ultra-narrow snow-shedding needle spire packed with steep drooping whorls
  */
 
 import * as THREE from 'three';
-import { hash2D } from '../core/noise';
-import { makeCanvas } from './texUtils';
+import { hash1D, hash2D } from '../core/noise';
+import { ditherBufferToPalette } from '../style/dither';
+import type { RGB } from '../style/palettes';
+import { makeCanvas, makeNearestTexture, STANDARD_TEX_H, STANDARD_TEX_W } from './texUtils';
 
-const TEX_SIZE = 32;
+const OUT_W = STANDARD_TEX_W; // 64
+const OUT_H = STANDARD_TEX_H; // 96
+const SS = 4; // 4x supersampled authoring canvas -> crisp native 64x96 texels
 
-type RGBA = readonly [number, number, number];
+const SNOW_PALETTE: ReadonlyArray<RGB> = [
+  [104, 116, 128],
+  [136, 148, 160],
+  [168, 178, 188],
+  [188, 196, 204],
+];
 
-function setPx(data: Uint8ClampedArray, x: number, y: number, rgb: RGBA): void {
-  const ix = Math.round(x);
-  const iy = Math.round(y);
-  if (ix < 0 || ix >= TEX_SIZE || iy < 0 || iy >= TEX_SIZE) return;
-  const o = (iy * TEX_SIZE + ix) * 4;
-  data[o] = rgb[0];
-  data[o + 1] = rgb[1];
-  data[o + 2] = rgb[2];
-  data[o + 3] = 255;
+const HEMLOCK_FOLIAGE: ReadonlyArray<RGB> = [
+  [16, 25, 16],
+  [22, 36, 23],
+  [30, 48, 29],
+  [39, 58, 35],
+  [48, 69, 41],
+  [58, 79, 46],
+];
+const HEMLOCK_BARK: ReadonlyArray<RGB> = [
+  [30, 22, 18],
+  [46, 35, 27],
+  [62, 48, 36],
+  [76, 60, 46],
+];
+
+const DOUGLAS_FOLIAGE: ReadonlyArray<RGB> = [
+  [18, 26, 13],
+  [26, 39, 19],
+  [36, 52, 24],
+  [46, 65, 30],
+  [58, 77, 36],
+  [68, 86, 40],
+];
+const DOUGLAS_BARK: ReadonlyArray<RGB> = [
+  [34, 20, 14],
+  [54, 30, 19],
+  [74, 42, 25],
+  [92, 54, 32],
+];
+
+const SITKA_FOLIAGE: ReadonlyArray<RGB> = [
+  [15, 27, 23],
+  [22, 40, 33],
+  [31, 53, 44],
+  [41, 67, 54],
+  [52, 79, 63],
+  [62, 90, 72],
+];
+const SITKA_BARK: ReadonlyArray<RGB> = [
+  [32, 28, 24],
+  [48, 42, 36],
+  [66, 57, 49],
+  [82, 72, 62],
+];
+
+const REDCEDAR_FOLIAGE: ReadonlyArray<RGB> = [
+  [19, 27, 14],
+  [29, 42, 20],
+  [40, 56, 26],
+  [52, 68, 31],
+  [64, 78, 36],
+  [76, 88, 42],
+];
+const REDCEDAR_BARK: ReadonlyArray<RGB> = [
+  [42, 22, 14],
+  [66, 35, 21],
+  [88, 48, 28],
+  [108, 60, 34],
+];
+
+const ALDER_FOLIAGE: ReadonlyArray<RGB> = [
+  [22, 34, 16],
+  [32, 48, 22],
+  [44, 64, 28],
+  [56, 78, 34],
+  [68, 90, 40],
+  [80, 99, 46],
+];
+const ALDER_BARK: ReadonlyArray<RGB> = [
+  [62, 60, 54],
+  [84, 82, 74],
+  [106, 104, 94],
+  [126, 122, 112],
+];
+
+const SIBERIAN_FOLIAGE: ReadonlyArray<RGB> = [
+  [14, 24, 20],
+  [20, 37, 30],
+  [27, 49, 40],
+  [36, 61, 49],
+  [46, 73, 58],
+  [56, 84, 67],
+];
+const SIBERIAN_BARK: ReadonlyArray<RGB> = [
+  [28, 22, 18],
+  [44, 34, 28],
+  [60, 46, 38],
+  [74, 58, 46],
+];
+
+function rgbStr(c: RGB): string {
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
-function getAlpha(data: Uint8ClampedArray, x: number, y: number): number {
-  if (x < 0 || x >= TEX_SIZE || y < 0 || y >= TEX_SIZE) return 0;
-  return data[(y * TEX_SIZE + x) * 4 + 3];
+function pickFrom(palette: ReadonlyArray<RGB>, t: number): RGB {
+  const idx = Math.max(0, Math.min(palette.length - 1, Math.floor(t * palette.length)));
+  return palette[idx];
 }
 
-/** Strips any isolated floating pixels so silhouettes read cohesively with zero noise specks. */
-function cleanDetachedPixels(data: Uint8ClampedArray): void {
-  const visited = new Uint8Array(TEX_SIZE * TEX_SIZE);
-  // Flood-fill from all opaque pixels on the bottom two rows (grounded trunk base)
+/** Paints organic vertical furrowed bark directly at 4x canvas scale (1 crisp final pixel = 4 hi-res units). */
+function paintBarkTrunk(
+  ctx: CanvasRenderingContext2D,
+  cxBase: number,
+  yTop: number,
+  yBot: number,
+  hwTop: number,
+  hwBot: number,
+  barkPalette: ReadonlyArray<RGB>,
+  seed: number,
+  opts?: { flarePx?: number; swayAmp?: number; mossBase?: number; fluted?: boolean },
+): void {
+  const step = SS;
+  const flare = opts?.flarePx ?? 0;
+  const swayAmp = opts?.swayAmp ?? 0;
+  const mossBase = opts?.mossBase ?? 0;
+  const fluted = opts?.fluted ?? false;
+  const yStart = Math.max(0, Math.floor(yTop / step) * step);
+  const yEnd = Math.ceil(yBot / step) * step;
+  const hSpan = Math.max(step, yBot - yTop);
+
+  for (let py = yStart; py < yEnd; py += step) {
+    const t = Math.max(0, Math.min(1, (py + step * 0.5 - yTop) / hSpan));
+    const rootFlare = flare > 0 ? Math.pow(Math.max(0, (t - 0.72) / 0.28), 1.8) * flare : 0;
+    const hw = hwTop + (hwBot - hwTop) * t + rootFlare;
+    const cx = cxBase + (swayAmp !== 0 ? Math.sin(t * Math.PI * 1.4 + seed) * swayAmp : 0);
+    const xStart = Math.floor((cx - hw) / step) * step;
+    const xEnd = Math.ceil((cx + hw) / step) * step;
+    const gy = Math.floor(py / (step * 2));
+
+    for (let px = xStart; px <= xEnd; px += step) {
+      const u = (px - cx) / Math.max(step, hw);
+      const gx = Math.floor(px / step);
+      const ridgeWave = fluted
+        ? Math.sin(u * Math.PI * 3.0) * 0.34
+        : Math.sin(u * Math.PI * 2.2 + hash2D(gx, gy, seed) * 1.1) * 0.24;
+      const light = (1.0 - (u + 1) * 0.5) * 0.38 + ridgeWave + (hash2D(gx, gy, seed + 17) - 0.5) * 0.28;
+      if (mossBase > 0 && t > 0.78 && hash2D(gx, Math.floor(py / step), seed + 53) < mossBase * (t - 0.78) * 4.5) {
+        ctx.fillStyle = u < 0 ? 'rgb(44,58,28)' : 'rgb(30,42,20)';
+      } else {
+        const col = pickFrom(barkPalette, light + 0.34);
+        ctx.fillStyle = rgbStr(col);
+      }
+      ctx.fillRect(px, py, step, step);
+    }
+  }
+}
+
+/** Removes floating disconnected alpha specks after downscaling to native 64x96. */
+function removeFloatingIslands(data: Uint8ClampedArray, w: number, h: number): void {
+  const visited = new Uint8Array(w * h);
   const stack: number[] = [];
-  for (let y = TEX_SIZE - 2; y < TEX_SIZE; y++) {
-    for (let x = 0; x < TEX_SIZE; x++) {
-      const i = y * TEX_SIZE + x;
+  for (let y = h - 3; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
       if (data[i * 4 + 3] >= 128) {
         visited[i] = 1;
         stack.push(i);
@@ -55,23 +196,23 @@ function cleanDetachedPixels(data: Uint8ClampedArray): void {
   }
   while (stack.length > 0) {
     const cur = stack.pop()!;
-    const cx = cur % TEX_SIZE;
-    const cy = Math.floor(cur / TEX_SIZE);
+    const cx = cur % w;
+    const cy = Math.floor(cur / w);
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
         const nx = cx + dx;
         const ny = cy + dy;
-        if (nx < 0 || nx >= TEX_SIZE || ny < 0 || ny >= TEX_SIZE) continue;
-        const ni = ny * TEX_SIZE + nx;
-        if (!visited[ni] && getAlpha(data, nx, ny) >= 128) {
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+        const ni = ny * w + nx;
+        if (!visited[ni] && data[ni * 4 + 3] >= 128) {
           visited[ni] = 1;
           stack.push(ni);
         }
       }
     }
   }
-  for (let i = 0; i < TEX_SIZE * TEX_SIZE; i++) {
+  for (let i = 0; i < w * h; i++) {
     if (!visited[i]) {
       data[i * 4] = 0;
       data[i * 4 + 1] = 0;
@@ -83,337 +224,471 @@ function cleanDetachedPixels(data: Uint8ClampedArray): void {
   }
 }
 
-function finalize32Texture(data: Uint8ClampedArray): THREE.CanvasTexture {
-  cleanDetachedPixels(data);
-  const { canvas, ctx } = makeCanvas(TEX_SIZE, TEX_SIZE);
-  const img = ctx.createImageData(TEX_SIZE, TEX_SIZE);
-  img.data.set(data);
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function shadePick(
-  roll: number,
-  palette: readonly RGBA[],
+/**
+ * Downscales a 4x supersampled authoring canvas directly to native 64x96 with crisp
+ * 1-bit alpha cutoff, preserved bark tones, optional snow protection, and PS1 palette dithering.
+ */
+function finalize64x96(
+  hi: HTMLCanvasElement,
+  foliagePalette: ReadonlyArray<RGB>,
+  barkPalette: ReadonlyArray<RGB>,
+  barkSnap: Uint8ClampedArray | null,
   snowy: boolean,
-  snowChance: number,
-): RGBA {
-  if (snowy && roll > 1.0 - snowChance) {
-    return roll > 1.0 - snowChance * 0.4 ? [196, 206, 214] : [148, 160, 170];
-  }
-  const idx = Math.max(0, Math.min(palette.length - 1, Math.floor(roll * palette.length)));
-  return palette[idx];
-}
+): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(OUT_W, OUT_H);
+  const src = hi.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, hi.width, hi.height).data;
+  const img = ctx.createImageData(OUT_W, OUT_H);
+  const dst = img.data;
+  const woodMask = new Uint8Array(OUT_W * OUT_H);
+  const woodSnap = new Uint8ClampedArray(dst.length);
+  const snowMask = snowy ? new Uint8Array(OUT_W * OUT_H) : null;
+  const snowSnap = snowy ? new Uint8ClampedArray(dst.length) : null;
 
-/** Western hemlock: slender graceful pyramid with drooping/nodding top leader and feathery dark coastal green boughs. */
-function buildWesternHemlock32(snowy: boolean): THREE.CanvasTexture {
-  const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
-  const trunk: readonly RGBA[] = [
-    [38, 30, 26],
-    [54, 42, 34],
-    [70, 56, 46],
-  ];
-  const foliage: readonly RGBA[] = [
-    [18, 34, 24],
-    [26, 48, 33],
-    [36, 62, 42],
-    [46, 76, 48],
-    [58, 88, 56],
-  ];
-  // Slim straight trunk with subtle base flare
-  for (let y = 5; y < 32; y++) {
-    const hw = y >= 28 ? 2 : y >= 24 ? 1 : 0;
-    for (let dx = -hw; dx <= hw; dx++) {
-      const r = hash2D(16 + dx, y, 4111);
-      setPx(data, 16 + dx, y, trunk[Math.floor(r * trunk.length)]);
-    }
-  }
-  // Nodding/drooping signature top leader bending gracefully right
-  setPx(data, 16, 4, foliage[3]);
-  setPx(data, 16, 3, foliage[4]);
-  setPx(data, 17, 2, foliage[3]);
-  setPx(data, 18, 2, snowy ? [188, 198, 206] : foliage[2]);
-  setPx(data, 19, 3, snowy ? [172, 184, 194] : foliage[1]);
+  const fullPalette = snowy ? [...foliagePalette, ...SNOW_PALETTE] : foliagePalette;
 
-  // Feathery drooping layered whorls from y=5 down to y=27
-  for (let y = 5; y <= 27; y++) {
-    const t = (y - 5) / 22;
-    const tierWave = Math.sin(t * Math.PI * 6.5) * 0.24 + 0.76;
-    const halfW = Math.round((1.5 + t * 9.8) * tierWave);
-    // Feathery slight droop at outer tips
-    for (let dx = -halfW; dx <= halfW; dx++) {
-      const dist = Math.abs(dx) / Math.max(1, halfW);
-      const n = hash2D(16 + dx, y, 4127);
-      if (dist > 0.72 && n < 0.28) continue; // airy lacy edge
-      const droopY = dist > 0.65 ? y + 1 : y;
-      const litBias = (1 - dist * 0.45) * 0.65 + (1 - t) * 0.25 + n * 0.35 - 0.15;
-      const snowC = snowy ? (y % 3 === 0 || dist > 0.45 ? 0.34 : 0.14) : 0;
-      setPx(
-        data,
-        16 + dx,
-        Math.min(29, droopY),
-        shadePick(Math.max(0, Math.min(0.999, litBias)), foliage, snowy, snowC),
-      );
-    }
-  }
-  return finalize32Texture(data);
-}
-
-/** Douglas-fir: towering massive tiered cone over thick visible furrowed reddish-brown trunk. */
-function buildDouglasFir32(snowy: boolean): THREE.CanvasTexture {
-  const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
-  const bark: readonly RGBA[] = [
-    [42, 24, 16],
-    [66, 36, 22],
-    [88, 48, 28],
-    [106, 60, 34],
-  ];
-  const foliage: readonly RGBA[] = [
-    [22, 36, 18],
-    [32, 52, 24],
-    [44, 68, 30],
-    [56, 82, 36],
-    [70, 96, 44],
-  ];
-  // Signature tall thick reddish-brown trunk exposed along lower 26%
-  for (let y = 2; y < 32; y++) {
-    const hw = y >= 28 ? 3 : y >= 20 ? 2 : 1;
-    for (let dx = -hw; dx <= hw; dx++) {
-      const furrow = (dx === 0 || Math.abs(dx) === 2) ? 0.25 : 0.72;
-      const r = Math.min(0.99, furrow * 0.65 + hash2D(16 + dx, y, 4211) * 0.35);
-      setPx(data, 16 + dx, y, bark[Math.floor(r * bark.length)]);
-    }
-  }
-  // Distinct horizontal stout tiered boughs stopping cleanly around y=23
-  for (let y = 1; y <= 23; y++) {
-    const t = (y - 1) / 22;
-    const isGapRow = y > 7 && (y % 4 === 0);
-    const tierScale = isGapRow ? 0.62 : (y % 4 === 2 ? 1.06 : 0.90);
-    const halfW = Math.round((1.2 + Math.pow(t, 0.78) * 10.6) * tierScale);
-    for (let dx = -halfW; dx <= halfW; dx++) {
-      const dist = Math.abs(dx) / Math.max(1, halfW);
-      const n = hash2D(16 + dx, y, 4229);
-      if (isGapRow && Math.abs(dx) <= 1 && y >= 15) continue; // reveal thick trunk in gaps
-      if (dist > 0.78 && n < 0.22) continue;
-      const lit = (1 - t * 0.35) * 0.5 + (1 - dist * 0.4) * 0.25 + n * 0.40 - 0.1;
-      const snowC = snowy ? (y % 4 === 1 ? 0.42 : 0.18) : 0;
-      setPx(data, 16 + dx, y, shadePick(Math.max(0, Math.min(0.999, lit)), foliage, snowy, snowC));
-    }
-  }
-  return finalize32Texture(data);
-}
-
-/** Sitka spruce: broad-based bristly tiered blue-green conifer with sweeping drooping lower skirts. */
-function buildSitkaSpruce32(snowy: boolean): THREE.CanvasTexture {
-  const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
-  const bark: readonly RGBA[] = [
-    [40, 34, 30],
-    [60, 50, 44],
-    [78, 66, 56],
-  ];
-  // Distinctive glaucous blue-green Sitka needles
-  const foliage: readonly RGBA[] = [
-    [18, 38, 34],
-    [28, 56, 48],
-    [38, 72, 60],
-    [52, 88, 72],
-    [66, 102, 84],
-  ];
-  // Flared scaly trunk
-  for (let y = 3; y < 32; y++) {
-    const hw = y >= 29 ? 3 : y >= 25 ? 2 : 1;
-    for (let dx = -hw; dx <= hw; dx++) {
-      setPx(data, 16 + dx, y, bark[Math.floor(hash2D(16 + dx, y, 4313) * bark.length)]);
-    }
-  }
-  // Pointed sharp crown rising to y=0, sweeping broad bristly skirts to y=28
-  for (let y = 0; y <= 28; y++) {
-    const t = y / 28;
-    const bristle = (y % 3 === 0) ? 1.12 : (y % 3 === 1 ? 0.86 : 0.64);
-    const halfW = Math.round((0.6 + Math.pow(t, 0.92) * 12.2) * bristle);
-    for (let dx = -halfW; dx <= halfW; dx++) {
-      const dist = Math.abs(dx) / Math.max(1, halfW);
-      const n = hash2D(16 + dx, y, 4337);
-      if (dist > 0.75 && n < 0.20) continue;
-      // Outer lower boughs curl gently upward at tips like Sitka spruce skirts
-      const skirtY = t > 0.5 && dist > 0.65 ? Math.max(0, y - 1) : y;
-      const lit = (1 - t * 0.28) * 0.48 + (dist > 0.55 ? 0.22 : 0.1) + n * 0.40 - 0.08;
-      const snowC = snowy ? (y % 3 === 0 ? 0.40 : 0.16) : 0;
-      setPx(data, 16 + dx, skirtY, shadePick(Math.max(0, Math.min(0.999, lit)), foliage, snowy, snowC));
-    }
-  }
-  return finalize32Texture(data);
-}
-
-/** Western redcedar: flared fluted cinnamon buttress trunk + draping vertical scale-leaf curtains. */
-function buildWesternRedcedar32(snowy: boolean): THREE.CanvasTexture {
-  const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
-  const bark: readonly RGBA[] = [
-    [54, 28, 18],
-    [82, 42, 24],
-    [110, 58, 32],
-    [128, 72, 40],
-  ];
-  const foliage: readonly RGBA[] = [
-    [24, 38, 19],
-    [36, 56, 26],
-    [50, 74, 34],
-    [66, 90, 42],
-    [82, 98, 48], // warm bronze-emerald tips
-  ];
-  // Prominent flared fluted reddish-cinnamon buttress base
-  for (let y = 5; y < 32; y++) {
-    const hw = y >= 29 ? 4 : y >= 26 ? 3 : y >= 22 ? 2 : 1;
-    for (let dx = -hw; dx <= hw; dx++) {
-      const flute = Math.abs(dx) % 2 === 0 ? 0.72 : 0.28;
-      const r = Math.min(0.99, flute * 0.7 + hash2D(16 + dx, y, 4417) * 0.3);
-      setPx(data, 16 + dx, y, bark[Math.floor(r * bark.length)]);
-    }
-  }
-  // Rounded-conical top curving down into draping vertical curtains
-  for (let y = 2; y <= 25; y++) {
-    const t = (y - 2) / 23;
-    const widthCurve = Math.sin(Math.pow(t, 0.72) * Math.PI * 0.74);
-    const halfW = Math.round(2.0 + widthCurve * 10.6);
-    for (let dx = -halfW; dx <= halfW; dx++) {
-      const dist = Math.abs(dx) / Math.max(1, halfW);
-      const n = hash2D(16 + dx, y, 4441);
-      // Draping vertical curtain gaps near bottom of each scalloped layer
-      const curtainWave = Math.sin((16 + dx) * 1.15) * 0.5 + 0.5;
-      if (t > 0.65 && curtainWave < 0.32 && y > 22) continue;
-      if (dist > 0.80 && n < 0.24) continue;
-      const lit = (1 - dist * 0.35) * 0.52 + (y < 10 ? 0.16 : 0) + n * 0.42 - 0.08;
-      const snowC = snowy ? (curtainWave > 0.6 ? 0.34 : 0.14) : 0;
-      setPx(data, 16 + dx, y, shadePick(Math.max(0, Math.min(0.999, lit)), foliage, snowy, snowC));
-      // Hang short vertical tassel pixels beneath draping fronds
-      if (t > 0.45 && y < 24 && curtainWave > 0.68 && dist > 0.35 && n > 0.45) {
-        setPx(data, 16 + dx, y + 1, snowy && n > 0.82 ? [176, 188, 198] : foliage[1]);
-      }
-    }
-  }
-  return finalize32Texture(data);
-}
-
-/** Red alder: pale grey-silver mottled smooth slender trunk + airy rounded yellow-green broadleaf crown. */
-function buildRedAlder32(bare: boolean): THREE.CanvasTexture {
-  const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
-  const bark: readonly RGBA[] = [
-    [94, 92, 86],
-    [122, 120, 112],
-    [146, 142, 134],
-    [76, 74, 68],
-  ];
-  const leaves: readonly RGBA[] = [
-    [40, 68, 28],
-    [56, 90, 36],
-    [74, 114, 46],
-    [96, 136, 56],
-    [118, 154, 68],
-  ];
-  // Pale slender slightly curving trunk splitting into a gentle V fork
-  for (let y = 10; y < 32; y++) {
-    const sway = Math.round(Math.sin((32 - y) * 0.14) * 0.8);
-    const hw = y >= 29 ? 2 : 1;
-    for (let dx = -hw; dx <= hw; dx++) {
-      const mottle = hash2D(16 + dx + sway, y, 4519);
-      setPx(data, 16 + dx + sway, y, bark[Math.floor(mottle * bark.length)]);
-    }
-  }
-  // Forked pale limbs visible in both summer gaps and bare winter state
-  const branches: ReadonlyArray<readonly [number, number]> = [
-    [15, 13], [14, 12], [13, 11], [12, 10], [11, 9], [10, 8],
-    [17, 13], [18, 12], [19, 10], [20, 9], [21, 7],
-    [16, 10], [16, 8], [15, 6], [17, 6],
-    [12, 14], [10, 13], [9, 12],
-    [20, 14], [22, 13], [23, 12],
-  ];
-  for (const [bx, by] of branches) {
-    setPx(data, bx, by, bare && hash2D(bx, by, 4549) > 0.68 ? [188, 198, 208] : bark[1]);
-  }
-  if (bare) {
-    // Delicate sparse frosted twigs for winter
-    const twigs: ReadonlyArray<readonly [number, number]> = [
-      [11, 7], [13, 8], [19, 7], [22, 9], [14, 5], [18, 5], [9, 10], [24, 11],
-    ];
-    for (const [tx, ty] of twigs) {
-      setPx(data, tx, ty, hash2D(tx, ty, 4561) > 0.55 ? [178, 190, 200] : bark[0]);
-    }
-    return finalize32Texture(data);
-  }
-  // Airy oval-rounded light green broadleaf crown with visible internal sky gaps
-  const lobes: ReadonlyArray<readonly [number, number, number, number]> = [
-    [16, 9, 8.2, 6.2],
-    [11, 13, 6.0, 5.2],
-    [21, 12, 6.2, 5.4],
-    [16, 15, 7.6, 5.0],
-  ];
-  for (let y = 1; y <= 21; y++) {
-    for (let x = 3; x <= 29; x++) {
-      let inside = false;
-      for (const [cx, cy, rx, ry] of lobes) {
-        const d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
-        if (d <= 1.0) {
-          inside = true;
-          break;
+  for (let y = 0; y < OUT_H; y++) {
+    const sy = Math.min(hi.height - 1, Math.floor((y + 0.5) * SS));
+    for (let x = 0; x < OUT_W; x++) {
+      const sx = Math.min(hi.width - 1, Math.floor((x + 0.5) * SS));
+      const si = (sy * hi.width + sx) * 4;
+      const p = y * OUT_W + x;
+      const di = p * 4;
+      const r = src[si];
+      const g = src[si + 1];
+      const b = src[si + 2];
+      const a = src[si + 3] >= 128 ? 255 : 0;
+      dst[di] = r;
+      dst[di + 1] = g;
+      dst[di + 2] = b;
+      dst[di + 3] = a;
+      if (a > 0 && barkSnap !== null && barkSnap[si + 3] >= 128) {
+        if (
+          Math.abs(r - barkSnap[si]) <= 3 &&
+          Math.abs(g - barkSnap[si + 1]) <= 3 &&
+          Math.abs(b - barkSnap[si + 2]) <= 3
+        ) {
+          woodMask[p] = 1;
+          woodSnap[di] = r;
+          woodSnap[di + 1] = g;
+          woodSnap[di + 2] = b;
+          woodSnap[di + 3] = 255;
         }
       }
-      if (!inside) continue;
-      const n = hash2D(x, y, 4591);
-      // Natural airy dappled holes inside the alder crown
-      if (n < 0.16 && y > 4 && y < 19) continue;
-      const lit = (1 - y / 24) * 0.58 + n * 0.48 - 0.12;
-      setPx(data, x, y, shadePick(Math.max(0, Math.min(0.999, lit)), leaves, false, 0));
+      if (snowMask && snowSnap && a > 0 && r >= 98 && g >= 110 && b >= 120) {
+        snowMask[p] = 1;
+        snowSnap[di] = r;
+        snowSnap[di + 1] = g;
+        snowSnap[di + 2] = b;
+        snowSnap[di + 3] = 255;
+      }
     }
   }
-  return finalize32Texture(data);
+
+  ditherBufferToPalette(dst, OUT_W, OUT_H, fullPalette, 0.24, 18);
+  ditherBufferToPalette(woodSnap, OUT_W, OUT_H, barkPalette, 0.14, 14);
+  if (snowMask && snowSnap) {
+    ditherBufferToPalette(snowSnap, OUT_W, OUT_H, SNOW_PALETTE, 0.14, 12);
+  }
+
+  for (let p = 0; p < OUT_W * OUT_H; p++) {
+    const di = p * 4;
+    if (woodMask[p]) {
+      dst[di] = woodSnap[di];
+      dst[di + 1] = woodSnap[di + 1];
+      dst[di + 2] = woodSnap[di + 2];
+    } else if (snowMask && snowSnap && snowMask[p]) {
+      dst[di] = snowSnap[di];
+      dst[di + 1] = snowSnap[di + 1];
+      dst[di + 2] = snowSnap[di + 2];
+    }
+  }
+
+  removeFloatingIslands(dst, OUT_W, OUT_H);
+  ctx.putImageData(img, 0, 0);
+  return makeNearestTexture(canvas, false, true, { keepSize: true });
+}
+
+function snapCanvas(hi: HTMLCanvasElement): Uint8ClampedArray {
+  return hi.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, hi.width, hi.height).data.slice();
+}
+
+/** Paints feathery PS1 needle bough sprays matching the classic conifer reference quality. */
+function paintFeatheryTier(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  yBase: number,
+  halfSpan: number,
+  tierHeight: number,
+  droop: number,
+  branches: number,
+  palette: ReadonlyArray<RGB>,
+  seed: number,
+  snowy: boolean,
+  snowAmt: number,
+  innerFillAlpha = 1.0,
+): void {
+  // Deep shadow interior wedge tying branch clusters cleanly to the trunk
+  if (innerFillAlpha > 0) {
+    ctx.fillStyle = rgbStr(palette[0]);
+    ctx.beginPath();
+    ctx.moveTo(cx, yBase - tierHeight * 0.85);
+    ctx.lineTo(cx - halfSpan * 0.72 * innerFillAlpha, yBase + tierHeight * 0.42 + droop * 0.25);
+    ctx.lineTo(cx + halfSpan * 0.72 * innerFillAlpha, yBase + tierHeight * 0.42 + droop * 0.25);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  for (let b = 0; b < branches; b++) {
+    const bf = b / Math.max(1, branches - 1);
+    const side = bf * 2 - 1;
+    const r1 = hash1D(seed + b * 17, 1409);
+    const r2 = hash1D(seed + b * 31, 1423);
+    const r3 = hash1D(seed + b * 47, 1439);
+    const spanF = Math.abs(side);
+    const bx = cx + side * halfSpan * (0.14 + r1 * 0.88);
+    const by = yBase + droop * spanF * spanF + (r2 - 0.35) * tierHeight * 0.42;
+
+    // Upper-left hemisphere receives subtle sunlight; underside stays dark core
+    const lightBias = side < 0 ? 0.16 : -0.08;
+    const shade = Math.max(0, Math.min(0.99, 0.38 + (1 - spanF * 0.22) * 0.22 + lightBias + (r3 - 0.5) * 0.44));
+    const col = pickFrom(palette, shade);
+
+    // Tapered triangular needle bough fan
+    ctx.fillStyle = rgbStr(col);
+    ctx.beginPath();
+    ctx.moveTo(cx + side * halfSpan * 0.05, yBase - tierHeight * (0.48 + r2 * 0.28));
+    ctx.lineTo(bx + (r1 - 0.5) * 14, by + 12 + r3 * 10);
+    ctx.lineTo(bx - side * (12 + r2 * 8), by - 2 + r1 * 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // Fine 1px feathery needle tip flicks (4px stroke at 4x supersampling)
+    ctx.strokeStyle = rgbStr(col);
+    ctx.lineWidth = SS;
+    for (let k = 0; k < 3; k++) {
+      const kr = hash1D(seed + b * 59 + k * 13, 1451);
+      const tipX = bx + (kr - 0.5) * 16 + side * 4;
+      const tipY = by + (droop >= 0 ? 6 + kr * 11 : -4 + kr * 7);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+    }
+
+    // Organic winter snow cap resting strictly on top ridges of boughs
+    if (snowy && r3 < snowAmt && spanF > 0.06) {
+      const sc = pickFrom(SNOW_PALETTE, side < 0 ? 0.85 : 0.48);
+      ctx.strokeStyle = rgbStr(sc);
+      ctx.lineWidth = SS * 1.15;
+      ctx.beginPath();
+      ctx.moveTo(cx + side * halfSpan * 0.14, yBase - tierHeight * 0.28);
+      ctx.lineTo(bx, by - 2);
+      ctx.stroke();
+    }
+  }
+}
+
+/** Western hemlock: slender graceful pyramid, signature nodding leader, feathery dark teal-green boughs. */
+function buildWesternHemlock(snowy: boolean): THREE.CanvasTexture {
+  const { canvas: hi, ctx } = makeCanvas(OUT_W * SS, OUT_H * SS);
+  const w = hi.width;
+  const h = hi.height;
+  const cx = w * 0.5;
+
+  paintBarkTrunk(ctx, cx, h * 0.16, h, 4, 10, HEMLOCK_BARK, 4111, { flarePx: 5, mossBase: 0.22 });
+  const barkSnap = snapCanvas(hi);
+
+  // Signature nodding/drooping top leader tip gently curving right
+  ctx.strokeStyle = rgbStr(snowy ? SNOW_PALETTE[2] : HEMLOCK_FOLIAGE[3]);
+  ctx.lineWidth = SS * 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, h * 0.12);
+  ctx.quadraticCurveTo(cx + 2, h * 0.03, cx + 18, h * 0.055);
+  ctx.stroke();
+  ctx.strokeStyle = rgbStr(HEMLOCK_FOLIAGE[2]);
+  ctx.lineWidth = SS;
+  ctx.beginPath();
+  ctx.moveTo(cx + 12, h * 0.048);
+  ctx.lineTo(cx + 20, h * 0.085);
+  ctx.stroke();
+
+  const tiers = 13;
+  for (let t = 0; t < tiers; t++) {
+    const frac = t / (tiers - 1);
+    const yBase = h * (0.11 + frac * 0.77);
+    const halfSpan = w * (0.09 + Math.pow(frac, 0.85) * 0.36);
+    const ox = (hash1D(t * 23, 4127) - 0.5) * 8;
+    paintFeatheryTier(
+      ctx,
+      cx + ox,
+      yBase,
+      halfSpan,
+      20 + frac * 14,
+      10 + frac * 18,
+      16 + Math.floor(frac * 18),
+      HEMLOCK_FOLIAGE,
+      4153 + t * 71,
+      snowy,
+      snowy ? 0.56 : 0,
+      0.72,
+    );
+  }
+  return finalize64x96(hi, HEMLOCK_FOLIAGE, HEMLOCK_BARK, barkSnap, snowy);
+}
+
+/** Douglas-fir: towering massive tiered conifer over thick furrowed reddish-brown trunk. */
+function buildDouglasFir(snowy: boolean): THREE.CanvasTexture {
+  const { canvas: hi, ctx } = makeCanvas(OUT_W * SS, OUT_H * SS);
+  const w = hi.width;
+  const h = hi.height;
+  const cx = w * 0.5;
+
+  // Exposed thick furrowed reddish-brown trunk along lower ~28%
+  paintBarkTrunk(ctx, cx, h * 0.14, h, 6, 15, DOUGLAS_BARK, 4211, { flarePx: 7, mossBase: 0.12 });
+  const barkSnap = snapCanvas(hi);
+
+  // Tapered tip spire
+  ctx.fillStyle = rgbStr(snowy ? SNOW_PALETTE[2] : DOUGLAS_FOLIAGE[3]);
+  ctx.beginPath();
+  ctx.moveTo(cx, h * 0.015);
+  ctx.lineTo(cx - 10, h * 0.11);
+  ctx.lineTo(cx + 10, h * 0.11);
+  ctx.closePath();
+  ctx.fill();
+
+  const tiers = 10;
+  for (let t = 0; t < tiers; t++) {
+    const frac = t / (tiers - 1);
+    const yBase = h * (0.10 + frac * 0.62); // stops around 72% height so thick furrowed trunk shows!
+    const halfSpan = w * (0.10 + Math.pow(frac, 0.78) * 0.34);
+    const ox = (hash1D(t * 29, 4229) - 0.5) * 10;
+    paintFeatheryTier(
+      ctx,
+      cx + ox,
+      yBase,
+      halfSpan,
+      24 + frac * 14,
+      6 + frac * 10,
+      18 + Math.floor(frac * 18),
+      DOUGLAS_FOLIAGE,
+      4253 + t * 83,
+      snowy,
+      snowy ? 0.60 : 0,
+      0.66,
+    );
+  }
+  return finalize64x96(hi, DOUGLAS_FOLIAGE, DOUGLAS_BARK, barkSnap, snowy);
+}
+
+/** Sitka spruce: broad-based bristly blue-green conifer with sweeping upturned lower skirts. */
+function buildSitkaSpruce(snowy: boolean): THREE.CanvasTexture {
+  const { canvas: hi, ctx } = makeCanvas(OUT_W * SS, OUT_H * SS);
+  const w = hi.width;
+  const h = hi.height;
+  const cx = w * 0.5;
+
+  paintBarkTrunk(ctx, cx, h * 0.10, h, 5, 14, SITKA_BARK, 4313, { flarePx: 8, mossBase: 0.25 });
+  const barkSnap = snapCanvas(hi);
+
+  const tiers = 12;
+  for (let t = 0; t < tiers; t++) {
+    const frac = t / (tiers - 1);
+    const yBase = h * (0.07 + frac * 0.80);
+    const halfSpan = w * (0.07 + Math.pow(frac, 0.88) * 0.42);
+    // Lower skirts curl gently upward like coastal Sitka spruce
+    const droop = frac < 0.52 ? 8 - frac * 12 : -4 - (frac - 0.52) * 16;
+    const ox = (hash1D(t * 19, 4337) - 0.5) * 7;
+    paintFeatheryTier(
+      ctx,
+      cx + ox,
+      yBase,
+      halfSpan,
+      22 + frac * 16,
+      droop,
+      18 + Math.floor(frac * 22),
+      SITKA_FOLIAGE,
+      4363 + t * 67,
+      snowy,
+      snowy ? 0.58 : 0,
+      0.78,
+    );
+  }
+  return finalize64x96(hi, SITKA_FOLIAGE, SITKA_BARK, barkSnap, snowy);
+}
+
+/** Western redcedar: flared fluted cinnamon buttress trunk + draping vertical bronze-olive curtains. */
+function buildWesternRedcedar(snowy: boolean): THREE.CanvasTexture {
+  const { canvas: hi, ctx } = makeCanvas(OUT_W * SS, OUT_H * SS);
+  const w = hi.width;
+  const h = hi.height;
+  const cx = w * 0.5;
+
+  paintBarkTrunk(ctx, cx, h * 0.18, h, 7, 17, REDCEDAR_BARK, 4417, { flarePx: 14, fluted: true, mossBase: 0.20 });
+  const barkSnap = snapCanvas(hi);
+
+  // Soft conical interior body (stops above fluted base)
+  ctx.fillStyle = rgbStr(REDCEDAR_FOLIAGE[0]);
+  ctx.beginPath();
+  ctx.moveTo(cx, h * 0.04);
+  ctx.quadraticCurveTo(cx - w * 0.34, h * 0.45, cx - w * 0.40, h * 0.72);
+  ctx.lineTo(cx + w * 0.40, h * 0.72);
+  ctx.quadraticCurveTo(cx + w * 0.34, h * 0.45, cx, h * 0.04);
+  ctx.closePath();
+  ctx.fill();
+
+  // Layered outward sweeping arms with vertical drooping scale-leaf curtains
+  const tiers = 11;
+  for (let t = 0; t < tiers; t++) {
+    const frac = t / (tiers - 1);
+    const yBase = h * (0.09 + frac * 0.58);
+    const halfSpan = w * (0.11 + Math.sin(Math.pow(frac, 0.75) * Math.PI * 0.78) * 0.33);
+    const strands = 14 + Math.floor(frac * 16);
+    for (let s = 0; s < strands; s++) {
+      const sf = s / Math.max(1, strands - 1);
+      const side = sf * 2 - 1;
+      const r1 = hash1D(4441 + t * 53 + s * 17, 1471);
+      const r2 = hash1D(4441 + t * 29 + s * 31, 1483);
+      const sx = cx + side * halfSpan * (0.08 + r1 * 0.94);
+      const syTop = yBase + Math.abs(side) * 6 + (r2 - 0.5) * 14;
+      const dropLen = 22 + r2 * 34 + (1 - Math.abs(side) * 0.3) * 12;
+      const col = pickFrom(REDCEDAR_FOLIAGE, (side < 0 ? 0.58 : 0.38) + (r1 - 0.5) * 0.42);
+
+      // Feathery scalloped vertical drape
+      ctx.fillStyle = rgbStr(col);
+      ctx.beginPath();
+      ctx.moveTo(sx - 6, syTop);
+      ctx.lineTo(sx + 6, syTop);
+      ctx.lineTo(sx + (r2 - 0.5) * 8, syTop + dropLen);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = rgbStr(pickFrom(REDCEDAR_FOLIAGE, 0.28 + r1 * 0.45));
+      ctx.lineWidth = SS;
+      ctx.beginPath();
+      ctx.moveTo(sx, syTop + 6);
+      ctx.lineTo(sx + (r1 - 0.5) * 10, syTop + dropLen + 8);
+      ctx.stroke();
+
+      if (snowy && r1 < 0.54) {
+        ctx.strokeStyle = rgbStr(side < 0 ? SNOW_PALETTE[3] : SNOW_PALETTE[1]);
+        ctx.lineWidth = SS * 1.1;
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, syTop);
+        ctx.lineTo(sx + 5, syTop + 2);
+        ctx.stroke();
+      }
+    }
+  }
+  return finalize64x96(hi, REDCEDAR_FOLIAGE, REDCEDAR_BARK, barkSnap, snowy);
+}
+
+/** Red alder: slender pale grey-mottled forked trunk + airy lobed earthy olive-green crown (or bare winter). */
+function buildRedAlder(bare: boolean): THREE.CanvasTexture {
+  const { canvas: hi, ctx } = makeCanvas(OUT_W * SS, OUT_H * SS);
+  const w = hi.width;
+  const h = hi.height;
+  const cx = w * 0.5;
+
+  paintBarkTrunk(ctx, cx, h * 0.34, h, 4, 10, ALDER_BARK, 4519, { flarePx: 4, swayAmp: 5 });
+
+  // Graceful ascending forked pale limbs
+  const limbs: ReadonlyArray<readonly [number, number, number, number, number]> = [
+    [cx - 1, h * 0.46, cx - 58, h * 0.24, 5],
+    [cx + 1, h * 0.44, cx + 62, h * 0.21, 5],
+    [cx - 2, h * 0.36, cx - 22, h * 0.14, 4],
+    [cx + 2, h * 0.36, cx + 26, h * 0.15, 4],
+    [cx - 32, h * 0.34, cx - 76, h * 0.36, 3.5],
+    [cx + 34, h * 0.32, cx + 80, h * 0.35, 3.5],
+  ];
+  for (let i = 0; i < limbs.length; i++) {
+    const [x0, y0, x1, y1, lw] = limbs[i];
+    ctx.strokeStyle = rgbStr(ALDER_BARK[1]);
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo((x0 + x1) * 0.5, (y0 + y1) * 0.5 + 8, x1, y1);
+    ctx.stroke();
+
+    // Fine secondary twigs
+    for (let k = 0; k < 3; k++) {
+      const kr = hash1D(4549 + i * 29 + k * 11, 1493);
+      ctx.strokeStyle = rgbStr(bare && kr > 0.62 ? SNOW_PALETTE[2] : ALDER_BARK[0]);
+      ctx.lineWidth = SS * 0.9;
+      const mx = x0 + (x1 - x0) * (0.45 + kr * 0.45);
+      const my = y0 + (y1 - y0) * (0.45 + kr * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + (k % 2 === 0 ? -24 : 24) * (0.6 + kr * 0.5), my - 18 - kr * 16);
+      ctx.stroke();
+    }
+  }
+  const barkSnap = snapCanvas(hi);
+
+  if (bare) {
+    return finalize64x96(hi, ALDER_FOLIAGE, ALDER_BARK, barkSnap, true);
+  }
+
+  // Airy multi-lobe stippled leaf clusters (upper-left lit, dark interior pockets)
+  const lobes: ReadonlyArray<readonly [number, number, number, number, number]> = [
+    [cx, h * 0.44, 58, 36, 42],
+    [cx - 50, h * 0.36, 46, 38, 36],
+    [cx + 50, h * 0.36, 48, 38, 36],
+    [cx - 24, h * 0.24, 50, 38, 38],
+    [cx + 28, h * 0.25, 48, 36, 34],
+    [cx, h * 0.16, 40, 30, 30],
+  ];
+  for (let l = 0; l < lobes.length; l++) {
+    const [lx, ly, rx, ry, count] = lobes[l];
+    for (let i = 0; i < count; i++) {
+      const a = hash1D(4571 + l * 89 + i * 17, 1511) * Math.PI * 2;
+      const r = Math.sqrt(hash1D(4571 + l * 53 + i * 29, 1523));
+      const px = lx + Math.cos(a) * r * rx;
+      const py = ly + Math.sin(a) * r * ry;
+      const light =
+        (1 - (py - (ly - ry)) / Math.max(1, ry * 2)) * 0.42 +
+        (px < cx ? 0.14 : -0.06) +
+        (hash1D(4591 + l * 37 + i * 43, 1531) - 0.5) * 0.34;
+      ctx.fillStyle = rgbStr(pickFrom(ALDER_FOLIAGE, light));
+      ctx.beginPath();
+      ctx.ellipse(px, py, 12 + r * 6, 9 + r * 4, a * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  return finalize64x96(hi, ALDER_FOLIAGE, ALDER_BARK, barkSnap, false);
 }
 
 /** Siberian spruce (Picea obovata): ultra-narrow snow-shedding boreal needle spire with steep drooping whorls. */
-function buildSiberianSpruce32(snowy: boolean): THREE.CanvasTexture {
-  const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
-  const bark: readonly RGBA[] = [
-    [32, 26, 22],
-    [48, 38, 32],
-    [62, 50, 42],
-  ];
-  const foliage: readonly RGBA[] = [
-    [14, 30, 26],
-    [22, 46, 40],
-    [30, 62, 52],
-    [40, 76, 62],
-    [52, 90, 72],
-  ];
-  // Slim dark straight central mast
-  for (let y = 1; y < 32; y++) {
-    const hw = y >= 28 ? 1 : 0;
-    for (let dx = -hw; dx <= hw; dx++) {
-      setPx(data, 16 + dx, y, bark[Math.floor(hash2D(16 + dx, y, 4621) * bark.length)]);
-    }
+function buildSiberianSpruce(snowy: boolean): THREE.CanvasTexture {
+  const { canvas: hi, ctx } = makeCanvas(OUT_W * SS, OUT_H * SS);
+  const w = hi.width;
+  const h = hi.height;
+  const cx = w * 0.5;
+
+  paintBarkTrunk(ctx, cx, h * 0.08, h, 3, 9, SIBERIAN_BARK, 4643, { flarePx: 4, mossBase: 0.10 });
+  const barkSnap = snapCanvas(hi);
+
+  const whorls = 14;
+  for (let t = 0; t < whorls; t++) {
+    const frac = t / (whorls - 1);
+    const yBase = h * (0.05 + frac * 0.84);
+    const halfSpan = w * (0.05 + Math.pow(frac, 0.72) * 0.21);
+    const ox = (hash1D(t * 31, 4657) - 0.5) * 5;
+    paintFeatheryTier(
+      ctx,
+      cx + ox,
+      yBase,
+      halfSpan,
+      20 + frac * 10,
+      14 + frac * 18,
+      12 + Math.floor(frac * 12),
+      SIBERIAN_FOLIAGE,
+      4679 + t * 59,
+      snowy,
+      snowy ? 0.72 : 0,
+      0.82,
+    );
   }
-  // Very steep narrow candle-like column (max half-width only 5..6 px!)
-  for (let y = 0; y <= 28; y++) {
-    const t = y / 28;
-    const whorl = (y % 2 === 0) ? 1.15 : 0.72;
-    const halfW = Math.round((0.4 + Math.pow(t, 0.75) * 5.2) * whorl);
-    for (let dx = -halfW; dx <= halfW; dx++) {
-      const dist = Math.abs(dx) / Math.max(1, halfW);
-      const n = hash2D(16 + dx, y, 4643);
-      if (dist > 0.8 && n < 0.22) continue;
-      const droopY = dist > 0.55 ? Math.min(30, y + 1) : y;
-      const lit = (1 - t * 0.25) * 0.45 + (1 - dist * 0.35) * 0.20 + n * 0.40;
-      const snowC = snowy ? (y % 2 === 0 ? 0.52 : 0.26) : 0;
-      setPx(data, 16 + dx, droopY, shadePick(Math.max(0, Math.min(0.999, lit)), foliage, snowy, snowC));
-    }
-  }
-  return finalize32Texture(data);
+  return finalize64x96(hi, SIBERIAN_FOLIAGE, SIBERIAN_BARK, barkSnap, snowy);
 }
 
 export interface RegionalFoliageRawSet {
@@ -433,17 +708,17 @@ export interface RegionalFoliageRawSet {
 
 export function createRegionalFoliageRaw(): RegionalFoliageRawSet {
   return {
-    westernHemlockRaw: buildWesternHemlock32(false),
-    douglasFirRaw: buildDouglasFir32(false),
-    sitkaSpruceRaw: buildSitkaSpruce32(false),
-    westernRedcedarRaw: buildWesternRedcedar32(false),
-    redAlderRaw: buildRedAlder32(false),
-    siberianSpruceRaw: buildSiberianSpruce32(false),
-    westernHemlockSnowRaw: buildWesternHemlock32(true),
-    douglasFirSnowRaw: buildDouglasFir32(true),
-    sitkaSpruceSnowRaw: buildSitkaSpruce32(true),
-    westernRedcedarSnowRaw: buildWesternRedcedar32(true),
-    redAlderBareRaw: buildRedAlder32(true),
-    siberianSpruceSnowRaw: buildSiberianSpruce32(true),
+    westernHemlockRaw: buildWesternHemlock(false),
+    douglasFirRaw: buildDouglasFir(false),
+    sitkaSpruceRaw: buildSitkaSpruce(false),
+    westernRedcedarRaw: buildWesternRedcedar(false),
+    redAlderRaw: buildRedAlder(false),
+    siberianSpruceRaw: buildSiberianSpruce(false),
+    westernHemlockSnowRaw: buildWesternHemlock(true),
+    douglasFirSnowRaw: buildDouglasFir(true),
+    sitkaSpruceSnowRaw: buildSitkaSpruce(true),
+    westernRedcedarSnowRaw: buildWesternRedcedar(true),
+    redAlderBareRaw: buildRedAlder(true),
+    siberianSpruceSnowRaw: buildSiberianSpruce(true),
   };
 }

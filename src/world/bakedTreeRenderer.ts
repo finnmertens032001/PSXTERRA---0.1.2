@@ -1187,6 +1187,56 @@ export class BakedTreeRenderer {
   private lastPackedCellSig = '';
   private activeCounts: BakedTreeCounts = { fullTrees: 0, billboards: 0, impostorBlocks: 0 };
   private waterDistAtFn: ((wx: number, wz: number) => number) | null = null;
+  private lastMoveTime = -1;
+  private playerSpeedMps = 0;
+  private packScratch: Array<{ cell: BuiltBakedCell; wantT1: boolean; wantT2: boolean; wantT3: boolean }> = [];
+  private readonly cellScratch = {
+    conifers: [] as number[], coniferInfo: [] as number[], coniferSnow: [] as number[],
+    broads: [] as number[], broadInfo: [] as number[], broadSnow: [] as number[],
+    birches: [] as number[], birchInfo: [] as number[], birchSnow: [] as number[],
+    dwarves: [] as number[], dwarfInfo: [] as number[], dwarfSnow: [] as number[],
+    pines: [] as number[], pineInfo: [] as number[], pineSnow: [] as number[],
+    willows: [] as number[], willowInfo: [] as number[], willowSnow: [] as number[],
+    autumns: [] as number[], autumnInfo: [] as number[], autumnSnow: [] as number[],
+    deadTrees: [] as number[], deadInfo: [] as number[], deadSnow: [] as number[],
+    mtnSpruceNarrow: [] as number[], mtnSpruceNarrowInfo: [] as number[], mtnSpruceNarrowSnow: [] as number[],
+    mtnSpruceFull: [] as number[], mtnSpruceFullInfo: [] as number[], mtnSpruceFullSnow: [] as number[],
+    mtnFir: [] as number[], mtnFirInfo: [] as number[], mtnFirSnow: [] as number[],
+    mtnPine: [] as number[], mtnPineInfo: [] as number[], mtnPineSnow: [] as number[],
+    mtnSapling: [] as number[], mtnSaplingInfo: [] as number[], mtnSaplingSnow: [] as number[],
+    mtnDeadConifer: [] as number[], mtnDeadConiferInfo: [] as number[], mtnDeadConiferSnow: [] as number[],
+    beeches: [] as number[], beechInfo: [] as number[], beechSnow: [] as number[],
+    aspens: [] as number[], aspenInfo: [] as number[], aspenSnow: [] as number[],
+    maples: [] as number[], mapleInfo: [] as number[], mapleSnow: [] as number[],
+    larches: [] as number[], larchInfo: [] as number[], larchSnow: [] as number[],
+    alders: [] as number[], alderInfo: [] as number[], alderSnow: [] as number[],
+    oldOaks: [] as number[], oldOakInfo: [] as number[], oldOakSnow: [] as number[],
+    holmOaks: [] as number[], holmOakInfo: [] as number[], holmOakSnow: [] as number[],
+    corkOaks: [] as number[], corkOakInfo: [] as number[], corkOakSnow: [] as number[],
+    aleppoPines: [] as number[], aleppoPineInfo: [] as number[], aleppoPineSnow: [] as number[],
+    umbrellaPines: [] as number[], umbrellaPineInfo: [] as number[], umbrellaPineSnow: [] as number[],
+    cypresses: [] as number[], cypressInfo: [] as number[], cypressSnow: [] as number[],
+    oliveTrees: [] as number[], oliveTreeInfo: [] as number[], oliveTreeSnow: [] as number[],
+    orangeTrees: [] as number[], orangeTreeInfo: [] as number[], orangeTreeSnow: [] as number[],
+    datePalms: [] as number[], datePalmInfo: [] as number[], datePalmSnow: [] as number[],
+    fanPalms: [] as number[], fanPalmInfo: [] as number[], fanPalmSnow: [] as number[],
+    acacias: [] as number[], acaciaInfo: [] as number[], acaciaSnow: [] as number[],
+    whistlingThorns: [] as number[], whistlingThornInfo: [] as number[], whistlingThornSnow: [] as number[],
+    candelabraEuphorbias: [] as number[], candelabraEuphorbiaInfo: [] as number[], candelabraEuphorbiaSnow: [] as number[],
+    sausageTrees: [] as number[], sausageTreeInfo: [] as number[], sausageTreeSnow: [] as number[],
+    feverTrees: [] as number[], feverTreeInfo: [] as number[], feverTreeSnow: [] as number[],
+    baobabs: [] as number[], baobabInfo: [] as number[], baobabSnow: [] as number[],
+    canopyTrees: [] as number[], canopyTreeInfo: [] as number[], canopyTreeSnow: [] as number[],
+    junglePalms: [] as number[], junglePalmInfo: [] as number[], junglePalmSnow: [] as number[],
+    westernHemlocks: [] as number[], westernHemlockInfo: [] as number[], westernHemlockSnow: [] as number[],
+    douglasFirs: [] as number[], douglasFirInfo: [] as number[], douglasFirSnow: [] as number[],
+    sitkaSpruces: [] as number[], sitkaSpruceInfo: [] as number[], sitkaSpruceSnow: [] as number[],
+    westernRedcedars: [] as number[], westernRedcedarInfo: [] as number[], westernRedcedarSnow: [] as number[],
+    redAlders: [] as number[], redAlderInfo: [] as number[], redAlderSnow: [] as number[],
+    siberianSpruces: [] as number[], siberianSpruceInfo: [] as number[], siberianSpruceSnow: [] as number[],
+    bbMats: [] as number[], bbInfo: [] as number[], bbSnow: [] as number[],
+    impMats: [] as number[], impInfo: [] as number[], impCols: [] as number[], impShapes: [] as number[], impSnow: [] as number[],
+  };
 
   /** Registers an optional signed water-distance lookup so water-bound savanna fever trees grow strictly near real water. */
   setWaterDistProvider(fn: ((wx: number, wz: number) => number) | null): void {
@@ -1733,139 +1783,140 @@ export class BakedTreeRenderer {
     const seed = data.seed;
     const heightAt = (wx: number, wz: number) => this.sampler.heightAt(wx, wz) ?? 0;
 
-    const conifers: number[] = [];
-    const coniferInfo: number[] = [];
-    const coniferSnow: number[] = [];
-    const broads: number[] = [];
-    const broadInfo: number[] = [];
-    const broadSnow: number[] = [];
-    const birches: number[] = [];
-    const birchInfo: number[] = [];
-    const birchSnow: number[] = [];
-    const dwarves: number[] = [];
-    const dwarfInfo: number[] = [];
-    const dwarfSnow: number[] = [];
-    const pines: number[] = [];
-    const pineInfo: number[] = [];
-    const pineSnow: number[] = [];
-    const willows: number[] = [];
-    const willowInfo: number[] = [];
-    const willowSnow: number[] = [];
-    const autumns: number[] = [];
-    const autumnInfo: number[] = [];
-    const autumnSnow: number[] = [];
-    const deadTrees: number[] = [];
-    const deadInfo: number[] = [];
-    const deadSnow: number[] = [];
-    const mtnSpruceNarrow: number[] = [];
-    const mtnSpruceNarrowInfo: number[] = [];
-    const mtnSpruceNarrowSnow: number[] = [];
-    const mtnSpruceFull: number[] = [];
-    const mtnSpruceFullInfo: number[] = [];
-    const mtnSpruceFullSnow: number[] = [];
-    const mtnFir: number[] = [];
-    const mtnFirInfo: number[] = [];
-    const mtnFirSnow: number[] = [];
-    const mtnPine: number[] = [];
-    const mtnPineInfo: number[] = [];
-    const mtnPineSnow: number[] = [];
-    const mtnSapling: number[] = [];
-    const mtnSaplingInfo: number[] = [];
-    const mtnSaplingSnow: number[] = [];
-    const mtnDeadConifer: number[] = [];
-    const mtnDeadConiferInfo: number[] = [];
-    const mtnDeadConiferSnow: number[] = [];
-    const beeches: number[] = [];
-    const beechInfo: number[] = [];
-    const beechSnow: number[] = [];
-    const aspens: number[] = [];
-    const aspenInfo: number[] = [];
-    const aspenSnow: number[] = [];
-    const maples: number[] = [];
-    const mapleInfo: number[] = [];
-    const mapleSnow: number[] = [];
-    const larches: number[] = [];
-    const larchInfo: number[] = [];
-    const larchSnow: number[] = [];
-    const alders: number[] = [];
-    const alderInfo: number[] = [];
-    const alderSnow: number[] = [];
-    const oldOaks: number[] = [];
-    const oldOakInfo: number[] = [];
-    const oldOakSnow: number[] = [];
-    const holmOaks: number[] = [];
-    const holmOakInfo: number[] = [];
-    const holmOakSnow: number[] = [];
-    const corkOaks: number[] = [];
-    const corkOakInfo: number[] = [];
-    const corkOakSnow: number[] = [];
-    const aleppoPines: number[] = [];
-    const aleppoPineInfo: number[] = [];
-    const aleppoPineSnow: number[] = [];
-    const umbrellaPines: number[] = [];
-    const umbrellaPineInfo: number[] = [];
-    const umbrellaPineSnow: number[] = [];
-    const cypresses: number[] = [];
-    const cypressInfo: number[] = [];
-    const cypressSnow: number[] = [];
-    const oliveTrees: number[] = [];
-    const oliveTreeInfo: number[] = [];
-    const oliveTreeSnow: number[] = [];
-    const orangeTrees: number[] = [];
-    const orangeTreeInfo: number[] = [];
-    const orangeTreeSnow: number[] = [];
-    const datePalms: number[] = [];
-    const datePalmInfo: number[] = [];
-    const datePalmSnow: number[] = [];
-    const fanPalms: number[] = [];
-    const fanPalmInfo: number[] = [];
-    const fanPalmSnow: number[] = [];
-    const acacias: number[] = [];
-    const acaciaInfo: number[] = [];
-    const acaciaSnow: number[] = [];
-    const whistlingThorns: number[] = [];
-    const whistlingThornInfo: number[] = [];
-    const whistlingThornSnow: number[] = [];
-    const candelabraEuphorbias: number[] = [];
-    const candelabraEuphorbiaInfo: number[] = [];
-    const candelabraEuphorbiaSnow: number[] = [];
-    const sausageTrees: number[] = [];
-    const sausageTreeInfo: number[] = [];
-    const sausageTreeSnow: number[] = [];
-    const feverTrees: number[] = [];
-    const feverTreeInfo: number[] = [];
-    const feverTreeSnow: number[] = [];
-    const baobabs: number[] = [];
-    const baobabInfo: number[] = [];
-    const baobabSnow: number[] = [];
-    const canopyTrees: number[] = [];
-    const canopyTreeInfo: number[] = [];
-    const canopyTreeSnow: number[] = [];
-    const junglePalms: number[] = [];
-    const junglePalmInfo: number[] = [];
-    const junglePalmSnow: number[] = [];
-    const westernHemlocks: number[] = [];
-    const westernHemlockInfo: number[] = [];
-    const westernHemlockSnow: number[] = [];
-    const douglasFirs: number[] = [];
-    const douglasFirInfo: number[] = [];
-    const douglasFirSnow: number[] = [];
-    const sitkaSpruces: number[] = [];
-    const sitkaSpruceInfo: number[] = [];
-    const sitkaSpruceSnow: number[] = [];
-    const westernRedcedars: number[] = [];
-    const westernRedcedarInfo: number[] = [];
-    const westernRedcedarSnow: number[] = [];
-    const redAlders: number[] = [];
-    const redAlderInfo: number[] = [];
-    const redAlderSnow: number[] = [];
-    const siberianSpruces: number[] = [];
-    const siberianSpruceInfo: number[] = [];
-    const siberianSpruceSnow: number[] = [];
+    const s = this.cellScratch;
+    const conifers = s.conifers; conifers.length = 0;
+    const coniferInfo = s.coniferInfo; coniferInfo.length = 0;
+    const coniferSnow = s.coniferSnow; coniferSnow.length = 0;
+    const broads = s.broads; broads.length = 0;
+    const broadInfo = s.broadInfo; broadInfo.length = 0;
+    const broadSnow = s.broadSnow; broadSnow.length = 0;
+    const birches = s.birches; birches.length = 0;
+    const birchInfo = s.birchInfo; birchInfo.length = 0;
+    const birchSnow = s.birchSnow; birchSnow.length = 0;
+    const dwarves = s.dwarves; dwarves.length = 0;
+    const dwarfInfo = s.dwarfInfo; dwarfInfo.length = 0;
+    const dwarfSnow = s.dwarfSnow; dwarfSnow.length = 0;
+    const pines = s.pines; pines.length = 0;
+    const pineInfo = s.pineInfo; pineInfo.length = 0;
+    const pineSnow = s.pineSnow; pineSnow.length = 0;
+    const willows = s.willows; willows.length = 0;
+    const willowInfo = s.willowInfo; willowInfo.length = 0;
+    const willowSnow = s.willowSnow; willowSnow.length = 0;
+    const autumns = s.autumns; autumns.length = 0;
+    const autumnInfo = s.autumnInfo; autumnInfo.length = 0;
+    const autumnSnow = s.autumnSnow; autumnSnow.length = 0;
+    const deadTrees = s.deadTrees; deadTrees.length = 0;
+    const deadInfo = s.deadInfo; deadInfo.length = 0;
+    const deadSnow = s.deadSnow; deadSnow.length = 0;
+    const mtnSpruceNarrow = s.mtnSpruceNarrow; mtnSpruceNarrow.length = 0;
+    const mtnSpruceNarrowInfo = s.mtnSpruceNarrowInfo; mtnSpruceNarrowInfo.length = 0;
+    const mtnSpruceNarrowSnow = s.mtnSpruceNarrowSnow; mtnSpruceNarrowSnow.length = 0;
+    const mtnSpruceFull = s.mtnSpruceFull; mtnSpruceFull.length = 0;
+    const mtnSpruceFullInfo = s.mtnSpruceFullInfo; mtnSpruceFullInfo.length = 0;
+    const mtnSpruceFullSnow = s.mtnSpruceFullSnow; mtnSpruceFullSnow.length = 0;
+    const mtnFir = s.mtnFir; mtnFir.length = 0;
+    const mtnFirInfo = s.mtnFirInfo; mtnFirInfo.length = 0;
+    const mtnFirSnow = s.mtnFirSnow; mtnFirSnow.length = 0;
+    const mtnPine = s.mtnPine; mtnPine.length = 0;
+    const mtnPineInfo = s.mtnPineInfo; mtnPineInfo.length = 0;
+    const mtnPineSnow = s.mtnPineSnow; mtnPineSnow.length = 0;
+    const mtnSapling = s.mtnSapling; mtnSapling.length = 0;
+    const mtnSaplingInfo = s.mtnSaplingInfo; mtnSaplingInfo.length = 0;
+    const mtnSaplingSnow = s.mtnSaplingSnow; mtnSaplingSnow.length = 0;
+    const mtnDeadConifer = s.mtnDeadConifer; mtnDeadConifer.length = 0;
+    const mtnDeadConiferInfo = s.mtnDeadConiferInfo; mtnDeadConiferInfo.length = 0;
+    const mtnDeadConiferSnow = s.mtnDeadConiferSnow; mtnDeadConiferSnow.length = 0;
+    const beeches = s.beeches; beeches.length = 0;
+    const beechInfo = s.beechInfo; beechInfo.length = 0;
+    const beechSnow = s.beechSnow; beechSnow.length = 0;
+    const aspens = s.aspens; aspens.length = 0;
+    const aspenInfo = s.aspenInfo; aspenInfo.length = 0;
+    const aspenSnow = s.aspenSnow; aspenSnow.length = 0;
+    const maples = s.maples; maples.length = 0;
+    const mapleInfo = s.mapleInfo; mapleInfo.length = 0;
+    const mapleSnow = s.mapleSnow; mapleSnow.length = 0;
+    const larches = s.larches; larches.length = 0;
+    const larchInfo = s.larchInfo; larchInfo.length = 0;
+    const larchSnow = s.larchSnow; larchSnow.length = 0;
+    const alders = s.alders; alders.length = 0;
+    const alderInfo = s.alderInfo; alderInfo.length = 0;
+    const alderSnow = s.alderSnow; alderSnow.length = 0;
+    const oldOaks = s.oldOaks; oldOaks.length = 0;
+    const oldOakInfo = s.oldOakInfo; oldOakInfo.length = 0;
+    const oldOakSnow = s.oldOakSnow; oldOakSnow.length = 0;
+    const holmOaks = s.holmOaks; holmOaks.length = 0;
+    const holmOakInfo = s.holmOakInfo; holmOakInfo.length = 0;
+    const holmOakSnow = s.holmOakSnow; holmOakSnow.length = 0;
+    const corkOaks = s.corkOaks; corkOaks.length = 0;
+    const corkOakInfo = s.corkOakInfo; corkOakInfo.length = 0;
+    const corkOakSnow = s.corkOakSnow; corkOakSnow.length = 0;
+    const aleppoPines = s.aleppoPines; aleppoPines.length = 0;
+    const aleppoPineInfo = s.aleppoPineInfo; aleppoPineInfo.length = 0;
+    const aleppoPineSnow = s.aleppoPineSnow; aleppoPineSnow.length = 0;
+    const umbrellaPines = s.umbrellaPines; umbrellaPines.length = 0;
+    const umbrellaPineInfo = s.umbrellaPineInfo; umbrellaPineInfo.length = 0;
+    const umbrellaPineSnow = s.umbrellaPineSnow; umbrellaPineSnow.length = 0;
+    const cypresses = s.cypresses; cypresses.length = 0;
+    const cypressInfo = s.cypressInfo; cypressInfo.length = 0;
+    const cypressSnow = s.cypressSnow; cypressSnow.length = 0;
+    const oliveTrees = s.oliveTrees; oliveTrees.length = 0;
+    const oliveTreeInfo = s.oliveTreeInfo; oliveTreeInfo.length = 0;
+    const oliveTreeSnow = s.oliveTreeSnow; oliveTreeSnow.length = 0;
+    const orangeTrees = s.orangeTrees; orangeTrees.length = 0;
+    const orangeTreeInfo = s.orangeTreeInfo; orangeTreeInfo.length = 0;
+    const orangeTreeSnow = s.orangeTreeSnow; orangeTreeSnow.length = 0;
+    const datePalms = s.datePalms; datePalms.length = 0;
+    const datePalmInfo = s.datePalmInfo; datePalmInfo.length = 0;
+    const datePalmSnow = s.datePalmSnow; datePalmSnow.length = 0;
+    const fanPalms = s.fanPalms; fanPalms.length = 0;
+    const fanPalmInfo = s.fanPalmInfo; fanPalmInfo.length = 0;
+    const fanPalmSnow = s.fanPalmSnow; fanPalmSnow.length = 0;
+    const acacias = s.acacias; acacias.length = 0;
+    const acaciaInfo = s.acaciaInfo; acaciaInfo.length = 0;
+    const acaciaSnow = s.acaciaSnow; acaciaSnow.length = 0;
+    const whistlingThorns = s.whistlingThorns; whistlingThorns.length = 0;
+    const whistlingThornInfo = s.whistlingThornInfo; whistlingThornInfo.length = 0;
+    const whistlingThornSnow = s.whistlingThornSnow; whistlingThornSnow.length = 0;
+    const candelabraEuphorbias = s.candelabraEuphorbias; candelabraEuphorbias.length = 0;
+    const candelabraEuphorbiaInfo = s.candelabraEuphorbiaInfo; candelabraEuphorbiaInfo.length = 0;
+    const candelabraEuphorbiaSnow = s.candelabraEuphorbiaSnow; candelabraEuphorbiaSnow.length = 0;
+    const sausageTrees = s.sausageTrees; sausageTrees.length = 0;
+    const sausageTreeInfo = s.sausageTreeInfo; sausageTreeInfo.length = 0;
+    const sausageTreeSnow = s.sausageTreeSnow; sausageTreeSnow.length = 0;
+    const feverTrees = s.feverTrees; feverTrees.length = 0;
+    const feverTreeInfo = s.feverTreeInfo; feverTreeInfo.length = 0;
+    const feverTreeSnow = s.feverTreeSnow; feverTreeSnow.length = 0;
+    const baobabs = s.baobabs; baobabs.length = 0;
+    const baobabInfo = s.baobabInfo; baobabInfo.length = 0;
+    const baobabSnow = s.baobabSnow; baobabSnow.length = 0;
+    const canopyTrees = s.canopyTrees; canopyTrees.length = 0;
+    const canopyTreeInfo = s.canopyTreeInfo; canopyTreeInfo.length = 0;
+    const canopyTreeSnow = s.canopyTreeSnow; canopyTreeSnow.length = 0;
+    const junglePalms = s.junglePalms; junglePalms.length = 0;
+    const junglePalmInfo = s.junglePalmInfo; junglePalmInfo.length = 0;
+    const junglePalmSnow = s.junglePalmSnow; junglePalmSnow.length = 0;
+    const westernHemlocks = s.westernHemlocks; westernHemlocks.length = 0;
+    const westernHemlockInfo = s.westernHemlockInfo; westernHemlockInfo.length = 0;
+    const westernHemlockSnow = s.westernHemlockSnow; westernHemlockSnow.length = 0;
+    const douglasFirs = s.douglasFirs; douglasFirs.length = 0;
+    const douglasFirInfo = s.douglasFirInfo; douglasFirInfo.length = 0;
+    const douglasFirSnow = s.douglasFirSnow; douglasFirSnow.length = 0;
+    const sitkaSpruces = s.sitkaSpruces; sitkaSpruces.length = 0;
+    const sitkaSpruceInfo = s.sitkaSpruceInfo; sitkaSpruceInfo.length = 0;
+    const sitkaSpruceSnow = s.sitkaSpruceSnow; sitkaSpruceSnow.length = 0;
+    const westernRedcedars = s.westernRedcedars; westernRedcedars.length = 0;
+    const westernRedcedarInfo = s.westernRedcedarInfo; westernRedcedarInfo.length = 0;
+    const westernRedcedarSnow = s.westernRedcedarSnow; westernRedcedarSnow.length = 0;
+    const redAlders = s.redAlders; redAlders.length = 0;
+    const redAlderInfo = s.redAlderInfo; redAlderInfo.length = 0;
+    const redAlderSnow = s.redAlderSnow; redAlderSnow.length = 0;
+    const siberianSpruces = s.siberianSpruces; siberianSpruces.length = 0;
+    const siberianSpruceInfo = s.siberianSpruceInfo; siberianSpruceInfo.length = 0;
+    const siberianSpruceSnow = s.siberianSpruceSnow; siberianSpruceSnow.length = 0;
 
-    const bbMats: number[] = [];
-    const bbInfo: number[] = [];
-    const bbSnow: number[] = [];
+    const bbMats = s.bbMats; bbMats.length = 0;
+    const bbInfo = s.bbInfo; bbInfo.length = 0;
+    const bbSnow = s.bbSnow; bbSnow.length = 0;
 
     const trunksColl: TrunkCollider[] = [];
     const torchTrees: TorchTreeCollider[] = [];
@@ -2181,11 +2232,11 @@ export class BakedTreeRenderer {
 
     // Tier 3: 16 m uneven-ridgeline block impostors built strictly from active member baked trees
     const blocks = buildImpostorBlocksForCell(cell, cellSizeM, seed, heightAt, this.removedIds);
-    const impMats: number[] = [];
-    const impInfo: number[] = [];
-    const impCols: number[] = [];
-    const impShapes: number[] = [];
-    const impSnow: number[] = [];
+    const impMats = s.impMats; impMats.length = 0;
+    const impInfo = s.impInfo; impInfo.length = 0;
+    const impCols = s.impCols; impCols.length = 0;
+    const impShapes = s.impShapes; impShapes.length = 0;
+    const impSnow = s.impSnow; impSnow.length = 0;
 
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
@@ -2456,7 +2507,7 @@ export class BakedTreeRenderer {
       }
       built++;
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (built >= 4 && now - t0 >= budgetMs) break;
+      if (built >= 1 && now - t0 >= budgetMs) break;
     }
   }
 
@@ -2499,7 +2550,8 @@ export class BakedTreeRenderer {
     const halfDiag = TREE_CELL_M * 0.72;
     const crossPad = Math.max(TREE_FADE_HALF_M, 48) + TREE_HYSTERESIS_M + 4;
 
-    const toPack: Array<{ cell: BuiltBakedCell; wantT1: boolean; wantT2: boolean; wantT3: boolean }> = [];
+    const toPack = this.packScratch;
+    toPack.length = 0;
     let cellSig = '';
 
     for (const c of this.builtCells.values()) {
@@ -2725,21 +2777,30 @@ export class BakedTreeRenderer {
 
     const px = playerPos.x;
     const pz = playerPos.z;
+    if (this.lastMoveTime >= 0 && Number.isFinite(this.lastPlayerX)) {
+      const dt = elapsed - this.lastMoveTime;
+      if (dt > 0.001 && dt < 1.0) {
+        const instSpeed = Math.hypot(px - this.lastPlayerX, pz - this.lastPlayerZ) / dt;
+        this.playerSpeedMps = this.playerSpeedMps * 0.72 + instSpeed * 0.28;
+      }
+    }
+    this.lastMoveTime = elapsed;
     this.lastPlayerX = px;
     this.lastPlayerZ = pz;
-    if (!Number.isFinite(this.lastScanX) || Math.hypot(px - this.lastScanX, pz - this.lastScanZ) > 32) {
+    if (!Number.isFinite(this.lastScanX) || Math.hypot(px - this.lastScanX, pz - this.lastScanZ) > 40) {
       this.scanPrefetchCells(px, pz);
       this.lastScanX = px;
       this.lastScanZ = pz;
     }
 
-    this.pumpBuilds(5.5);
+    const buildBudgetMs = this.playerSpeedMps > 20 ? 2.6 : 4.2;
+    this.pumpBuilds(buildBudgetMs);
 
     const yaw = camera.rotation.y;
     const pitch = camera.rotation.x;
     const camMoved = !Number.isFinite(this.lastPackX) ? Infinity : Math.hypot(px - this.lastPackX, pz - this.lastPackZ);
     const camTurned = Math.abs(yaw - this.lastPackYaw) + Math.abs(pitch - this.lastPackPitch);
-    if (this.packDirty || camMoved > 2.0 || camTurned > 0.03) {
+    if (this.packDirty || camMoved > 5.0 || camTurned > 0.055) {
       this.packVisible(camera, px, pz, this.packDirty);
       this.packDirty = false;
       this.lastPackX = px;
