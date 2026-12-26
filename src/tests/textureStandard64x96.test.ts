@@ -256,15 +256,15 @@ describe('PSX Terra 64x96 Texture Resolution Standard', () => {
       'textures/tropicalParadiseTextures.ts',
     ]);
 
-    // Ground atlases & shader half-texel clamps match 64x96 cells
+    // Ground atlases & shader half-texel clamps match 128x128 PoT cells
     const hfwSrc = fs.readFileSync(path.resolve('src/terrain/heightfieldWorld.ts'), 'utf8');
-    expect(hfwSrc).toContain('const tileW = STANDARD_TEX_W;');
-    expect(hfwSrc).toContain('const tileH = STANDARD_TEX_H;');
+    expect(hfwSrc).toContain('const tileW = GROUND_TILE_SIZE;');
+    expect(hfwSrc).toContain('const tileH = GROUND_TILE_SIZE;');
     expect(hfwSrc).toContain('ctx.drawImage(savImg, 0, 0, tileW, tileH, tileW * 2, 0, tileW, tileH);');
 
     const shaderSrc = fs.readFileSync(path.resolve('src/terrain/biomeTerrainShader.ts'), 'utf8');
-    expect(shaderSrc).toContain('vec2(0.0078125, 0.00520833)');
-    expect(shaderSrc).toContain('vec2(0.9921875, 0.99479167)');
+    expect(shaderSrc).toContain('vec2(0.00390625, 0.00390625)');
+    expect(shaderSrc).toContain('vec2(0.99609375, 0.99609375)');
 
     // Flame spritesheet standardizes 4 cells to 64x96 each (256x96)
     const torchSrc = fs.readFileSync(path.resolve('src/world/torch.ts'), 'utf8');

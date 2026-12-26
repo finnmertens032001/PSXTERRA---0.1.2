@@ -16,7 +16,7 @@ import { fbm2D, hash2D } from '../core/noise';
 import type { PsxSharedUniforms } from '../style/psxShaderChunks';
 import type { FoliageTextureSet } from '../textures/foliage';
 import type { GroundTextureSet } from '../textures/ground';
-import { makeMipmappedTextureFromRgba, STANDARD_TEX_H, STANDARD_TEX_W } from '../textures/texUtils';
+import { GROUND_TILE_SIZE, makeMipmappedTextureFromRgba } from '../textures/texUtils';
 import type { WaterTextureSet } from '../textures/water';
 import {
   estimateTreeLineM,
@@ -310,8 +310,8 @@ export class HeightfieldWorld {
     this.biomeBankTex.needsUpdate = true;
 
     if (!this.mainGroundAtlas) {
-      const tileW = STANDARD_TEX_W;
-      const tileH = STANDARD_TEX_H;
+      const tileW = GROUND_TILE_SIZE;
+      const tileH = GROUND_TILE_SIZE;
       const atlasCanvas = document.createElement('canvas');
       atlasCanvas.width = tileW * 2;
       atlasCanvas.height = tileH * 2;
@@ -336,8 +336,8 @@ export class HeightfieldWorld {
     }
 
     if (!this.extraGroundAtlas) {
-      const tileW = STANDARD_TEX_W;
-      const tileH = STANDARD_TEX_H;
+      const tileW = GROUND_TILE_SIZE;
+      const tileH = GROUND_TILE_SIZE;
       const atlasCanvas = document.createElement('canvas');
       atlasCanvas.width = tileW * 4;
       atlasCanvas.height = tileH * 2;

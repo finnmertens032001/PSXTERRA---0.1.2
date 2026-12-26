@@ -173,26 +173,26 @@ export function createBiomeTerrainMaterial(
         varying vec3 vBiomeWorldPos;
         varying vec3 vBiomeWorldNormal;
 
-        // 2x2 main atlas quadrants (128x192, 64x96 cells, flipY = true): forestFloor=(0,0.5), grass=(0.5,0.5), rock=(0,0), dirt=(0.5,0)
-        // Half-texel clamp inside each 64x96 quadrant (x: 0.5/64, y: 0.5/96) prevents neighbor bleed seams.
+        // 2x2 main atlas quadrants (256x256, 128x128 cells, flipY = true): forestFloor=(0,0.5), grass=(0.5,0.5), rock=(0,0), dirt=(0.5,0)
+        // Half-texel clamp inside each 128x128 quadrant (0.5/128 = 0.00390625) prevents neighbor bleed seams.
         vec3 sampleMainGround(vec2 qBase, vec2 tileUv) {
-          vec2 cUv = clamp(fract(tileUv), vec2(0.0078125, 0.00520833), vec2(0.9921875, 0.99479167));
+          vec2 cUv = clamp(fract(tileUv), vec2(0.00390625, 0.00390625), vec2(0.99609375, 0.99609375));
           vec2 qUv = qBase + cUv * 0.5;
           return texture2D(uMainGroundAtlas, qUv).rgb;
         }
 
-        // 4x2 extra atlas (256x192, 64x96 cells, flipY = true):
+        // 4x2 extra atlas (512x256, 128x128 cells, flipY = true):
         //   Left 2x2 (u in [0,0.5]): sand=(0,0.5), gravel=(0.5,0.5), mud=(0,0), snow=(0.5,0)
         //   Right 2x2 (u in [0.5,1]): savanna laterite=(col2,row0), sandy tan=(col3,row0), cracked mud=(col2,row1)
-        // Half-texel clamp inside each 64x96 cell (x: 0.5/64, y: 0.5/96) prevents neighbor bleed seams.
+        // Half-texel clamp inside each 128x128 cell (0.5/128 = 0.00390625) prevents neighbor bleed seams.
         vec3 sampleExtraGround(vec2 qBase, vec2 tileUv) {
-          vec2 cUv = clamp(fract(tileUv), vec2(0.0078125, 0.00520833), vec2(0.9921875, 0.99479167));
+          vec2 cUv = clamp(fract(tileUv), vec2(0.00390625, 0.00390625), vec2(0.99609375, 0.99609375));
           vec2 qUv = vec2(qBase.x * 0.5 + cUv.x * 0.25, qBase.y + cUv.y * 0.5);
           return texture2D(uExtraGroundAtlas, qUv).rgb;
         }
 
         vec3 sampleSavannaGround(float tileIdx, vec2 tileUv) {
-          vec2 cUv = clamp(fract(tileUv), vec2(0.0078125, 0.00520833), vec2(0.9921875, 0.99479167));
+          vec2 cUv = clamp(fract(tileUv), vec2(0.00390625, 0.00390625), vec2(0.99609375, 0.99609375));
           float uBase = tileIdx == 1.0 ? 0.75 : 0.50;
           float vBase = tileIdx == 2.0 ? 0.00 : 0.50;
           return texture2D(uExtraGroundAtlas, vec2(uBase + cUv.x * 0.25, vBase + cUv.y * 0.5)).rgb;

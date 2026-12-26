@@ -53,7 +53,7 @@ function buildRustedMetal(size = 128): THREE.CanvasTexture {
   applyGrime(d, size, size, 1031, 0.35);
   applySeamAO(d, size, size, 6, 0.4);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, RUST_METAL_PALETTE, 0.48, 36, true);
+  return finalizePixelTexture(canvas, ctx, RUST_METAL_PALETTE, 0.48, 36, true, true);
 }
 
 function buildCrate(size = 128): THREE.CanvasTexture {
@@ -103,7 +103,7 @@ function buildCrate(size = 128): THREE.CanvasTexture {
   applyGrime(img.data, size, size, 1117, 0.34);
   applySeamAO(img.data, size, size, 10, 0.45);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, WOOD_PALETTE, 0.42, 36, false);
+  return finalizePixelTexture(canvas, ctx, WOOD_PALETTE, 0.42, 36, false, true);
 }
 
 function buildBoulder(size = 128): THREE.CanvasTexture {
@@ -145,7 +145,7 @@ function buildBoulder(size = 128): THREE.CanvasTexture {
   }
   applyGrime(d, size, size, 1223, 0.28);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.36, 42, true);
+  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.36, 42, true, true);
 }
 
 export function createPropTextures(): PropTextureSet {

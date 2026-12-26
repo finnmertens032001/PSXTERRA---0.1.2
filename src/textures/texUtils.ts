@@ -23,6 +23,11 @@ export function makeCanvas(w: number, h: number): {
 
 export const STANDARD_TEX_W = 64;
 export const STANDARD_TEX_H = 96;
+export const TREE_TEX_W = 128;
+export const TREE_TEX_H = 256;
+export const CLUMP_TEX_W = 256;
+export const CLUMP_TEX_H = 128;
+export const GROUND_TILE_SIZE = 128;
 
 /**
  * Resamples a canvas to the target dimensions using strict nearest-neighbor sampling.
@@ -54,6 +59,60 @@ export function resampleCanvasNearest(
       dData[di + 1] = sData[si + 1];
       dData[di + 2] = sData[si + 2];
       dData[di + 3] = sData[si + 3];
+    }
+  }
+  ctx.putImageData(dImg, 0, 0);
+  return dst;
+}
+
+/**
+ * Fits a canvas into dstW x dstH using strict uniform scaling (zero squashing or stretching),
+ * nearest-neighbor sampling, optional 1-bit alpha cutoff (sharp edges, zero halos),
+ * and transparent padding. Bottom-aligns by default so tree trunks stay grounded.
+ */
+export function fitCanvasPreserveAspect(
+  src: HTMLCanvasElement,
+  dstW: number,
+  dstH: number,
+  opts?: { alphaCut?: boolean; align?: 'bottom' | 'center' },
+): HTMLCanvasElement {
+  const sw = src.width;
+  const sh = src.height;
+  if (sw === dstW && sh === dstH) return src;
+  const scale = Math.min(dstW / Math.max(1, sw), dstH / Math.max(1, sh));
+  const drawW = Math.max(1, Math.min(dstW, Math.round(sw * scale)));
+  const drawH = Math.max(1, Math.min(dstH, Math.round(sh * scale)));
+  const offX = Math.floor((dstW - drawW) * 0.5);
+  const offY = opts?.align === 'center' ? Math.floor((dstH - drawH) * 0.5) : dstH - drawH;
+
+  const { canvas: dst, ctx } = makeCanvas(dstW, dstH);
+  const srcCtx = src.getContext('2d', { willReadFrequently: true })!;
+  const sData = srcCtx.getImageData(0, 0, sw, sh).data;
+  const dImg = ctx.createImageData(dstW, dstH);
+  const dData = dImg.data;
+  const alphaCut = opts?.alphaCut ?? false;
+
+  for (let y = 0; y < drawH; y++) {
+    const sy = Math.min(sh - 1, Math.floor(((y + 0.5) * sh) / drawH));
+    const sRow = sy * sw * 4;
+    const dRow = (offY + y) * dstW * 4;
+    for (let x = 0; x < drawW; x++) {
+      const sx = Math.min(sw - 1, Math.floor(((x + 0.5) * sw) / drawW));
+      const si = sRow + sx * 4;
+      const di = dRow + (offX + x) * 4;
+      const a = sData[si + 3];
+      if (alphaCut) {
+        if (a < 128) continue;
+        dData[di] = sData[si];
+        dData[di + 1] = sData[si + 1];
+        dData[di + 2] = sData[si + 2];
+        dData[di + 3] = 255;
+      } else {
+        dData[di] = sData[si];
+        dData[di + 1] = sData[si + 1];
+        dData[di + 2] = sData[si + 2];
+        dData[di + 3] = a;
+      }
     }
   }
   ctx.putImageData(dImg, 0, 0);
@@ -213,9 +272,10 @@ export function finalizePixelTexture(
   ditherStrength: number,
   spread = 42,
   repeat = true,
+  keepSize = false,
 ): THREE.CanvasTexture {
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
   ditherBufferToPalette(img.data, canvas.width, canvas.height, palette, ditherStrength, spread);
   ctx.putImageData(img, 0, 0);
-  return makeNearestTexture(canvas, repeat, true);
+  return makeNearestTexture(canvas, repeat, true, keepSize ? { keepSize: true } : undefined);
 }

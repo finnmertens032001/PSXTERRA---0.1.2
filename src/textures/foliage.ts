@@ -8,7 +8,19 @@ import * as THREE from 'three';
 import { hash1D, hash2D, tileableNoise2D } from '../core/noise';
 import { MEADOW_GRASS_PALETTE, TREE_FOLIAGE_PALETTE, WOOD_PALETTE, type RGB } from '../style/palettes';
 import { ditherBufferToPalette } from '../style/dither';
-import { makeCanvas, makeMipmappedTextureFromCanvas, makeMipmappedTextureFromRgba, makeNearestTexture, resampleCanvasNearest, STANDARD_TEX_H, STANDARD_TEX_W } from './texUtils';
+import {
+  CLUMP_TEX_H,
+  CLUMP_TEX_W,
+  makeCanvas,
+  makeMipmappedTextureFromCanvas,
+  makeMipmappedTextureFromRgba,
+  makeNearestTexture,
+  resampleCanvasNearest,
+  STANDARD_TEX_H,
+  STANDARD_TEX_W,
+  TREE_TEX_H,
+  TREE_TEX_W,
+} from './texUtils';
 import { speciesCrownBaseFrac } from '../terrain/bakedTrees';
 import {
   SPECIES_ALDER,
@@ -625,8 +637,8 @@ function buildConiferTexture(): THREE.CanvasTexture {
     ctx.fillStyle = t < 3 ? 'rgb(36,60,36)' : 'rgb(36,36,12)';
     ctx.beginPath();
     ctx.moveTo(cx, yBase - 46 - frac * 18);
-    ctx.lineTo(cx - halfSpan * 0.76, yBase + 26);
-    ctx.lineTo(cx + halfSpan * 0.76, yBase + 26);
+    ctx.lineTo(cx - halfSpan * 0.46, yBase + 22);
+    ctx.lineTo(cx + halfSpan * 0.46, yBase + 22);
     ctx.closePath();
     ctx.fill();
 
@@ -2440,12 +2452,12 @@ function buildConiferSnowTexture(): THREE.CanvasTexture {
     const yBase = h * (0.08 + frac * 0.8);
     const halfSpan = w * (0.07 + Math.pow(frac, 0.82) * 0.41);
 
-    // Dark evergreen underside shadow
+    // Dark evergreen underside shadow (kept tight inside branch tips so zero flat corners peek out)
     ctx.fillStyle = t < 3 ? 'rgb(30,48,38)' : 'rgb(22,34,26)';
     ctx.beginPath();
     ctx.moveTo(cx, yBase - 46 - frac * 18);
-    ctx.lineTo(cx - halfSpan * 0.76, yBase + 26);
-    ctx.lineTo(cx + halfSpan * 0.76, yBase + 26);
+    ctx.lineTo(cx - halfSpan * 0.46, yBase + 22);
+    ctx.lineTo(cx + halfSpan * 0.46, yBase + 22);
     ctx.closePath();
     ctx.fill();
 
@@ -3883,12 +3895,12 @@ function buildMtnSpruceLikeTexture(opts: {
     const halfSpan = w * (0.04 + Math.pow(frac, widthExp) * maxHalfSpanFrac) * raggedTier;
     const droop = (14 + frac * 34) * droopMul;
 
-    // Dark interior branch shadow mass for deep PS1 crown volume
+    // Dark interior branch shadow mass kept tight inside outer feathery sprays
     ctx.fillStyle = snowy ? 'rgb(24,36,30)' : palette[0];
     ctx.beginPath();
-    ctx.moveTo(cx, yBase - 34 - frac * 14);
-    ctx.lineTo(cx - halfSpan * 0.72, yBase + droop * 0.65);
-    ctx.lineTo(cx + halfSpan * 0.72, yBase + droop * 0.65);
+    ctx.moveTo(cx, yBase - 30 - frac * 14);
+    ctx.lineTo(cx - halfSpan * 0.46, yBase + droop * 0.55);
+    ctx.lineTo(cx + halfSpan * 0.46, yBase + droop * 0.55);
     ctx.closePath();
     ctx.fill();
 
@@ -5183,11 +5195,18 @@ export function createFoliageTextures(): FoliageTextureSet {
   );
   const impostorAtlas = buildImpostorAtlasTexture();
 
-  const toMipTree = (src: THREE.CanvasTexture, mipContrastSoften: number): THREE.Texture => {
-    const stdCanvas = resampleCanvasNearest(src.image as HTMLCanvasElement, STANDARD_TEX_W, STANDARD_TEX_H);
+  const toMipTree = (
+    src: THREE.CanvasTexture,
+    mipContrastSoften: number,
+    targetW = TREE_TEX_W,
+    targetH = TREE_TEX_H,
+  ): THREE.Texture => {
+    // Full-frame nearest resample keeps tree height & UV framing 1:1 with 0.1.1 speciesWidthRatio
+    // (padding square broadleafs inside 128x256 would shrink them to half height on screen)
+    const stdCanvas = resampleCanvasNearest(src.image as HTMLCanvasElement, targetW, targetH);
     const tex = makeMipmappedTextureFromCanvas(stdCanvas, {
       alphaTest: 0.45,
-      maxLevels: 5,
+      maxLevels: 6,
       dilatePasses: 3,
       mipContrastSoften,
       repeat: false,
@@ -5286,9 +5305,9 @@ export function createFoliageTextures(): FoliageTextureSet {
   const sausageTreeSnow = toMipTree(savannaRaw.sausageTreeSnowRaw, 0.22);
   const feverTreeSnow = toMipTree(savannaRaw.feverTreeSnowRaw, 0.22);
 
-  const coniferClump = toMipTree(coniferClumpRaw, 0.26);
-  const broadleafClump = toMipTree(broadleafClumpRaw, 0.26);
-  const mixedClump = toMipTree(mixedClumpRaw, 0.26);
+  const coniferClump = toMipTree(coniferClumpRaw, 0.26, CLUMP_TEX_W, CLUMP_TEX_H);
+  const broadleafClump = toMipTree(broadleafClumpRaw, 0.26, CLUMP_TEX_W, CLUMP_TEX_H);
+  const mixedClump = toMipTree(mixedClumpRaw, 0.26, CLUMP_TEX_W, CLUMP_TEX_H);
 
   return {
     conifer,

@@ -40,7 +40,7 @@ export function createCliffTexture(size = 128): THREE.CanvasTexture {
   }
   applyGrime(d, size, size, 2143, 0.30);
   ctx.putImageData(img, 0, 0);
-  const tex = finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.45, 36, true);
+  const tex = finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.45, 36, true, true);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestMipmapLinearFilter;
   tex.generateMipmaps = true;

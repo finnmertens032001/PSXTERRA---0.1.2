@@ -44,7 +44,7 @@ function buildGrimeOverlay(size = 128): THREE.CanvasTexture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  return makeNearestTexture(canvas, true, true);
+  return makeNearestTexture(canvas, true, true, { keepSize: true });
 }
 
 function buildBiomeGround(biome: GroundBiomeId, size = 128): THREE.CanvasTexture {
@@ -55,7 +55,7 @@ function buildBiomeGround(biome: GroundBiomeId, size = 128): THREE.CanvasTexture
   if (biome === 'snow' || biome === 'grass') {
     // Preserve crisp pixel-art grass waves / white blossom flecks and cool snow recesses directly
     ctx.putImageData(img, 0, 0);
-    return makeNearestTexture(canvas, true, true);
+    return makeNearestTexture(canvas, true, true, { keepSize: true });
   }
   const palette =
     biome === 'rock' || biome === 'gravel'
@@ -67,7 +67,7 @@ function buildBiomeGround(biome: GroundBiomeId, size = 128): THREE.CanvasTexture
   applyGrime(img.data, size, size, preset.seed + 71, grimeAmt);
   ctx.putImageData(img, 0, 0);
   const ditherAmt = biome === 'rock' || biome === 'gravel' ? 0.28 : 0.45;
-  return finalizePixelTexture(canvas, ctx, palette, ditherAmt, 42, true);
+  return finalizePixelTexture(canvas, ctx, palette, ditherAmt, 42, true, true);
 }
 
 function buildStoneFloor(size = 128): THREE.CanvasTexture {
@@ -97,7 +97,7 @@ function buildStoneFloor(size = 128): THREE.CanvasTexture {
   }
   applyGrime(d, size, size, 631, 0.35);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.5, 40, true);
+  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.5, 40, true, true);
 }
 
 function buildForestCanopyTexture(size = 128): THREE.CanvasTexture {
@@ -147,7 +147,7 @@ function buildForestCanopyTexture(size = 128): THREE.CanvasTexture {
   const img = ctx.getImageData(0, 0, size, size);
   applyGrime(img.data, size, size, 7477, 0.28);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, EARTHY_TERRAIN_PALETTE, 0.35, 24, true);
+  return finalizePixelTexture(canvas, ctx, EARTHY_TERRAIN_PALETTE, 0.35, 24, true, true);
 }
 
 function buildForestFloorTexture(size = 128): THREE.CanvasTexture {
@@ -339,7 +339,7 @@ function buildForestFloorTexture(size = 128): THREE.CanvasTexture {
   const out = ctx.getImageData(0, 0, size, size);
   applyGrime(out.data, size, size, 7537, 0.20);
   ctx.putImageData(out, 0, 0);
-  return finalizePixelTexture(canvas, ctx, EARTHY_TERRAIN_PALETTE, 0.24, 20, true);
+  return finalizePixelTexture(canvas, ctx, EARTHY_TERRAIN_PALETTE, 0.24, 20, true, true);
 }
 
 function enableGroundMipmaps(tex: THREE.CanvasTexture): THREE.CanvasTexture {

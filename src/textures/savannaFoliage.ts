@@ -24,8 +24,7 @@ import { type RGB } from '../style/palettes';
 import {
   makeCanvas,
   resampleHorizontalStripNearest,
-  STANDARD_TEX_H,
-  STANDARD_TEX_W,
+  GROUND_TILE_SIZE,
 } from './texUtils';
 import {
   downscaleAlphaCut,
@@ -670,7 +669,7 @@ function buildSavannaGroundVariantsTexture(): THREE.CanvasTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  const stdStrip = resampleHorizontalStripNearest(canvas, 3, STANDARD_TEX_W, STANDARD_TEX_H);
+  const stdStrip = resampleHorizontalStripNearest(canvas, 3, GROUND_TILE_SIZE, GROUND_TILE_SIZE);
   const tex = new THREE.CanvasTexture(stdStrip);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;

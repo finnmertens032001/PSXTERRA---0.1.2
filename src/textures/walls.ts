@@ -53,7 +53,7 @@ function buildBrick(size = 128): THREE.CanvasTexture {
   applyGrime(d, size, size, 821, 0.38);
   applySeamAO(d, size, size, 8, 0.42);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, BRICK_PALETTE, 0.45, 38, true);
+  return finalizePixelTexture(canvas, ctx, BRICK_PALETTE, 0.45, 38, true, true);
 }
 
 function buildStoneBlock(size = 128): THREE.CanvasTexture {
@@ -87,7 +87,7 @@ function buildStoneBlock(size = 128): THREE.CanvasTexture {
   applyGrime(d, size, size, 941, 0.36);
   applySeamAO(d, size, size, 7, 0.45);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.48, 38, true);
+  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.48, 38, true, true);
 }
 
 function buildPlaster(size = 128): THREE.CanvasTexture {
@@ -110,7 +110,7 @@ function buildPlaster(size = 128): THREE.CanvasTexture {
   applyGrime(d, size, size, 977, 0.4);
   applySeamAO(d, size, size, 8, 0.42);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.46, 36, true);
+  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.46, 36, true, true);
 }
 
 function buildConcrete(size = 128): THREE.CanvasTexture {
@@ -132,7 +132,7 @@ function buildConcrete(size = 128): THREE.CanvasTexture {
   }
   applyGrime(d, size, size, 997, 0.42);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.48, 36, true);
+  return finalizePixelTexture(canvas, ctx, STONE_PALETTE, 0.48, 36, true, true);
 }
 
 function buildWoodPlanks(size = 128): THREE.CanvasTexture {
@@ -157,7 +157,7 @@ function buildWoodPlanks(size = 128): THREE.CanvasTexture {
   }
   applyGrime(d, size, size, 1021, 0.36);
   ctx.putImageData(img, 0, 0);
-  return finalizePixelTexture(canvas, ctx, WOOD_PALETTE, 0.45, 34, true);
+  return finalizePixelTexture(canvas, ctx, WOOD_PALETTE, 0.45, 34, true, true);
 }
 
 export function createWallTextures(): WallTextureSet {
