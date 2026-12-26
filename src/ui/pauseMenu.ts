@@ -1,8 +1,10 @@
 /**
- * Minimal retro Pause Menu overlay toggled with Esc or pointer lock release.
+ * Aqua Retro-Futurism Pause Menu overlay toggled with Esc or pointer lock release.
  * Provides Resume, Options, Save, Load, Quit to Map Selector, and Quit to Map Generator,
  * with inline save-name prompt and unsaved-changes confirmation (no window.alert/confirm).
  */
+
+import { createAqButton, createAqTitleBar } from './aquaKit';
 
 export type PauseAction = 'load' | 'quitMaps' | 'quitGenerator';
 
@@ -42,7 +44,8 @@ export class PauseMenu {
     this.cb = cb;
 
     this.el = document.createElement('div');
-    this.el.className = 'hidden pointer-events-auto fixed inset-0 z-35 flex items-center justify-center bg-[#0d0c0a]/80 p-4 text-[#e2dac6]';
+    this.el.className =
+      'hidden aq-dialog-scrim pointer-events-auto fixed inset-0 z-35 flex items-center justify-center p-2 sm:p-4';
     this.el.setAttribute('role', 'dialog');
     this.el.setAttribute('aria-modal', 'true');
     this.el.setAttribute('aria-label', 'Pause Menu');
@@ -66,74 +69,92 @@ export class PauseMenu {
         const idx = this.mainButtons.indexOf(document.activeElement as HTMLButtonElement);
         const nextIdx =
           idx < 0
-            ? (dir > 0 ? 0 : this.mainButtons.length - 1)
+            ? dir > 0
+              ? 0
+              : this.mainButtons.length - 1
             : (idx + dir + this.mainButtons.length) % this.mainButtons.length;
         this.mainButtons[nextIdx]?.focus();
       }
     });
 
     const card = document.createElement('div');
-    card.className = 'flex max-h-[90vh] w-full max-w-sm flex-col gap-5 overflow-y-auto border border-[#5f5848] bg-[#171511] px-7 py-7';
+    card.className = 'aq-window aq-enter flex max-h-[calc(100dvh-16px)] w-full max-w-[360px] flex-col sm:max-h-[90vh]';
 
-    // Header
-    const header = document.createElement('div');
-    header.className = 'flex flex-col gap-1 border-b border-[#383227] pb-3.5 text-center';
-    const title = document.createElement('h2');
-    title.className = 'text-base font-bold uppercase tracking-[0.22em] text-[#e8be78]';
-    title.textContent = 'Paused';
+    card.appendChild(
+      createAqTitleBar({
+        title: 'Paused',
+        onClose: () => {
+          if (!this.busy) this.cb.onResume();
+        },
+        closeLabel: 'Resume game',
+      }),
+    );
+
+    const body = document.createElement('div');
+    body.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4 sm:gap-4 sm:px-6 sm:py-5';
+
+    // Subtitle readout
     this.subtitleEl = document.createElement('div');
-    this.subtitleEl.className = 'truncate text-[11px] text-[#a8a08d]';
-    header.append(title, this.subtitleEl);
-    card.appendChild(header);
+    this.subtitleEl.className =
+      'aq-well aq-readout truncate px-2.5 py-1.5 text-center text-[11px] font-medium';
+    body.appendChild(this.subtitleEl);
 
     // Main menu buttons
     this.mainView = document.createElement('div');
     this.mainView.className = 'flex flex-col gap-2';
 
-    const makeBtn = (label: string, primary: boolean, onClick: () => void) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      b.className = primary
-        ? 'w-full cursor-pointer border border-[#a88246] bg-[#2f2414] py-2.5 text-[12px] font-bold uppercase tracking-[0.16em] text-[#f2cf8e] hover:bg-[#3f301b] focus:border-[#e8be78] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
-        : 'w-full cursor-pointer border border-[#544d3e] bg-[#221f19] py-2.5 text-[11px] uppercase tracking-[0.16em] text-[#e2dac6] hover:bg-[#312c22] focus:border-[#a88246] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50';
-      b.addEventListener('click', onClick);
+    const pushMain = (
+      label: string,
+      variant: 'aqua' | 'silver',
+      icon: 'play' | 'sliders' | 'save' | 'folder' | 'map' | 'globe',
+      onClick: () => void,
+    ) => {
+      const b = createAqButton(label, {
+        variant,
+        icon,
+        extraClass: 'w-full justify-center py-2',
+        onClick,
+      });
       this.mainButtons.push(b);
       return b;
     };
 
-    const resumeBtn = makeBtn('Resume', true, () => {
+    const resumeBtn = pushMain('Resume', 'aqua', 'play', () => {
       if (!this.busy) this.cb.onResume();
     });
-    const optionsBtn = makeBtn('Options', false, () => {
+    const optionsBtn = pushMain('Options', 'silver', 'sliders', () => {
       if (!this.busy) this.cb.onOptions();
     });
-    const saveBtn = makeBtn('Save', false, () => {
+    const saveBtn = pushMain('Save', 'silver', 'save', () => {
       if (!this.busy) void this.handleSaveClick(null);
     });
-    const loadBtn = makeBtn('Load', false, () => {
+    const loadBtn = pushMain('Load', 'silver', 'folder', () => {
       if (!this.busy) this.requestAction('load');
     });
-    const quitMapsBtn = makeBtn('Quit to Map Selector', false, () => {
+
+    const sep = document.createElement('div');
+    sep.className = 'my-0.5 border-t aq-divider';
+
+    const quitMapsBtn = pushMain('Quit to Map Selector', 'silver', 'map', () => {
       if (!this.busy) this.requestAction('quitMaps');
     });
-    const quitGenBtn = makeBtn('Quit to Map Generator', false, () => {
+    const quitGenBtn = pushMain('Quit to Map Generator', 'silver', 'globe', () => {
       if (!this.busy) this.requestAction('quitGenerator');
     });
 
-    this.mainView.append(resumeBtn, optionsBtn, saveBtn, loadBtn, quitMapsBtn, quitGenBtn);
-    card.appendChild(this.mainView);
+    this.mainView.append(resumeBtn, optionsBtn, saveBtn, loadBtn, sep, quitMapsBtn, quitGenBtn);
+    body.appendChild(this.mainView);
 
     // Inline save name prompt
     this.saveNameView = document.createElement('div');
     this.saveNameView.className = 'hidden flex-col gap-3';
     const saveLabel = document.createElement('label');
-    saveLabel.className = 'flex flex-col gap-1.5 text-[10px] uppercase tracking-[0.14em] text-[#a8a08d]';
+    saveLabel.className = 'aq-ink-label flex flex-col gap-1.5 text-[11px] font-semibold';
     saveLabel.textContent = 'Save name';
     this.saveNameInput = document.createElement('input');
     this.saveNameInput.type = 'text';
     this.saveNameInput.maxLength = 64;
-    this.saveNameInput.className = 'w-full border border-[#544d3e] bg-[#11100c] px-3 py-2 text-[12px] text-[#e2dac6] focus:border-[#e8be78] focus:outline-none';
+    this.saveNameInput.className = 'aq-input w-full px-3 py-2 text-[12px]';
     this.saveNameInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') {
@@ -148,71 +169,73 @@ export class PauseMenu {
 
     const saveRow = document.createElement('div');
     saveRow.className = 'flex gap-2';
-    const saveConfirmBtn = document.createElement('button');
-    saveConfirmBtn.type = 'button';
-    saveConfirmBtn.textContent = 'Save';
-    saveConfirmBtn.className = 'flex-1 cursor-pointer border border-[#a88246] bg-[#2f2414] py-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#f2cf8e] hover:bg-[#3f301b] focus:border-[#e8be78] focus:outline-none';
-    saveConfirmBtn.addEventListener('click', () => void this.confirmSaveName());
-    const saveCancelBtn = document.createElement('button');
-    saveCancelBtn.type = 'button';
-    saveCancelBtn.textContent = 'Cancel';
-    saveCancelBtn.className = 'flex-1 cursor-pointer border border-[#544d3e] bg-[#221f19] py-2 text-[11px] uppercase tracking-[0.14em] text-[#e2dac6] hover:bg-[#312c22] focus:border-[#a88246] focus:outline-none';
-    saveCancelBtn.addEventListener('click', () => {
-      this.afterSaveAction = null;
-      this.setSubView('main');
+    const saveConfirmBtn = createAqButton('Save', {
+      variant: 'aqua',
+      icon: 'save',
+      extraClass: 'flex-1 justify-center',
+      onClick: () => void this.confirmSaveName(),
+    });
+    const saveCancelBtn = createAqButton('Cancel', {
+      variant: 'silver',
+      extraClass: 'flex-1 justify-center',
+      onClick: () => {
+        this.afterSaveAction = null;
+        this.setSubView('main');
+      },
     });
     saveRow.append(saveConfirmBtn, saveCancelBtn);
     this.saveNameView.append(saveLabel, saveRow);
-    card.appendChild(this.saveNameView);
+    body.appendChild(this.saveNameView);
 
     // Inline unsaved-changes confirmation view
     this.unsavedView = document.createElement('div');
     this.unsavedView.className = 'hidden flex-col gap-3';
     this.unsavedText = document.createElement('p');
-    this.unsavedText.className = 'text-[12px] leading-relaxed text-[#e2dac6]';
+    this.unsavedText.className = 'aq-well aq-ink p-3 text-[12px] leading-relaxed';
     this.unsavedText.textContent = 'You have unsaved changes. Save before continuing?';
 
     const uBtns = document.createElement('div');
     uBtns.className = 'flex flex-col gap-2';
-    const saveContinueBtn = document.createElement('button');
-    saveContinueBtn.type = 'button';
-    saveContinueBtn.textContent = 'Save & Continue';
-    saveContinueBtn.className = 'w-full cursor-pointer border border-[#a88246] bg-[#2f2414] py-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#f2cf8e] hover:bg-[#3f301b] focus:border-[#e8be78] focus:outline-none';
-    saveContinueBtn.addEventListener('click', () => {
-      const act = this.pendingAction;
-      this.pendingAction = null;
-      if (act) void this.handleSaveClick(act);
+    const saveContinueBtn = createAqButton('Save & Continue', {
+      variant: 'aqua',
+      icon: 'save',
+      extraClass: 'w-full justify-center',
+      onClick: () => {
+        const act = this.pendingAction;
+        this.pendingAction = null;
+        if (act) void this.handleSaveClick(act);
+      },
     });
-
-    const discardBtn = document.createElement('button');
-    discardBtn.type = 'button';
-    discardBtn.textContent = 'Discard & Continue';
-    discardBtn.className = 'w-full cursor-pointer border border-[#7c4d41] bg-[#2d1c17] py-2 text-[11px] uppercase tracking-[0.14em] text-[#edb3a4] hover:bg-[#3d251e] focus:border-[#e89882] focus:outline-none';
-    discardBtn.addEventListener('click', () => {
-      const act = this.pendingAction;
-      this.pendingAction = null;
-      this.setSubView('main');
-      if (act) this.runAction(act);
+    const discardBtn = createAqButton('Discard & Continue', {
+      variant: 'danger',
+      icon: 'trash',
+      extraClass: 'w-full justify-center',
+      onClick: () => {
+        const act = this.pendingAction;
+        this.pendingAction = null;
+        this.setSubView('main');
+        if (act) this.runAction(act);
+      },
     });
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.textContent = 'Cancel';
-    cancelBtn.className = 'w-full cursor-pointer border border-[#544d3e] bg-[#221f19] py-2 text-[11px] uppercase tracking-[0.14em] text-[#e2dac6] hover:bg-[#312c22] focus:border-[#a88246] focus:outline-none';
-    cancelBtn.addEventListener('click', () => {
-      this.pendingAction = null;
-      this.setSubView('main');
+    const cancelBtn = createAqButton('Cancel', {
+      variant: 'silver',
+      extraClass: 'w-full justify-center',
+      onClick: () => {
+        this.pendingAction = null;
+        this.setSubView('main');
+      },
     });
 
     uBtns.append(saveContinueBtn, discardBtn, cancelBtn);
     this.unsavedView.append(this.unsavedText, uBtns);
-    card.appendChild(this.unsavedView);
+    body.appendChild(this.unsavedView);
 
     // Status line
     this.statusEl = document.createElement('div');
-    this.statusEl.className = 'min-h-[16px] text-center text-[11px] text-[#a8a08d]';
-    card.appendChild(this.statusEl);
+    this.statusEl.className = 'aq-ink-muted min-h-[16px] text-center text-[11px] font-medium';
+    body.appendChild(this.statusEl);
 
+    card.appendChild(body);
     this.el.appendChild(card);
     parent.appendChild(this.el);
   }
@@ -237,10 +260,10 @@ export class PauseMenu {
     this.statusEl.textContent = msg;
     this.statusEl.className =
       tone === 'ok'
-        ? 'min-h-[16px] text-center text-[11px] text-[#9ec47c]'
+        ? 'aq-ink-ok min-h-[16px] text-center text-[11px] font-semibold'
         : tone === 'err'
-          ? 'min-h-[16px] text-center text-[11px] text-[#e08b75]'
-          : 'min-h-[16px] text-center text-[11px] text-[#a8a08d]';
+          ? 'aq-ink-err min-h-[16px] text-center text-[11px] font-semibold'
+          : 'aq-ink-muted min-h-[16px] text-center text-[11px] font-medium';
   }
 
   private setBusy(busy: boolean): void {

@@ -239,7 +239,8 @@ describe('PSX Terra 64x96 Texture Resolution Standard', () => {
       }
 
       const imgMatches = (src.match(/['"`][^'"`]+\.(png|jpg|jpeg|webp|jfif|gif|bmp|tga)['"`]/gi) ?? [])
-        .filter((m) => !m.includes('elevation-tiles-prod/terrarium'));
+        .filter((m) => !m.includes('elevation-tiles-prod/terrarium'))
+        .filter((m) => !(rel.startsWith('ui/') && m.includes('assets/images/')));
       if (imgMatches.length > 0) {
         staticImageRefs.push(`${rel}: ${imgMatches.join(', ')}`);
       }

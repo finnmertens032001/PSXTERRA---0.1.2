@@ -178,6 +178,7 @@ export class MapEditor2D {
   private boxActive = false;
   private needsRender = true;
   private rafId = 0;
+  private resizeRaf: number | null = null;
   private disposed = false;
 
   private readonly onPointerDownBound: (e: PointerEvent) => void;
@@ -212,20 +213,41 @@ export class MapEditor2D {
     this.canvas.addEventListener('wheel', this.onWheelBound, { passive: false });
     this.canvas.addEventListener('contextmenu', this.onContextMenuBound);
 
-    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
     this.resizeObserver.observe(this.container);
     this.resize();
     this.startLoop();
   }
 
+  private scheduleResize(): void {
+    if (this.disposed || this.resizeRaf !== null) return;
+    this.resizeRaf = requestAnimationFrame(() => {
+      this.resizeRaf = null;
+      if (!this.disposed) this.resize();
+    });
+  }
+
   private resize(): void {
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = w;
-    this.height = h;
-    this.canvas.width = Math.round(w * this.dpr);
-    this.canvas.height = Math.round(h * this.dpr);
+    const cw = this.container.clientWidth;
+    const ch = this.container.clientHeight;
+    if (cw <= 0 || ch <= 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.round(cw * dpr);
+    const targetH = Math.round(ch * dpr);
+    if (
+      cw === this.width &&
+      ch === this.height &&
+      dpr === this.dpr &&
+      targetW === this.canvas.width &&
+      targetH === this.canvas.height
+    ) {
+      return;
+    }
+    this.dpr = dpr;
+    this.width = cw;
+    this.height = ch;
+    this.canvas.width = targetW;
+    this.canvas.height = targetH;
     this.needsRender = true;
   }
 
@@ -1203,15 +1225,16 @@ export class MapEditor2D {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    ctx.fillStyle = '#0e0d0a';
+    ctx.fillStyle = '#0d2233';
     ctx.fillRect(0, 0, this.width, this.height);
 
     if (!this.relief || !this.reliefCanvas) {
-      ctx.fillStyle = '#9b9380';
-      ctx.font = 'bold 11px ui-monospace, monospace';
+      ctx.fillStyle = '#92c4de';
+      ctx.font = 'bold 11px "Lucida Console", ui-monospace, monospace';
       ctx.textAlign = 'center';
       ctx.fillText('2D SHADED RELIEF MAP', this.width * 0.5, this.height * 0.5 - 6);
-      ctx.font = '10px ui-monospace, monospace';
+      ctx.fillStyle = '#6da1be';
+      ctx.font = '10px "Lucida Console", ui-monospace, monospace';
       ctx.fillText('Load an area to edit rivers, fill lakes & draw ponds', this.width * 0.5, this.height * 0.5 + 12);
       ctx.restore();
       return;
@@ -1242,7 +1265,7 @@ export class MapEditor2D {
         ctx.drawImage(this.snowOverlayCanvas, il.sx, il.sy, ir.sx - il.sx, ir.sy - il.sy);
       }
     }
-    ctx.fillStyle = this.viewMode === 'biome' ? 'rgba(10, 9, 7, 0.52)' : 'rgba(10, 9, 7, 0.24)';
+    ctx.fillStyle = this.viewMode === 'biome' ? 'rgba(9, 28, 44, 0.52)' : 'rgba(9, 28, 44, 0.24)';
     ctx.fillRect(tl.sx, tl.sy, br.sx - tl.sx, Math.max(0, il.sy - tl.sy));
     ctx.fillRect(tl.sx, ir.sy, br.sx - tl.sx, Math.max(0, br.sy - ir.sy));
     ctx.fillRect(tl.sx, il.sy, Math.max(0, il.sx - tl.sx), Math.max(0, ir.sy - il.sy));
@@ -1479,16 +1502,16 @@ export class MapEditor2D {
       const boxH = rows * rowH + 22;
       const lx = 8;
       const ly = Math.max(8, this.height - boxH - 8);
-      ctx.fillStyle = 'rgba(16, 14, 11, 0.88)';
-      ctx.strokeStyle = '#6e6552';
+      ctx.fillStyle = 'rgba(13, 38, 58, 0.86)';
+      ctx.strokeStyle = 'rgba(138, 212, 240, 0.55)';
       ctx.lineWidth = 1;
       ctx.fillRect(lx, ly, boxW, boxH);
       ctx.strokeRect(lx, ly, boxW, boxH);
-      ctx.fillStyle = '#e8be78';
-      ctx.font = 'bold 9px ui-monospace, monospace';
+      ctx.fillStyle = '#a5e4f7';
+      ctx.font = 'bold 9px "Lucida Console", ui-monospace, monospace';
       ctx.textAlign = 'left';
       ctx.fillText('BIOMES (LIGHT EDGE -> DARK CORE)', lx + 6, ly + 11);
-      ctx.font = '9px ui-monospace, monospace';
+      ctx.font = '9px "Lucida Console", ui-monospace, monospace';
       for (let i = 0; i < BIOME_VIEW_LEGEND.length; i++) {
         const item = BIOME_VIEW_LEGEND[i];
         const col = i >= rows ? 1 : 0;
@@ -1497,19 +1520,19 @@ export class MapEditor2D {
         const iy = ly + 22 + row * rowH;
         ctx.fillStyle = `rgb(${item.rgb[0]},${item.rgb[1]},${item.rgb[2]})`;
         ctx.fillRect(ix, iy - 7, 8, 8);
-        ctx.fillStyle = '#d8d0ba';
+        ctx.fillStyle = '#e2f2fc';
         ctx.fillText(item.label, ix + 12, iy);
       }
     }
 
     // 8. North indicator badge (top-right)
-    ctx.fillStyle = 'rgba(20, 18, 14, 0.88)';
-    ctx.strokeStyle = '#e8be78';
+    ctx.fillStyle = 'rgba(14, 46, 72, 0.86)';
+    ctx.strokeStyle = '#7ad4f2';
     ctx.lineWidth = 1;
     ctx.fillRect(this.width - 34, 8, 26, 20);
     ctx.strokeRect(this.width - 34, 8, 26, 20);
-    ctx.fillStyle = '#f2cf8e';
-    ctx.font = 'bold 10px ui-monospace, monospace';
+    ctx.fillStyle = '#e6f6ff';
+    ctx.font = 'bold 10px "Lucida Console", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.fillText('N▲', this.width - 21, 21);
 
@@ -1530,6 +1553,10 @@ export class MapEditor2D {
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    if (this.resizeRaf !== null) {
+      cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = null;
+    }
     this.resizeObserver.disconnect();
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);

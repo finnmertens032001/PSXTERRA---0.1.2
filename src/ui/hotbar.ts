@@ -1,16 +1,58 @@
 /**
- * Minecraft-style top hotbar (slots 1–9) with authentic PSX textures,
- * Bayer 4×4 dithering, beveled stone/iron frames, and crisp pixel-art icons.
+ * Classic top hotbar (slots 1–9) blending translucent glossy glass
+ * (Aero / Technozen / Dark Glass) with authentic PSX Bayer 4×4 dithering.
  */
 
 import { bayerThreshold } from '../style/dither';
 import { HOTBAR_SLOT_COUNT, HotbarState } from '../world/hotbarState';
+import { getCurrentUiTheme, type UiTheme } from './theme';
 
 export interface HotbarCallbacks {
   onSelectChange?: (slotIndex: number, torchEquipped: boolean) => void;
 }
 
-function makeSlotBgDataUrl(selected: boolean): string {
+interface SlotPalette {
+  selOuter: [number, number, number];
+  selBevel: [number, number, number];
+  selInner: [number, number, number];
+  normOuter: [number, number, number];
+  normHi: [number, number, number];
+  normLo: [number, number, number];
+  normInner: [number, number, number];
+}
+
+const SLOT_PALETTES: Record<UiTheme, SlotPalette> = {
+  aero: {
+    selOuter: [10, 52, 92],
+    selBevel: [96, 206, 248],
+    selInner: [22, 82, 132],
+    normOuter: [12, 42, 68],
+    normHi: [192, 228, 250],
+    normLo: [76, 128, 168],
+    normInner: [18, 56, 88],
+  },
+  technozen: {
+    selOuter: [20, 68, 20],
+    selBevel: [148, 232, 76],
+    selInner: [36, 98, 34],
+    normOuter: [18, 52, 20],
+    normHi: [206, 242, 164],
+    normLo: [88, 152, 72],
+    normInner: [24, 68, 26],
+  },
+  dark: {
+    selOuter: [12, 16, 22],
+    selBevel: [168, 202, 228],
+    selInner: [28, 36, 46],
+    normOuter: [6, 8, 12],
+    normHi: [128, 142, 156],
+    normLo: [48, 56, 68],
+    normInner: [16, 20, 26],
+  },
+};
+
+function makeSlotBgDataUrl(selected: boolean, theme: UiTheme): string {
+  const pal = SLOT_PALETTES[theme];
   const s = 32;
   const c = document.createElement('canvas');
   c.width = s;
@@ -28,49 +70,50 @@ function makeSlotBgDataUrl(selected: boolean): string {
       const topLeft = x < 3 || y < 3;
       const botRight = x >= s - 3 || y >= s - 3;
 
-      let r = 24;
-      let g = 22;
-      let bl = 18;
-      let a = 228;
+      let r = 18;
+      let g = 46;
+      let bl = 72;
+      let a = 184;
 
       if (selected) {
         if (outer) {
-          r = 16; g = 12; bl = 8; a = 255;
+          [r, g, bl] = pal.selOuter;
+          a = 232;
         } else if (border) {
-          // Warm burnished brass/amber bevel frame
-          const shade = topLeft ? 1.15 : botRight ? 0.72 : 0.92;
-          r = Math.min(255, Math.round((214 + b * 24) * shade));
-          g = Math.min(255, Math.round((166 + b * 20) * shade));
-          bl = Math.min(255, Math.round((86 + b * 14) * shade));
-          a = 255;
+          const shade = topLeft ? 1.18 : botRight ? 0.78 : 0.98;
+          r = Math.min(255, Math.round((pal.selBevel[0] + b * 22) * shade));
+          g = Math.min(255, Math.round((pal.selBevel[1] + b * 22) * shade));
+          bl = Math.min(255, Math.round((pal.selBevel[2] + b * 18) * shade));
+          a = 244;
         } else {
-          // Subtle dithered inner dark recess with faint warm center
           const cx = Math.abs(x - s * 0.5) / (s * 0.5);
           const cy = Math.abs(y - s * 0.5) / (s * 0.5);
-          const grad = 1 - Math.max(cx, cy) * 0.4;
-          r = Math.round(46 * grad + b * 14);
-          g = Math.round(37 * grad + b * 12);
-          bl = Math.round(25 * grad + b * 10);
-          a = 236;
+          const grad = 1.04 - Math.max(cx, cy) * 0.30;
+          const sheen = y < s * 0.44 ? (1 - y / (s * 0.44)) * 34 : 0;
+          r = Math.round(pal.selInner[0] * grad + sheen + b * 9);
+          g = Math.round(pal.selInner[1] * grad + sheen * 1.08 + b * 11);
+          bl = Math.round(pal.selInner[2] * grad + sheen * 1.12 + b * 12);
+          a = 204;
         }
       } else {
         if (outer) {
-          r = 10; g = 9; bl = 8; a = 245;
+          [r, g, bl] = pal.normOuter;
+          a = 188;
         } else if (border) {
-          // Classic muted PS1 stone/iron bevel
-          const isHi = topLeft && !botRight;
-          r = Math.round((isHi ? 92 : 42) + b * 16);
-          g = Math.round((isHi ? 86 : 39) + b * 14);
-          bl = Math.round((isHi ? 74 : 33) + b * 12);
-          a = 245;
+          const base = topLeft && !botRight ? pal.normHi : pal.normLo;
+          r = Math.round(base[0] + b * 14);
+          g = Math.round(base[1] + b * 14);
+          bl = Math.round(base[2] + b * 14);
+          a = 198;
         } else {
           const cx = Math.abs(x - s * 0.5) / (s * 0.5);
           const cy = Math.abs(y - s * 0.5) / (s * 0.5);
-          const grad = 0.72 + Math.max(cx, cy) * 0.25;
-          r = Math.round(28 * grad + b * 12);
-          g = Math.round(26 * grad + b * 10);
-          bl = Math.round(22 * grad + b * 9);
-          a = 212;
+          const grad = 0.80 + Math.max(cx, cy) * 0.16;
+          const sheen = y < s * 0.36 ? (1 - y / (s * 0.36)) * 22 : 0;
+          r = Math.round(pal.normInner[0] * grad + sheen + b * 8);
+          g = Math.round(pal.normInner[1] * grad + sheen * 1.06 + b * 9);
+          bl = Math.round(pal.normInner[2] * grad + sheen * 1.1 + b * 10);
+          a = 152;
         }
       }
 
@@ -158,27 +201,27 @@ export class HotbarUI {
   private readonly labelEl: HTMLElement;
   private torchIconEl: HTMLImageElement | null = null;
   private torchCountEl: HTMLSpanElement | null = null;
-  private readonly normalBgUrl: string;
-  private readonly selectedBgUrl: string;
+  private normalBgUrl: string;
+  private selectedBgUrl: string;
   private readonly cb: HotbarCallbacks;
+  private readonly onThemeChange: () => void;
   private labelTimer = 0;
 
   constructor(parent: HTMLElement, cb: HotbarCallbacks = {}, initialSlot = 1) {
     this.cb = cb;
     this.state = new HotbarState(initialSlot);
-    this.normalBgUrl = makeSlotBgDataUrl(false);
-    this.selectedBgUrl = makeSlotBgDataUrl(true);
+    const theme = getCurrentUiTheme();
+    this.normalBgUrl = makeSlotBgDataUrl(false, theme);
+    this.selectedBgUrl = makeSlotBgDataUrl(true, theme);
     const torchIconUrl = makeTorchIconDataUrl();
 
     this.root = document.createElement('div');
     this.root.className =
-      'hidden pointer-events-none fixed left-1/2 top-2.5 z-20 flex -translate-x-1/2 flex-col items-center gap-1 select-none';
+      'hidden pointer-events-none fixed left-1/2 top-2.5 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 select-none';
     this.root.setAttribute('aria-label', 'Item bar');
 
     const bar = document.createElement('div');
-    bar.className =
-      'pointer-events-auto flex items-center gap-[3px] border-2 border-[#12100d] bg-[#161411]/90 p-[3px]';
-    bar.style.boxShadow = '0 2px 0 rgba(0,0,0,0.85)';
+    bar.className = 'aq-hotbar-dock pointer-events-auto flex max-w-[calc(100vw-12px)] items-center gap-[2px] p-[3px] min-[440px]:gap-[3px]';
 
     for (let i = 0; i < HOTBAR_SLOT_COUNT; i++) {
       const slot = this.state.slots[i];
@@ -187,7 +230,7 @@ export class HotbarUI {
       btn.tabIndex = -1;
       btn.setAttribute('aria-label', slot.label ? `Slot ${i + 1}: ${slot.label}` : `Slot ${i + 1}: Empty`);
       btn.className =
-        'relative flex h-10 w-10 cursor-pointer items-center justify-center border-0 bg-transparent p-0 focus:outline-none sm:h-11 sm:w-11';
+        'relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border-0 bg-transparent p-0 transition-transform duration-100 focus:outline-none min-[440px]:h-10 min-[440px]:w-10 sm:h-11 sm:w-11';
       btn.style.backgroundSize = '100% 100%';
       btn.style.backgroundRepeat = 'no-repeat';
       btn.style.imageRendering = 'pixelated';
@@ -196,8 +239,8 @@ export class HotbarUI {
       const num = document.createElement('span');
       num.textContent = String(i + 1);
       num.className =
-        'pointer-events-none absolute left-[3px] top-[1px] font-mono text-[9px] font-bold leading-none text-[#c6bca6]';
-      num.style.textShadow = '1px 1px 0 #090806';
+        'pointer-events-none absolute left-[3px] top-[2px] font-mono text-[9px] font-bold leading-none text-[#e8f8ff]';
+      num.style.textShadow = '0 1px 2px rgba(0, 0, 0, 0.9)';
       btn.appendChild(num);
 
       if (slot.item === 'torch') {
@@ -205,15 +248,15 @@ export class HotbarUI {
         icon.src = torchIconUrl;
         icon.alt = 'Torch';
         icon.draggable = false;
-        icon.className = 'pointer-events-none h-7 w-7 sm:h-8 sm:w-8';
+        icon.className = 'pointer-events-none h-5 w-5 min-[440px]:h-7 min-[440px]:w-7 sm:h-8 sm:w-8';
         icon.style.imageRendering = 'pixelated';
         btn.appendChild(icon);
         this.torchIconEl = icon;
 
         const countBadge = document.createElement('span');
         countBadge.className =
-          'pointer-events-none absolute bottom-[1px] right-[3px] font-mono text-[10px] font-bold leading-none tabular-nums text-[#fff3cf]';
-        countBadge.style.textShadow = '1px 1px 0 #090806, -1px 0 0 #090806, 0 -1px 0 #090806';
+          'pointer-events-none absolute bottom-[2px] right-[3px] font-mono text-[10px] font-bold leading-none tabular-nums text-[#fff3cf]';
+        countBadge.style.textShadow = '1px 1px 0 #071828, -1px 0 0 #071828, 0 -1px 0 #071828';
         btn.appendChild(countBadge);
         this.torchCountEl = countBadge;
       }
@@ -229,12 +272,20 @@ export class HotbarUI {
 
     this.labelEl = document.createElement('div');
     this.labelEl.className =
-      'pointer-events-none px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#f0d090] transition-opacity duration-200';
-    this.labelEl.style.textShadow = '1px 1px 0 #090806';
+      'aq-hud-chip pointer-events-none px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] transition-opacity duration-200';
     this.labelEl.style.opacity = '0';
 
     this.root.append(bar, this.labelEl);
     parent.appendChild(this.root);
+
+    this.onThemeChange = () => {
+      const t = getCurrentUiTheme();
+      this.normalBgUrl = makeSlotBgDataUrl(false, t);
+      this.selectedBgUrl = makeSlotBgDataUrl(true, t);
+      this.syncVisuals(false);
+    };
+    window.addEventListener('aq-theme-change', this.onThemeChange);
+
     this.syncVisuals(false);
   }
 
@@ -266,7 +317,7 @@ export class HotbarUI {
     const cnt = this.state.getTorchCount();
     if (this.torchCountEl) {
       this.torchCountEl.textContent = String(cnt);
-      this.torchCountEl.style.color = cnt > 0 ? '#fff3cf' : '#8c8070';
+      this.torchCountEl.style.color = cnt > 0 ? '#fff3cf' : '#95b3c9';
     }
     if (this.torchIconEl) {
       this.torchIconEl.style.opacity = cnt > 0 ? '1' : '0.32';
@@ -310,6 +361,7 @@ export class HotbarUI {
   }
 
   dispose(): void {
+    window.removeEventListener('aq-theme-change', this.onThemeChange);
     this.root.remove();
   }
 }

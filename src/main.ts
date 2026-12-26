@@ -91,6 +91,7 @@ import { OptionsPanel, type OptionsChangeMeta } from './ui/optionsPanel';
 import { LoadMapPanel } from './ui/loadMapPanel';
 import { PauseMenu } from './ui/pauseMenu';
 import { MapGeneratorScreen } from './ui/mapGenerator';
+import { initUiTheme } from './ui/theme';
 import { updateTorchSaveStateInDb } from './storage/mapStore';
 import { computeNightLighting, lerpHex } from './world/nightLighting';
 import { PlacedTorchManager, type AimEvaluation } from './world/placedTorches';
@@ -127,13 +128,15 @@ const isSoftwareGl = (() => {
   return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
 })();
 
+initUiTheme();
+
 const canvasRoot = document.getElementById('canvas-root')!;
 const hudRoot = document.getElementById('hud-root')!;
 
 // Minimal corner FPS readout (hidden unless Graphics → Show FPS is enabled)
 const fpsReadout = document.createElement('div');
 fpsReadout.className =
-  'hidden pointer-events-none fixed right-3 top-2.5 z-20 border border-[#4f483b]/80 bg-[#0d0c0a]/80 px-2 py-0.5 font-mono text-[11px] tabular-nums text-[#e8be78]';
+  'hidden aq-hud-chip pointer-events-none fixed right-3 top-2.5 z-20 px-2 py-0.5 text-[11px] font-bold';
 fpsReadout.textContent = '60 FPS';
 hudRoot.appendChild(fpsReadout);
 
@@ -142,8 +145,7 @@ const hotbar = new HotbarUI(hudRoot, {}, 1);
 // Minimalist "E" hint displayed ONLY while aiming directly at a placed torch within 3 m
 const torchHintEl = document.createElement('div');
 torchHintEl.className =
-  'hidden pointer-events-none fixed left-1/2 top-[53%] z-20 -translate-x-1/2 border border-[#7a6d52]/90 bg-[#0d0c0a]/85 px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none text-[#f4dfb0]';
-torchHintEl.style.textShadow = '1px 1px 0 #090806';
+  'hidden aq-hud-chip pointer-events-none fixed left-1/2 top-[53%] z-20 -translate-x-1/2 px-2 py-0.5 text-[11px] font-bold leading-none text-[#e8f9ff]';
 torchHintEl.textContent = 'E';
 hudRoot.appendChild(torchHintEl);
 
@@ -1042,38 +1044,50 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   const regionWarpAmpM = lerp(110, 260, hash1D(mapSeed, 5129)) * ecoScale;
   const ecoSizeRef = eco?.size ?? Math.min(gridN, 128);
   const ecoCellM = data.sizeM / Math.max(1, ecoSizeRef - 1);
+  const texSizeRef = Math.min(512, gridN);
+  // Match heightfieldWorld.ts domain-warped biome mask upsampling so ground flora never forms square texel blocks
+  const upsampleWarpM = eco && eco.size < texSizeRef ? Math.min(68, ecoCellM * 1.15) : 0;
+  const biomeWarpFreq = 0.0095 * (55 / Math.max(16, ecoCellM));
+  const biomeWarpSeed = ((Math.round(data.params.lat * 1000) * 73856093) ^ (Math.round(data.params.lon * 1000) * 19349663)) >>> 0;
   const valStep = Math.max(2, Math.min(4, Math.round(ecoSizeRef / 48)));
   const valDistM = Math.max(12, ecoCellM * valStep);
   const absLatConst = Math.abs(data.params.lat);
+  let cachedSeasonDay = -1;
+  let cachedRawSeason: ReturnType<typeof getSeasonFromDayOfYear> = 'summer';
 
   world.vegetation.setWaterExclusion((wx, wz) => heightfieldWorld.getWaterSignedDistance(wx, wz), 5);
   world.vegetation.setChunkField('hf', -data.halfM, -data.halfM, data.sizeM, forestField);
   world.vegetation.setGroundContext(mapSeed, (wx, wz, out) => {
     const u = clamp((wx + data.halfM) / data.sizeM, 0, 1);
     const v = clamp((wz + data.halfM) / data.sizeM, 0, 1);
-    if (hasEcoMask && eco) {
-      const ex = clamp(Math.round(u * (eco.size - 1)), 0, eco.size - 1);
-      const ez = clamp(Math.round(v * (eco.size - 1)), 0, eco.size - 1);
-      out.biomeCode = eco.warpedBiomeMask[ez * eco.size + ex];
-    } else {
-      const gx = clamp(Math.round(u * (gridN - 1)), 0, gridN - 1);
-      const gz = clamp(Math.round(v * (gridN - 1)), 0, gridN - 1);
-      out.biomeCode = data.biomeMask[gz * gridN + gx];
-    }
     const bx = clamp(Math.round(u * (gridN - 1)), 0, gridN - 1);
     const bz = clamp(Math.round(v * (gridN - 1)), 0, gridN - 1);
     const bi = bz * gridN + bx;
-    out.bankCode = hasBankMask ? data.bankMask[bi] : 0;
-    out.bankWeight = hasBankWeight ? data.bankWeight[bi] / 255 : 0;
+    const bankCode = hasBankMask ? data.bankMask[bi] : 0;
+    const bankWByte = hasBankWeight ? data.bankWeight[bi] : 0;
+    out.bankCode = bankCode;
+    out.bankWeight = bankWByte / 255;
+
     const wDist = heightfieldWorld.getWaterSignedDistance(wx, wz);
     out.waterDistM = wDist;
-    const slope = computeTerrainSlopeDeg(wx, wz);
-    out.slopeDeg = slope;
-    const elev = sampler.heightAt(wx, wz) ?? data.minElev;
-    const localTl = computeLocalTreeLineM(wx, wz, treeLineM, mapSeed);
-    const altR = clamp(elev / Math.max(80, localTl), 0, 1.5);
-    out.altRatio = altR;
 
+    if (hasEcoMask && eco) {
+      let uBiome = u;
+      let vBiome = v;
+      if (upsampleWarpM > 0 && bankWByte <= 60 && wDist > 0.8) {
+        const dxM = (fbm2D(wx * biomeWarpFreq, wz * biomeWarpFreq, 2, biomeWarpSeed + 131) - 0.5) * 2.0 * upsampleWarpM;
+        const dzM = (fbm2D(wx * biomeWarpFreq + 17.3, wz * biomeWarpFreq - 11.7, 2, biomeWarpSeed + 277) - 0.5) * 2.0 * upsampleWarpM;
+        uBiome = clamp(u + dxM / data.sizeM, 0, 1);
+        vBiome = clamp(v + dzM / data.sizeM, 0, 1);
+      }
+      const ex = clamp(Math.round(uBiome * (eco.size - 1)), 0, eco.size - 1);
+      const ez = clamp(Math.round(vBiome * (eco.size - 1)), 0, eco.size - 1);
+      out.biomeCode = eco.warpedBiomeMask[ez * eco.size + ex];
+    } else {
+      out.biomeCode = data.biomeMask[bi];
+    }
+
+    const elev = sampler.heightAt(wx, wz) ?? data.minElev;
     // 4-tap macro aspect & valley concavity matching computeMapEcology
     const vhL = sampler.heightAt(wx - valDistM, wz) ?? elev;
     const vhR = sampler.heightAt(wx + valDistM, wz) ?? elev;
@@ -1086,6 +1100,13 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
     const ringMean = (vhL + vhR + vhU + vhD) * 0.25;
     const valley = clamp((ringMean - elev) / Math.max(10, valDistM * 0.16), -0.5, 1.0);
     out.valley = valley;
+
+    // Fine 8m slope lookup (falls back cleanly inside height bounds)
+    const slope = computeTerrainSlopeDeg(wx, wz);
+    out.slopeDeg = slope;
+    const localTl = computeLocalTreeLineM(wx, wz, treeLineM, mapSeed);
+    const altR = clamp(elev / Math.max(80, localTl), 0, 1.5);
+    out.altRatio = altR;
 
     // Deterministic macro + sub-region noise matching computeMapEcology
     const macroNoise = domainWarpedFbm(wx, wz, regionFreq, regionWarpAmpM, mapSeed + 5119, 2);
@@ -1104,27 +1125,23 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
     out.moisture = climate.moistureNorm;
     out.tempNorm = climate.tempNorm;
     out.absLat = absLatConst;
-    const rawSeason = getSeasonFromDayOfYear(world.clock.getState().dayOfYear, data.params.lat);
 
-    if (snowCfg.enabled && elev > snowCfg.baseSnowLineM - 220) {
-      const d = 12;
-      const hL = sampler.heightAt(wx - d, wz) ?? elev;
-      const hR = sampler.heightAt(wx + d, wz) ?? elev;
-      const hU = sampler.heightAt(wx, wz - d) ?? elev;
-      const hD = sampler.heightAt(wx, wz + d) ?? elev;
-      const dz = (hD - hU) / (2 * d);
-      const dx = (hR - hL) / (2 * d);
-      const nLen = Math.hypot(-dx, 1, -dz) || 1;
-      const northFacing = clamp(dz / nLen, -1, 1);
-      const lap = (hL + hR + hU + hD) * 0.25 - elev;
-      const ridgeCurv = clamp((-lap / d) * 6.5, -1, 1);
+    const doy = world.clock.getState().dayOfYear;
+    if (doy !== cachedSeasonDay) {
+      cachedSeasonDay = doy;
+      cachedRawSeason = getSeasonFromDayOfYear(doy, data.params.lat);
+    }
+    const rawSeason = cachedRawSeason;
+
+    if (snowCfg.enabled && elev > snowCfg.baseSnowLineM - 160) {
+      const ridgeCurv = clamp(-((ringMean - elev) / valDistM) * 6.5, -1, 1);
       const s = evaluateSnowAt({
         wx,
         wz,
         elevM: elev,
         slopeDeg: slope,
         ridgeCurv,
-        northFacing,
+        northFacing: macroNorth,
         baseSnowLineM: snowCfg.baseSnowLineM,
         enabled: true,
         seed: mapSeed,

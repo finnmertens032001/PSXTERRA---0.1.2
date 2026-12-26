@@ -133,10 +133,10 @@ export interface GroundContext {
   nearRottingWood?: boolean;
 }
 
-const GROUND_RADIUS_M = 118;
-const MICRO_RADIUS_M = 86;
+const GROUND_RADIUS_M = 94;
+const MICRO_RADIUS_M = 68;
 const FAR_GRASS_CELL_M = 128;
-const FAR_GRASS_RADIUS_M = 500;
+const FAR_GRASS_RADIUS_M = 340;
 
 interface FarGrassCell {
   key: string;
@@ -287,6 +287,7 @@ interface BandUniforms {
   uGladeCenters: THREE.IUniform<THREE.Vector4[]>;
   uSnowEnabled: THREE.IUniform<number>;
   uSnowLineM: THREE.IUniform<number>;
+  uSnowFrostTex: THREE.IUniform<THREE.Texture>;
   uWetness: THREE.IUniform<number>;
   uCloudShadowTex: THREE.IUniform<THREE.Texture>;
   uCloudShadowOffset: THREE.IUniform<THREE.Vector2>;
@@ -865,6 +866,28 @@ float bayer4Threshold(vec2 fragCoord) {
 }
 `;
 
+const VEG_SNOW_GLSL = `
+float vegWorldDither(vec3 worldPos, float cellScale) {
+  vec3 cell = floor(worldPos * cellScale + 0.5);
+  return fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+float vegSnowLineWave(vec2 xz) {
+  return (sin(xz.x * 0.0042 + xz.y * 0.0029) * 0.55
+    + sin(xz.x * 0.011 - xz.y * 0.009) * 0.30
+    + sin(xz.x * 0.023 + xz.y * 0.019) * 0.15) * 62.0;
+}
+float vegSnowFrost(vec3 worldPos, float snowLineM) {
+  float localSL = snowLineM + vegSnowLineWave(worldPos.xz);
+  float rawT = clamp((worldPos.y - localSL) / 290.0, 0.0, 1.0);
+  return smoothstep(0.04, 0.78, rawT);
+}
+`;
+
+interface FoliageBandOptions {
+  snowMap?: THREE.Texture;
+  alreadySnowy?: boolean;
+}
+
 function makeFoliageBandMaterial(
   map: THREE.Texture,
   u: BandUniforms,
@@ -872,10 +895,16 @@ function makeFoliageBandMaterial(
   fadeMode: 'near' | 'shrub' | 'micro' | 'trunk' | 'farGrass',
   leafFlutterAmp = 0.0,
   isDeciduous = false,
+  opts?: FoliageBandOptions,
 ): THREE.MeshLambertMaterial {
   const isTrunk = fadeMode === 'trunk';
   const isGroundCard = fadeMode === 'shrub' || fadeMode === 'micro' || fadeMode === 'farGrass';
   const hasLeafFlutter = !isTrunk && leafFlutterAmp > 0;
+  const snowMap = opts?.snowMap ?? null;
+  const hasSnowMap = Boolean(snowMap);
+  const alreadySnowy = Boolean(opts?.alreadySnowy);
+  const needsSnowUniforms = isGroundCard || hasSnowMap;
+  const useCloudShadow = isGroundCard && fadeMode !== 'farGrass';
   const mat = new THREE.MeshLambertMaterial({
     map,
     color: 0xffffff,
@@ -883,7 +912,7 @@ function makeFoliageBandMaterial(
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
-    `psx-veg-v11-${fadeMode}-${swayAmp.toFixed(3)}-${leafFlutterAmp.toFixed(3)}-${isDeciduous ? 'd' : 'e'}`;
+    `psx-veg-v13-${fadeMode}-${swayAmp.toFixed(3)}-${leafFlutterAmp.toFixed(3)}-${isDeciduous ? 'd' : 'e'}-${hasSnowMap ? 'sm' : 'ns'}-${alreadySnowy ? 'as' : 'rn'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -898,9 +927,17 @@ function makeFoliageBandMaterial(
     shader.uniforms.uGladeCenters = u.uGladeCenters;
     shader.uniforms.uWetness = u.uWetness;
     shader.uniforms.uSwayAmp = { value: swayAmp };
-    if (isGroundCard) {
+    if (needsSnowUniforms) {
       shader.uniforms.uSnowEnabled = u.uSnowEnabled;
       shader.uniforms.uSnowLineM = u.uSnowLineM;
+    }
+    if (hasSnowMap && snowMap) {
+      shader.uniforms.uSnowMap = { value: snowMap };
+    }
+    if (isGroundCard) {
+      shader.uniforms.uSnowFrostTex = u.uSnowFrostTex;
+    }
+    if (useCloudShadow) {
       shader.uniforms.uCloudShadowTex = u.uCloudShadowTex;
       shader.uniforms.uCloudShadowOffset = u.uCloudShadowOffset;
       shader.uniforms.uCloudShadowScale = u.uCloudShadowScale;
@@ -924,20 +961,27 @@ function makeFoliageBandMaterial(
         uniform float uGroundRadius;
         uniform float uMicroRadius;
         uniform float uFarGrassRadius;
+        ${needsSnowUniforms ? `uniform float uSnowEnabled;
+        uniform float uSnowLineM;
+        varying float vVegSnowFrost;
+        ${VEG_SNOW_GLSL}` : ''}
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
         varying float vCamDist;
         ${isGroundCard ? 'varying float vVegLocalV;' : ''}
-        ${hasLeafFlutter ? 'varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}`,
+        ${hasLeafFlutter || isGroundCard ? 'varying vec2 vVegQuadUv;' : ''}
+        ${hasLeafFlutter ? 'varying vec2 vVegInstXZ;' : ''}`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vInstJitter = 0.0;
         vCamDist = 0.0;
+        ${needsSnowUniforms ? 'vVegSnowFrost = 0.0;' : ''}
         bool _vgCulled = false;
         ${isGroundCard ? 'vVegLocalV = uv.y;' : ''}
-        ${hasLeafFlutter ? 'vVegQuadUv = uv; vVegInstXZ = vec2(0.0);' : ''}
+        ${hasLeafFlutter || isGroundCard ? 'vVegQuadUv = uv;' : ''}
+        ${hasLeafFlutter ? 'vVegInstXZ = vec2(0.0);' : ''}
         #ifdef USE_INSTANCING
           vec2 _vgInstXZ = instanceMatrix[3].xz;
           vInstJitter = fract(sin(dot(_vgInstXZ, vec2(12.9898, 78.233))) * 43758.5453);
@@ -994,6 +1038,7 @@ function makeFoliageBandMaterial(
             : ''
         }
         vVegWorldPos = (modelMatrix * wPos4).xyz;
+        ${needsSnowUniforms ? 'if (uSnowEnabled > 0.5) { vVegSnowFrost = vegSnowFrost(vVegWorldPos, uSnowLineM); }' : ''}
         mvPosition = modelViewMatrix * wPos4;
         gl_Position = projectionMatrix * mvPosition;
         }`,
@@ -1056,19 +1101,23 @@ function makeFoliageBandMaterial(
         uniform float uGladeCount;
         uniform vec4 uGladeCenters[${MAX_ACTIVE_GLADES}];
         uniform float uWetness;
-        ${isGroundCard ? `uniform float uSnowEnabled;
-        uniform float uSnowLineM;
-        uniform sampler2D uCloudShadowTex;
+        ${needsSnowUniforms ? `uniform float uSnowEnabled;
+        varying float vVegSnowFrost;` : ''}
+        ${hasSnowMap ? 'uniform sampler2D uSnowMap;' : ''}
+        ${isGroundCard ? `uniform sampler2D uSnowFrostTex;
+        varying float vVegLocalV;` : ''}
+        ${useCloudShadow ? `uniform sampler2D uCloudShadowTex;
         uniform vec2 uCloudShadowOffset;
         uniform float uCloudShadowScale;
         uniform float uCloudCoverage;
-        uniform float uCloudShadowsOn;
-        varying float vVegLocalV;` : ''}
-        ${hasLeafFlutter ? 'uniform float uWindTime; uniform float uWindStrength; uniform float uLeafFlutterAmp; varying vec2 vVegQuadUv; varying vec2 vVegInstXZ;' : ''}
+        uniform float uCloudShadowsOn;` : ''}
+        ${hasLeafFlutter || isGroundCard ? 'varying vec2 vVegQuadUv;' : ''}
+        ${hasLeafFlutter ? 'uniform float uWindTime; uniform float uWindStrength; uniform float uLeafFlutterAmp; varying vec2 vVegInstXZ;' : ''}
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
         varying float vCamDist;
-        ${BAYER_GLSL}`,
+        ${BAYER_GLSL}
+        ${isGroundCard ? VEG_SNOW_GLSL : ''}`,
       )
       .replace(
         '#include <map_fragment>',
@@ -1109,7 +1158,21 @@ function makeFoliageBandMaterial(
               }
               diffuseColor *= sampledDiffuseColor;
             #endif`
-          : '#include <map_fragment>',
+          : hasSnowMap
+            ? `#ifdef USE_MAP
+                vec4 _baseTex = texture2D( map, vMapUv );
+                float _smFrost = uSnowEnabled > 0.5 ? vVegSnowFrost : 0.0;
+                if (_smFrost > 0.02) {
+                  vec4 _snowTex = texture2D( uSnowMap, vMapUv );
+                  float _snMix = smoothstep(0.02, 0.78, _smFrost);
+                  vec3 _snRgb = mix(_baseTex.rgb, _snowTex.rgb, _snMix);
+                  float _snAlpha = mix(_baseTex.a, max(_baseTex.a, _snowTex.a), _snMix);
+                  diffuseColor *= vec4(_snRgb, _snAlpha);
+                } else {
+                  diffuseColor *= _baseTex;
+                }
+              #endif`
+            : '#include <map_fragment>',
       )
       .replace(
         '#include <alphatest_fragment>',
@@ -1129,18 +1192,39 @@ function makeFoliageBandMaterial(
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.36, 1.26, 0.78) + vec3(0.08, 0.07, 0.015), gm * ${isTrunk ? '0.45' : '0.72'});
           }
         }
+        float _vegSnowHold = 0.0;
+        ${
+          hasSnowMap
+            ? `if (uSnowEnabled > 0.5) { _vegSnowHold = vVegSnowFrost; }`
+            : ''
+        }
         ${
           isGroundCard
             ? `
         // Ground-contact AO at blade base & muted natural lift toward blade tips (matches ground turf)
         diffuseColor.rgb *= mix(0.48, 0.84, smoothstep(0.0, 0.85, vVegLocalV));
-        // Snowline frosting on grass, wildflowers, ferns & shrubs (heavier on blade tips)
-        if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 105.0) {
-          float _sElev = smoothstep(uSnowLineM - 95.0, uSnowLineM + 85.0, vVegWorldPos.y);
-          float _sTip = smoothstep(0.28, 0.92, vVegLocalV);
-          float _sMask = clamp(_sElev * (0.35 + 0.65 * _sTip), 0.0, 0.88);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.82, 0.90), _sMask);
+        // Dynamic textured PS1/PS2 snow frosting (frost amount precomputed per vertex for FPS)
+        if (uSnowEnabled > 0.5 && vVegSnowFrost > 0.02) {
+          vec2 _sUv = vVegQuadUv * vec2(0.85, 0.85) + vec2(vInstJitter * 3.17, vInstJitter * 1.93);
+          vec4 _sTex = texture2D(uSnowFrostTex, _sUv);
+          float _sTip = smoothstep(0.18, 0.88, vVegLocalV);
+          float _sNoise = vegWorldDither(vVegWorldPos, 7.0);
+          float _sAccum = vVegSnowFrost * (0.28 + 0.72 * _sTip) * (0.48 + 0.82 * _sTex.a);
+          ${
+            alreadySnowy
+              ? `float _sMask = smoothstep(0.28, 0.92, _sAccum) * 0.24;`
+              : `float _sHard = smoothstep(0.16, 0.82, _sAccum);
+                 float _sDith = _sHard > _sNoise * 0.72 ? _sHard : _sHard * 0.28;
+                 float _sMask = clamp(_sDith * 0.78, 0.0, 0.78);`
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, _sTex.rgb, _sMask);
+          _vegSnowHold = vVegSnowFrost;
+        }`
+            : ''
         }
+        ${
+          useCloudShadow
+            ? `
         // Drifting cloud shadows matching terrain shader
         if (uCloudShadowsOn > 0.5) {
           vec2 _cUv = vVegWorldPos.xz * uCloudShadowScale + uCloudShadowOffset;
@@ -1152,7 +1236,7 @@ function makeFoliageBandMaterial(
             : ''
         }
         if (uWetness > 0.01) {
-          diffuseColor.rgb *= mix(1.0, ${isTrunk ? '0.74' : '0.79'}, clamp(uWetness, 0.0, 1.0));
+          diffuseColor.rgb *= mix(1.0, ${isTrunk ? '0.74' : '0.79'}, clamp(uWetness, 0.0, 1.0) * (1.0 - _vegSnowHold * 0.75));
         }`,
       );
     if (!isTrunk) {
@@ -1194,17 +1278,22 @@ function makeFoliageBandMaterial(
 function makeFallenLogMaterial(map: THREE.Texture, u: BandUniforms, tag = 'fallen-log'): THREE.MeshLambertMaterial {
   const mat = makeFoliageBandMaterial(map, u, 0.0, 'trunk');
   mat.vertexColors = true;
-  mat.customProgramCacheKey = () => `psx-veg-v5-${tag}`;
+  mat.customProgramCacheKey = () => `psx-veg-v7-${tag}`;
   const prevCompile = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
     prevCompile(shader, renderer);
     shader.uniforms.uSnowEnabled = u.uSnowEnabled;
     shader.uniforms.uSnowLineM = u.uSnowLineM;
+    shader.uniforms.uSnowFrostTex = u.uSnowFrostTex;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying float vLogUp;`,
+        uniform float uSnowEnabled;
+        uniform float uSnowLineM;
+        varying float vLogUp;
+        varying float vLogSnowFrost;
+        ${VEG_SNOW_GLSL}`,
       )
       .replace(
         '#include <beginnormal_vertex>',
@@ -1214,15 +1303,23 @@ function makeFallenLogMaterial(map: THREE.Texture, u: BandUniforms, tag = 'falle
           _logWN = mat3(instanceMatrix) * _logWN;
         #endif
         _logWN = normalize(mat3(modelMatrix) * _logWN);
-        vLogUp = clamp(_logWN.y, 0.0, 1.0);`,
+        vLogUp = clamp(_logWN.y, 0.0, 1.0);
+        vLogSnowFrost = 0.0;`,
+      )
+      .replace(
+        'mvPosition = modelViewMatrix * wPos4;',
+        `if (uSnowEnabled > 0.5) { vLogSnowFrost = vegSnowFrost(vVegWorldPos, uSnowLineM); }
+        mvPosition = modelViewMatrix * wPos4;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform float uSnowEnabled;
-        uniform float uSnowLineM;
-        varying float vLogUp;`,
+        uniform sampler2D uSnowFrostTex;
+        varying float vLogUp;
+        varying float vLogSnowFrost;
+        ${VEG_SNOW_GLSL}`,
       )
       .replace(
         '#include <alphatest_fragment>',
@@ -1235,13 +1332,13 @@ function makeFallenLogMaterial(map: THREE.Texture, u: BandUniforms, tag = 'falle
           vec3 mossTint = diffuseColor.rgb * vec3(0.72, 1.24, 0.56) + vec3(0.02, 0.05, 0.01);
           diffuseColor.rgb = mix(diffuseColor.rgb, mossTint, clamp(mWeight * 0.56, 0.0, 0.56));
         }
-        if (uSnowEnabled > 0.5 && vVegWorldPos.y > uSnowLineM - 105.0) {
-          float sElev = smoothstep(uSnowLineM - 90.0, uSnowLineM + 95.0, vVegWorldPos.y);
-          float sCap = smoothstep(0.24, 0.68, vLogUp) * sElev;
-          if (sCap > 0.02) {
-            vec3 snowTint = vec3(0.64, 0.69, 0.75);
-            diffuseColor.rgb = mix(diffuseColor.rgb, snowTint, clamp(sCap * 0.94, 0.0, 0.94));
-          }
+        if (uSnowEnabled > 0.5 && vLogSnowFrost > 0.02) {
+          vec2 sUv = vVegWorldPos.xz * 0.34 + vec2(vVegWorldPos.y * 0.18, vInstJitter * 2.13);
+          vec4 sTex = texture2D(uSnowFrostTex, sUv);
+          float sDith = vegWorldDither(vVegWorldPos, 7.0);
+          float sAccum = smoothstep(0.28, 0.76, vLogUp) * vLogSnowFrost * (0.45 + 0.85 * sTex.a);
+          float sMix = sAccum > sDith * 0.68 ? clamp(sAccum * 0.88, 0.0, 0.84) : clamp(sAccum * 0.20, 0.0, 0.20);
+          diffuseColor.rgb = mix(diffuseColor.rgb, sTex.rgb, sMix);
         }`,
       );
   };
@@ -1335,6 +1432,23 @@ function createWhiteFallbackTexture(): THREE.DataTexture {
   return tex;
 }
 
+function createSnowFrostFallbackTexture(): THREE.DataTexture {
+  const data = new Uint8Array([
+    198, 206, 214, 210, 154, 170, 190, 110, 182, 194, 208, 175, 134, 152, 174, 80,
+    164, 178, 196, 135, 202, 208, 216, 230, 146, 162, 182, 95, 184, 196, 208, 180,
+    186, 196, 210, 190, 138, 156, 178, 85, 200, 208, 216, 220, 160, 176, 194, 130,
+    144, 160, 182, 100, 178, 190, 204, 165, 152, 168, 188, 120, 204, 210, 218, 235,
+  ]);
+  const tex = new THREE.DataTexture(data, 4, 4, THREE.RGBAFormat);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class VegetationSystem {
   private readonly group = new THREE.Group();
   private readonly fields = new Map<string, FieldBounds>();
@@ -1374,6 +1488,7 @@ export class VegetationSystem {
     },
     uSnowEnabled: { value: 0 },
     uSnowLineM: { value: 1800 },
+    uSnowFrostTex: { value: createSnowFrostFallbackTexture() },
     uWetness: { value: 0 },
     uCloudShadowTex: { value: createWhiteFallbackTexture() },
     uCloudShadowOffset: { value: new THREE.Vector2(0, 0) },
@@ -1382,6 +1497,7 @@ export class VegetationSystem {
     uCloudShadowsOn: { value: 0 },
   };
   private readonly fallbackCloudTex: THREE.Texture = this.uniforms.uCloudShadowTex.value;
+  private readonly fallbackSnowFrostTex: THREE.Texture = this.uniforms.uSnowFrostTex.value;
   private sunnyGlades: SunnyGladeSite[] = [];
   private mapSeed = 0;
   private groundContextProvider: ((wx: number, wz: number, out: GroundContext) => void) | null = null;
@@ -1397,8 +1513,6 @@ export class VegetationSystem {
   private readonly logGeo: THREE.BufferGeometry;
   private readonly logMossyGeo: THREE.BufferGeometry;
   private readonly logBranchGeo: THREE.BufferGeometry;
-  private readonly stumpGeo: THREE.BufferGeometry;
-  private readonly stumpSnagGeo: THREE.BufferGeometry;
 
   private readonly coniferMat: THREE.MeshLambertMaterial;
   private readonly broadMat: THREE.MeshLambertMaterial;
@@ -1410,6 +1524,7 @@ export class VegetationSystem {
   private readonly deadTreeMat: THREE.MeshLambertMaterial;
   private readonly fallenLogMat: THREE.MeshLambertMaterial;
   private readonly stumpMat: THREE.MeshLambertMaterial;
+  private readonly stumpSnagMat: THREE.MeshLambertMaterial;
   private readonly deadBranchMat: THREE.MeshLambertMaterial;
   private readonly barkDebrisMat: THREE.MeshLambertMaterial;
   private readonly bushMat: THREE.MeshLambertMaterial;
@@ -1492,6 +1607,8 @@ export class VegetationSystem {
   private readonly juniperDepthMat: THREE.MeshDepthMaterial;
   private readonly snowBushDepthMat: THREE.MeshDepthMaterial;
   private readonly snowJuniperDepthMat: THREE.MeshDepthMaterial;
+  private readonly stumpDepthMat: THREE.MeshDepthMaterial;
+  private readonly stumpSnagDepthMat: THREE.MeshDepthMaterial;
 
   private nearConifers!: PooledBucket;
   private nearBroads!: PooledBucket;
@@ -1599,17 +1716,16 @@ export class VegetationSystem {
     this.sampler = sampler;
     this.cfg = cfg;
     this.uniforms.uNearRadius.value = cfg.FOREST_NEAR_RADIUS_M;
+    this.uniforms.uSnowFrostTex.value = foliage.snowFrostOverlay ?? this.fallbackSnowFrostTex;
 
     this.cardGeo = buildCrossedTreeCardGeometry();
     this.matGeo = buildGroundMatGeometry();
     this.boulderGeo = buildLowPolyBoulderGeometry();
     this.mossGeo = buildMossCushionGeometry();
-    // Centered capped splintered fallen log variants & root-flared / snag stumps
+    // Centered capped splintered fallen log variants; all stumps use X-plane cardGeo matching trees
     this.logGeo = buildCenteredLogGeometry();
     this.logMossyGeo = buildMossyDecayedLogGeometry();
     this.logBranchGeo = buildBrokenBranchLogGeometry();
-    this.stumpGeo = buildStumpGeometry();
-    this.stumpSnagGeo = buildTallSnagStumpGeometry();
 
     this.coniferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.0, 'near', 0.032, false);
     this.broadMat = makeFoliageBandMaterial(foliage.broadleaf, this.uniforms, 0.0, 'near', 0.036, true);
@@ -1620,7 +1736,12 @@ export class VegetationSystem {
     this.autumnMat = makeFoliageBandMaterial(foliage.autumnBroadleaf, this.uniforms, 0.0, 'near', 0.036, true);
     this.deadTreeMat = makeFoliageBandMaterial(foliage.deadTree, this.uniforms, 0.0, 'near');
     this.fallenLogMat = makeFallenLogMaterial(bark, this.uniforms, 'fallen-log');
-    this.stumpMat = makeFallenLogMaterial(bark, this.uniforms, 'stump');
+    this.stumpMat = makeFoliageBandMaterial(foliage.stump ?? bark, this.uniforms, 0.0, 'near', 0.0, false, {
+      snowMap: foliage.stumpSnow,
+    });
+    this.stumpSnagMat = makeFoliageBandMaterial(foliage.stumpSnag ?? bark, this.uniforms, 0.0, 'near', 0.0, false, {
+      snowMap: foliage.stumpSnagSnow,
+    });
     this.deadBranchMat = makeFoliageBandMaterial(foliage.deadBranch, this.uniforms, 0.0, 'micro');
     this.barkDebrisMat = makeFoliageBandMaterial(foliage.barkDebris, this.uniforms, 0.0, 'micro');
     this.bushMat = makeFoliageBandMaterial(foliage.bush, this.uniforms, 0.055, 'shrub');
@@ -1681,12 +1802,12 @@ export class VegetationSystem {
     this.coniferLitterMat = makeFoliageBandMaterial(foliage.coniferLitter, this.uniforms, 0.0, 'shrub');
     this.woodlandCloverMat = makeFoliageBandMaterial(foliage.woodlandClover, this.uniforms, 0.070, 'micro');
     this.lichenBoulderMat = makeFoliageBandMaterial(foliage.lichenBoulder, this.uniforms, 0.0, 'shrub');
-    this.snowBushMat = makeFoliageBandMaterial(foliage.snowBush, this.uniforms, 0.045, 'shrub');
-    this.frostedGrassMat = makeFoliageBandMaterial(foliage.frostedGrass, this.uniforms, 0.095, 'shrub');
-    this.frozenSeedHeadMat = makeFoliageBandMaterial(foliage.frozenSeedHead, this.uniforms, 0.085, 'shrub');
-    this.hardyWhiteFlowerMat = makeFoliageBandMaterial(foliage.hardyWhiteFlower, this.uniforms, 0.085, 'micro');
-    this.snowStoneMat = makeFoliageBandMaterial(foliage.snowStone, this.uniforms, 0.0, 'shrub');
-    this.snowJuniperMat = makeFoliageBandMaterial(foliage.snowJuniper, this.uniforms, 0.028, 'shrub');
+    this.snowBushMat = makeFoliageBandMaterial(foliage.snowBush, this.uniforms, 0.045, 'shrub', 0.0, false, { alreadySnowy: true });
+    this.frostedGrassMat = makeFoliageBandMaterial(foliage.frostedGrass, this.uniforms, 0.095, 'shrub', 0.0, false, { alreadySnowy: true });
+    this.frozenSeedHeadMat = makeFoliageBandMaterial(foliage.frozenSeedHead, this.uniforms, 0.085, 'shrub', 0.0, false, { alreadySnowy: true });
+    this.hardyWhiteFlowerMat = makeFoliageBandMaterial(foliage.hardyWhiteFlower, this.uniforms, 0.085, 'micro', 0.0, false, { alreadySnowy: true });
+    this.snowStoneMat = makeFoliageBandMaterial(foliage.snowStone, this.uniforms, 0.0, 'shrub', 0.0, false, { alreadySnowy: true });
+    this.snowJuniperMat = makeFoliageBandMaterial(foliage.snowJuniper, this.uniforms, 0.028, 'shrub', 0.0, false, { alreadySnowy: true });
     this.farGrassMat = makeFoliageBandMaterial(foliage.grassTuft, this.uniforms, 0.085, 'farGrass');
     this.farTallGrassMat = makeFoliageBandMaterial(foliage.tallGrass, this.uniforms, 0.105, 'farGrass');
     this.farWildflowerMat = makeFoliageBandMaterial(foliage.wildflower, this.uniforms, 0.080, 'farGrass');
@@ -1707,6 +1828,8 @@ export class VegetationSystem {
     this.juniperDepthMat = makeVegSwayDepthMaterial(this.foliageRef.juniper, this.uniforms, 0.032);
     this.snowBushDepthMat = makeVegSwayDepthMaterial(this.foliageRef.snowBush, this.uniforms, 0.045);
     this.snowJuniperDepthMat = makeVegSwayDepthMaterial(this.foliageRef.snowJuniper, this.uniforms, 0.028);
+    this.stumpDepthMat = makeVegSwayDepthMaterial(this.foliageRef.stump ?? bark, this.uniforms, 0.0);
+    this.stumpSnagDepthMat = makeVegSwayDepthMaterial(this.foliageRef.stumpSnag ?? bark, this.uniforms, 0.0);
     this.depthMats.push(
       this.coniferDepthMat,
       this.broadDepthMat,
@@ -1723,6 +1846,8 @@ export class VegetationSystem {
       this.juniperDepthMat,
       this.snowBushDepthMat,
       this.snowJuniperDepthMat,
+      this.stumpDepthMat,
+      this.stumpSnagDepthMat,
     );
 
     this.allocatePools();
@@ -1837,19 +1962,19 @@ export class VegetationSystem {
     this.nearFallenLogs = this.makeBucket(this.logGeo, this.fallenLogMat, Math.ceil(nearCap * 0.12), false, true, true);
     this.nearLogsMossy = this.makeBucket(this.logMossyGeo, this.fallenLogMat, Math.ceil(nearCap * 0.12), false, true, true);
     this.nearLogsBranch = this.makeBucket(this.logBranchGeo, this.fallenLogMat, Math.ceil(nearCap * 0.10), false, true, true);
-    this.nearStumps = this.makeBucket(this.stumpGeo, this.stumpMat, Math.ceil(nearCap * 0.12), false, true, true);
-    this.nearStumpsSnag = this.makeBucket(this.stumpSnagGeo, this.stumpMat, Math.ceil(nearCap * 0.10), false, true, true);
+    this.nearStumps = this.makeBucket(this.cardGeo, this.stumpMat, Math.ceil(nearCap * 0.12), false, true, true, this.stumpDepthMat);
+    this.nearStumpsSnag = this.makeBucket(this.cardGeo, this.stumpSnagMat, Math.ceil(nearCap * 0.10), false, true, true, this.stumpSnagDepthMat);
     this.nearDeadBranches = this.makeBucket(this.cardGeo, this.deadBranchMat, Math.ceil(nearCap * 0.34));
     this.nearBarkDebris = this.makeBucket(this.matGeo, this.barkDebrisMat, Math.ceil(nearCap * 0.45), false, false, true);
     this.nearBushes = this.makeBucket(this.cardGeo, this.bushMat, Math.ceil(nearCap * 0.55), true, true, true, this.bushDepthMat);
     this.nearFerns = this.makeBucket(this.cardGeo, this.fernMat, Math.ceil(nearCap * 0.72), true);
     this.nearFernsShade = this.makeBucket(this.cardGeo, this.fernShadeMat, Math.ceil(nearCap * 0.65), true);
-    this.nearGrass = this.makeBucket(this.cardGeo, this.grassMat, Math.ceil(nearCap * 5.20), true);
-    this.nearBroadGrass = this.makeBucket(this.cardGeo, this.broadGrassMat, Math.ceil(nearCap * 2.60), true);
-    this.nearTallGrass = this.makeBucket(this.cardGeo, this.tallGrassMat, Math.ceil(nearCap * 3.20), true);
-    this.nearDryTufts = this.makeBucket(this.cardGeo, this.dryTuftMat, Math.ceil(nearCap * 1.20), true);
-    this.nearWildflowers = this.makeBucket(this.cardGeo, this.wildflowerMat, Math.ceil(nearCap * 1.80), true);
-    this.nearWildflowersCool = this.makeBucket(this.cardGeo, this.wildflowerCoolMat, Math.ceil(nearCap * 1.40), true);
+    this.nearGrass = this.makeBucket(this.cardGeo, this.grassMat, Math.ceil(nearCap * 3.40), true);
+    this.nearBroadGrass = this.makeBucket(this.cardGeo, this.broadGrassMat, Math.ceil(nearCap * 1.80), true);
+    this.nearTallGrass = this.makeBucket(this.cardGeo, this.tallGrassMat, Math.ceil(nearCap * 2.10), true);
+    this.nearDryTufts = this.makeBucket(this.cardGeo, this.dryTuftMat, Math.ceil(nearCap * 0.90), true);
+    this.nearWildflowers = this.makeBucket(this.cardGeo, this.wildflowerMat, Math.ceil(nearCap * 1.20), true);
+    this.nearWildflowersCool = this.makeBucket(this.cardGeo, this.wildflowerCoolMat, Math.ceil(nearCap * 0.95), true);
     this.nearStones = this.makeBucket(this.boulderGeo, this.stoneMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearReeds = this.makeBucket(this.cardGeo, this.reedMat, Math.ceil(nearCap * 0.30));
     this.nearSedges = this.makeBucket(this.cardGeo, this.sedgeMat, Math.ceil(nearCap * 0.30));
@@ -1901,9 +2026,9 @@ export class VegetationSystem {
     this.nearHardyWhiteFlowers = this.makeBucket(this.cardGeo, this.hardyWhiteFlowerMat, Math.ceil(nearCap * 0.30));
     this.nearSnowStones = this.makeBucket(this.cardGeo, this.snowStoneMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearSnowJunipers = this.makeBucket(this.cardGeo, this.snowJuniperMat, Math.ceil(nearCap * 0.40), false, true, true, this.snowJuniperDepthMat);
-    this.farGrass = this.makeBucket(this.cardGeo, this.farGrassMat, 12000, true, false, false);
-    this.farTallGrass = this.makeBucket(this.cardGeo, this.farTallGrassMat, 6500, true, false, false);
-    this.farWildflowers = this.makeBucket(this.cardGeo, this.farWildflowerMat, 3000, true, false, false);
+    this.farGrass = this.makeBucket(this.cardGeo, this.farGrassMat, 5500, true, false, false);
+    this.farTallGrass = this.makeBucket(this.cardGeo, this.farTallGrassMat, 3200, true, false, false);
+    this.farWildflowers = this.makeBucket(this.cardGeo, this.farWildflowerMat, 1500, true, false, false);
   }
 
   /** Shifts savanna grasses between dry golden straw/copper and wet-season fresh green (zero shader recompile). */
@@ -2276,7 +2401,7 @@ export class VegetationSystem {
         undergrowthCount: 0,
       };
     }
-    const maxPerCell = this.undergrowthOnly ? 6000 : 6200;
+    const maxPerCell = this.undergrowthOnly ? 3400 : 3600;
     const ctx = this._groundCtx;
 
     // Gather real nearby tree trunks (from BakedTreeRenderer when active) for trunk/log overlap rejection
@@ -2638,10 +2763,12 @@ export class VegetationSystem {
           }
           const isSnag = hash2D(Math.round(inst.wx * 5), Math.round(inst.wz * 5), 5179) >= 0.62;
           const stH = isSnag ? inst.heightM * 1.58 : inst.heightM;
-          _pos.set(inst.wx, h - 0.12, inst.wz);
+          // X-plane cardGeo has unit width [-0.5, 0.5], unlike old radius-1 prism
+          const stWidth = stRad * (isSnag ? 2.25 : 2.35);
+          _pos.set(inst.wx, h - 0.08, inst.wz);
           _euler.set(0, inst.yaw, 0);
           _quat.setFromEuler(_euler);
-          _scale.set(stRad, stH, stRad);
+          _scale.set(stWidth, stH, stWidth);
           _m4.compose(_pos, _quat, _scale);
           const stBucket = isSnag ? stumpsSnag : stumps;
           for (let k = 0; k < 16; k++) stBucket.push(_m4.elements[k]);
@@ -3106,7 +3233,7 @@ export class VegetationSystem {
     const wildflowers: number[] = [];
     const wildflowersCol: number[] = [];
 
-    const step = 10.5;
+    const step = 14.0;
     const stepsPerSide = Math.floor(cellSize / step);
     const startX = cellX * cellSize;
     const startZ = cellZ * cellSize;
@@ -3116,19 +3243,21 @@ export class VegetationSystem {
 
     for (let gz = 0; gz < stepsPerSide; gz++) {
       for (let gx = 0; gx < stepsPerSide; gx++) {
-        const hx = Math.floor((startX + gx * step) * 0.5);
-        const hz = Math.floor((startZ + gz * step) * 0.5);
+        const hx = cellX * 97 + gx;
+        const hz = cellZ * 97 + gz;
         const jx = hash2D(hx, hz, 7103 + this.mapSeed);
         const jz = hash2D(hx, hz, 7211 + this.mapSeed);
         const rKeep = hash2D(hx, hz, 7309 + this.mapSeed);
-        if (rKeep > clamp(0.72 * effDensity, 0.08, 0.92)) continue;
+        if (rKeep > clamp(0.76 * effDensity, 0.08, 0.94)) continue;
 
-        const wx = startX + (gx + 0.14 + jx * 0.72) * step;
-        const wz = startZ + (gz + 0.14 + jz * 0.72) * step;
+        const wx = startX + (gx + 0.04 + jx * 0.92) * step;
+        const wz = startZ + (gz + 0.04 + jz * 0.92) * step;
 
         const sample = this.sampleForestAt(wx, wz);
         const density = sample?.density ?? 0;
-        if (density > 0.36) continue;
+        // Smooth organic fade into denser woods instead of a hard square cutoff
+        const dKeep = hash2D(hx, hz, 7367 + this.mapSeed);
+        if (density > 0.16 && dKeep > Math.max(0, 1.0 - (density - 0.16) / 0.26)) continue;
 
         if (this.waterSdfFn && this.waterSdfFn(wx, wz) < 3.4) continue;
 
@@ -3743,14 +3872,14 @@ export class VegetationSystem {
     }
 
     const isFast = this.playerSpeedMps > 20;
-    this.pumpCellBuilds(isFast ? 2.4 : 3.6);
-    this.pumpFarGrassBuilds(isFast ? 1.2 : 1.8);
+    this.pumpCellBuilds(isFast ? 1.8 : 2.2);
+    this.pumpFarGrassBuilds(isFast ? 0.8 : 1.0);
 
     const yaw = camera.rotation.y;
     const pitch = camera.rotation.x;
     const camMoved = !Number.isFinite(this.lastPackX) ? Infinity : Math.hypot(px - this.lastPackX, pz - this.lastPackZ);
     const camTurned = Math.abs(yaw - this.lastPackYaw) + Math.abs(pitch - this.lastPackPitch);
-    if (this.packDirty || this.farPackDirty || camMoved > 4.0 || camTurned > 0.05) {
+    if (this.packDirty || this.farPackDirty || camMoved > 6.0 || camTurned > 0.08) {
       this.packVisibleInstances(camera, px, pz, this.packDirty);
       this.packVisibleFarGrass(px, pz, this.farPackDirty);
       this.packDirty = false;
@@ -4012,9 +4141,8 @@ export class VegetationSystem {
     this.logGeo.dispose();
     this.logMossyGeo.dispose();
     this.logBranchGeo.dispose();
-    this.stumpGeo.dispose();
-    this.stumpSnagGeo.dispose();
     this.fallbackCloudTex.dispose();
+    this.fallbackSnowFrostTex.dispose();
     this.coniferMat.dispose();
     this.broadMat.dispose();
     this.birchMat.dispose();
@@ -4025,6 +4153,7 @@ export class VegetationSystem {
     this.deadTreeMat.dispose();
     this.fallenLogMat.dispose();
     this.stumpMat.dispose();
+    this.stumpSnagMat.dispose();
     this.deadBranchMat.dispose();
     this.barkDebrisMat.dispose();
     this.bushMat.dispose();

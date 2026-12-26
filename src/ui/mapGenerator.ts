@@ -33,6 +33,9 @@ import type { MapWorkerRequest, MapWorkerResponse } from '../terrain/mapWorker';
 import { computeBiomeSeed, estimateTreeLineM } from '../world/biomeEcology';
 import { lookupClimateWeights } from '../world/climate';
 import { resolveMapSnowConfig, type SnowMode } from '../world/snowZones';
+import backdropUrl from '../assets/images/aqua_menu_backdrop_1798288813444.jpg';
+import { createAqBadge, createAqButton, createAqTitleBar, setAqButtonVariant } from './aquaKit';
+import { createAqIcon, type AqIconName } from './icons';
 import { MapEditor2D, type MapEditorTool, type MapViewMode } from './mapEditor2d';
 import { Preview3D } from './preview3d';
 
@@ -138,27 +141,37 @@ export class MapGeneratorScreen {
     this.currentLon = defaultLon;
 
     this.el = document.createElement('div');
-    this.el.className = 'hidden pointer-events-auto fixed inset-0 z-30 flex flex-col bg-[#0d0c0a] text-[12px] text-[#dcd4c0] md:flex-row';
+    this.el.className =
+      'hidden aq-app-backdrop pointer-events-auto fixed inset-0 z-30 flex h-[100dvh] w-full flex-col overflow-hidden text-[12px] landscape:flex-row portrait:flex-col';
     this.el.setAttribute('aria-label', 'Map Generator');
+
+    const bgImg = document.createElement('div');
+    bgImg.className = 'aq-backdrop-img';
+    bgImg.style.backgroundImage = `url(${backdropUrl})`;
+    this.el.appendChild(bgImg);
+
+    const scrim = document.createElement('div');
+    scrim.className = 'aq-app-scrim pointer-events-none fixed inset-0';
+    this.el.appendChild(scrim);
 
     // ================= LEFT COLUMN =================
     const left = document.createElement('div');
-    left.className = 'flex min-h-0 flex-1 flex-col gap-2.5 p-3';
+    left.className = 'relative z-10 flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 p-2 portrait:shrink-0 portrait:flex-none lg:gap-2 lg:p-2.5';
 
     const topBar = document.createElement('div');
-    topBar.className = 'relative flex flex-col gap-2 border border-[#5f5848] bg-[#171511] p-2.5';
+    topBar.className = 'aq-bar relative flex shrink-0 flex-col gap-1.5 p-2';
 
     const inputRow = document.createElement('div');
-    inputRow.className = 'flex flex-wrap items-end gap-2';
+    inputRow.className = 'flex flex-wrap items-end gap-1.5';
 
     const coordWrap = document.createElement('label');
-    coordWrap.className = 'flex min-w-[180px] flex-1 flex-col gap-1 text-[10px] uppercase tracking-wider text-[#9b9380]';
+    coordWrap.className = 'aq-ink-label flex min-w-[130px] flex-1 flex-col gap-0.5 text-[10px] font-bold uppercase tracking-[0.06em]';
     coordWrap.textContent = 'Coordinates (lat, lon)';
     this.coordInput = document.createElement('input');
     this.coordInput.type = 'text';
     this.coordInput.value = `${defaultLat.toFixed(6)}, ${defaultLon.toFixed(6)}`;
     this.coordInput.placeholder = '46.5422, 7.9821 or Google Maps URL';
-    this.coordInput.className = 'w-full border border-[#4f483b] bg-[#0f0e0b] px-2.5 py-1.5 font-mono text-[11px] text-[#e6dec9] placeholder-[#6c6658] focus:border-[#d8a760] focus:outline-none';
+    this.coordInput.className = 'aq-input aq-readout w-full px-2 py-1 text-[11px]';
     this.coordInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') void this.handleLoadArea();
       e.stopPropagation();
@@ -166,13 +179,13 @@ export class MapGeneratorScreen {
     coordWrap.appendChild(this.coordInput);
 
     const searchWrap = document.createElement('label');
-    searchWrap.className = 'flex min-w-[180px] flex-1 flex-col gap-1 text-[10px] uppercase tracking-wider text-[#9b9380]';
+    searchWrap.className = 'aq-ink-label flex min-w-[130px] flex-1 flex-col gap-0.5 text-[10px] font-bold uppercase tracking-[0.06em]';
     searchWrap.textContent = 'Place Search (press Enter)';
     this.searchInput = document.createElement('input');
     this.searchInput.type = 'text';
     this.searchInput.placeholder = 'Search city, peak, valley... (Enter)';
     this.searchInput.autocomplete = 'off';
-    this.searchInput.className = 'w-full border border-[#4f483b] bg-[#0f0e0b] px-2.5 py-1.5 text-[11px] text-[#e6dec9] placeholder-[#6c6658] focus:border-[#d8a760] focus:outline-none';
+    this.searchInput.className = 'aq-input w-full px-2 py-1 text-[11px]';
     this.searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -182,172 +195,204 @@ export class MapGeneratorScreen {
     });
     searchWrap.appendChild(this.searchInput);
 
-    this.loadAreaBtn = document.createElement('button');
-    this.loadAreaBtn.type = 'button';
-    this.loadAreaBtn.textContent = 'Load Area';
-    this.loadAreaBtn.className = 'h-[31px] shrink-0 cursor-pointer border border-[#a88246] bg-[#2f2414] px-4 text-[11px] font-bold uppercase tracking-wider text-[#f2cf8e] hover:bg-[#3f301b] disabled:cursor-not-allowed disabled:opacity-50';
-    this.loadAreaBtn.addEventListener('click', () => void this.handleLoadArea());
+    this.loadAreaBtn = createAqButton('Load Area', {
+      variant: 'aqua',
+      size: 'sm',
+      icon: 'search',
+      extraClass: 'h-[27px] shrink-0 px-3',
+      onClick: () => void this.handleLoadArea(),
+    });
 
     inputRow.append(coordWrap, searchWrap, this.loadAreaBtn);
     topBar.appendChild(inputRow);
 
     this.searchResultsEl = document.createElement('div');
-    this.searchResultsEl.className = 'hidden max-h-40 flex-col gap-1 overflow-y-auto border-t border-[#3b362b] pt-2';
+    this.searchResultsEl.className =
+      'hidden aq-scroll max-h-32 flex-col gap-1 overflow-y-auto border-t aq-divider pt-1.5';
     topBar.appendChild(this.searchResultsEl);
 
     this.errorEl = document.createElement('div');
-    this.errorEl.className = 'hidden text-[11px] text-[#d97862]';
+    this.errorEl.className =
+      'hidden aq-badge-warn rounded-[5px] border px-2 py-1 text-[11px] font-medium';
     this.errorEl.setAttribute('role', 'alert');
     topBar.appendChild(this.errorEl);
     left.appendChild(topBar);
 
     // Water editing toolbar + inspector strip
     this.toolBarEl = document.createElement('div');
-    this.toolBarEl.className = 'flex flex-wrap items-center gap-1.5 border border-[#5f5848] bg-[#171511] px-2.5 py-1.5';
-    const toolDefs: Array<{ id: MapEditorTool; label: string; title: string }> = [
-      { id: 'select', label: 'Select', title: 'Select or drag rivers, lakes, ponds & ocean seeds' },
-      { id: 'ocean', label: 'Ocean', title: 'Click sea/coastline to flood-fill ocean water' },
-      { id: 'river', label: 'River', title: 'Click start, optional waypoints & end (outside border allowed)' },
-      { id: 'fillLake', label: 'Fill Lake', title: 'Click a valley or lowland to flood to a water level' },
-      { id: 'pondCircle', label: 'Pond', title: 'Click to place a circular pond or lake' },
-      { id: 'pondPoly', label: 'Outline', title: 'Click vertices to draw a pond/lake outline' },
+    this.toolBarEl.className = 'aq-bar flex shrink-0 flex-wrap items-center gap-1 px-2 py-1';
+    const toolDefs: Array<{ id: MapEditorTool; label: string; title: string; icon: AqIconName }> = [
+      { id: 'select', label: 'Select', title: 'Select or drag rivers, lakes, ponds & ocean seeds', icon: 'select' },
+      { id: 'ocean', label: 'Ocean', title: 'Click sea/coastline to flood-fill ocean water', icon: 'wave' },
+      { id: 'river', label: 'River', title: 'Click start, optional waypoints & end (outside border allowed)', icon: 'river' },
+      { id: 'fillLake', label: 'Fill Lake', title: 'Click a valley or lowland to flood to a water level', icon: 'lake' },
+      { id: 'pondCircle', label: 'Pond', title: 'Click to place a circular pond or lake', icon: 'pond' },
+      { id: 'pondPoly', label: 'Outline', title: 'Click vertices to draw a pond/lake outline', icon: 'outline' },
     ];
     for (const def of toolDefs) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = def.label;
-      btn.title = def.title;
-      btn.className = 'cursor-pointer border px-2 py-1 text-[10px] uppercase tracking-wider';
-      btn.addEventListener('click', () => this.setTool(def.id));
+      const btn = createAqButton(def.label, {
+        variant: 'silver',
+        size: 'xs',
+        icon: def.icon,
+        title: def.title,
+        onClick: () => this.setTool(def.id),
+      });
       this.toolButtons.set(def.id, btn);
       this.toolBarEl.appendChild(btn);
     }
 
     const spacer = document.createElement('div');
-    spacer.className = 'flex-1';
+    spacer.className = 'hidden flex-1 xl:block';
     this.toolBarEl.appendChild(spacer);
 
-    this.finishBtn = document.createElement('button');
-    this.finishBtn.type = 'button';
-    this.finishBtn.textContent = 'Finish';
-    this.finishBtn.className = 'hidden cursor-pointer border border-[#6ea862] bg-[#1e2d1a] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#b7e2ad] hover:bg-[#2a3f24]';
-    this.finishBtn.addEventListener('click', () => this.editor2d?.finishDraft());
+    this.finishBtn = createAqButton('Finish', {
+      variant: 'seafoam',
+      size: 'xs',
+      icon: 'check',
+      extraClass: 'hidden',
+      onClick: () => this.editor2d?.finishDraft(),
+    });
 
-    this.resetViewBtn = document.createElement('button');
-    this.resetViewBtn.type = 'button';
-    this.resetViewBtn.textContent = 'Fit 2D';
-    this.resetViewBtn.className = 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-2 py-1 text-[10px] uppercase tracking-wider text-[#c7bfa8] hover:bg-[#312c22]';
-    this.resetViewBtn.addEventListener('click', () => this.editor2d?.resetView());
+    this.resetViewBtn = createAqButton('Fit 2D', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'fit',
+      onClick: () => this.editor2d?.resetView(),
+    });
 
-    this.undoBtn = document.createElement('button');
-    this.undoBtn.type = 'button';
-    this.undoBtn.textContent = 'Undo';
+    this.undoBtn = createAqButton('Undo', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'undo',
+      onClick: () => this.handleUndo(),
+    });
     this.undoBtn.disabled = true;
-    this.undoBtn.className = 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-2 py-1 text-[10px] uppercase tracking-wider text-[#dcd4c0] hover:bg-[#312c22] disabled:cursor-not-allowed disabled:opacity-40';
-    this.undoBtn.addEventListener('click', () => this.handleUndo());
 
-    this.deleteBtn = document.createElement('button');
-    this.deleteBtn.type = 'button';
-    this.deleteBtn.textContent = 'Delete';
+    this.deleteBtn = createAqButton('Delete', {
+      variant: 'danger',
+      size: 'xs',
+      icon: 'trash',
+      onClick: () => this.handleDeleteSelected(),
+    });
     this.deleteBtn.disabled = true;
-    this.deleteBtn.className = 'cursor-pointer border border-[#7c4134] bg-[#2b1a16] px-2 py-1 text-[10px] uppercase tracking-wider text-[#e8a192] hover:bg-[#3c241f] disabled:cursor-not-allowed disabled:opacity-40';
-    this.deleteBtn.addEventListener('click', () => this.handleDeleteSelected());
 
-    this.biomeViewBtn = document.createElement('button');
-    this.biomeViewBtn.type = 'button';
-    this.biomeViewBtn.textContent = 'Biome View';
-    this.biomeViewBtn.title = 'Toggle Biome & Forest Density view (light edge -> dark core)';
-    this.biomeViewBtn.className = 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-2 py-1 text-[10px] uppercase tracking-wider text-[#c7bfa8] hover:bg-[#312c22]';
-    this.biomeViewBtn.addEventListener('click', () => {
-      this.viewMode = this.viewMode === 'relief' ? 'biome' : 'relief';
-      const active = this.viewMode === 'biome';
-      this.biomeViewBtn.className = active
-        ? 'cursor-pointer border border-[#7ea862] bg-[#22341b] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#c4eab0]'
-        : 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-2 py-1 text-[10px] uppercase tracking-wider text-[#c7bfa8] hover:bg-[#312c22]';
-      this.editor2d?.setViewMode(this.viewMode);
-      const treeLineM = estimateTreeLineM(this.currentLat);
-      const snowCfg = this.getSnowPreviewConfig();
-      this.preview?.setViewMode(this.viewMode, this.currentLat, treeLineM);
-      if (this.lastPreview) {
-        this.editor2d?.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg);
-      }
+    this.biomeViewBtn = createAqButton('Biome View', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'layers',
+      title: 'Toggle Biome & Forest Density view (light edge -> dark core)',
+      onClick: () => {
+        this.viewMode = this.viewMode === 'relief' ? 'biome' : 'relief';
+        const active = this.viewMode === 'biome';
+        setAqButtonVariant(this.biomeViewBtn, active ? 'seafoam' : 'silver');
+        this.editor2d?.setViewMode(this.viewMode);
+        const treeLineM = estimateTreeLineM(this.currentLat);
+        const snowCfg = this.getSnowPreviewConfig();
+        this.preview?.setViewMode(this.viewMode, this.currentLat, treeLineM);
+        if (this.lastPreview) {
+          this.editor2d?.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg);
+        }
+      },
     });
 
     this.toolBarEl.append(this.finishBtn, this.biomeViewBtn, this.resetViewBtn, this.undoBtn, this.deleteBtn);
     left.appendChild(this.toolBarEl);
 
     this.inspectorEl = document.createElement('div');
-    this.inspectorEl.className = 'hidden flex-wrap items-center gap-x-4 gap-y-1.5 border border-[#5f5848] bg-[#14120e] px-2.5 py-1.5 text-[10px]';
+    this.inspectorEl.className = 'hidden aq-bar shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1 text-[10px]';
     left.appendChild(this.inspectorEl);
 
     // Side-by-side 2D relief editor + 3D preview
     const previewWrap = document.createElement('div');
-    previewWrap.className = 'relative grid min-h-[280px] flex-1 grid-cols-1 gap-2 lg:grid-cols-2';
+    previewWrap.className =
+      'relative grid min-h-0 min-w-0 flex-1 grid-cols-2 gap-1.5 portrait:h-[clamp(170px,34dvh,420px)] portrait:flex-none max-[420px]:portrait:h-[clamp(200px,36dvh,320px)] max-[420px]:portrait:grid-cols-1 lg:gap-2';
 
     const editorFrame = document.createElement('div');
-    editorFrame.className = 'relative min-h-[220px] border border-[#5f5848] bg-[#0e0d0a]';
+    editorFrame.className = 'aq-viewport-frame relative min-h-0 min-w-0';
     this.editor2dHost = document.createElement('div');
     this.editor2dHost.className = 'h-full w-full';
     editorFrame.appendChild(this.editor2dHost);
     const editorHint = document.createElement('div');
-    editorHint.className = 'pointer-events-none absolute bottom-1.5 left-1.5 border border-[#3b362b] bg-[#14120e]/85 px-1.5 py-0.5 text-[9px] text-[#9b9380]';
+    editorHint.className =
+      'aq-hud-chip pointer-events-none absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate px-1.5 py-0.5 text-[9px]';
     editorHint.textContent = '2D Relief (35×35km) · Ctrl+click/drag multi-select · Ctrl+A all · Shift/Right-drag pan';
     editorFrame.appendChild(editorHint);
 
     const view3dFrame = document.createElement('div');
-    view3dFrame.className = 'relative min-h-[220px] border border-[#5f5848] bg-[#10110f]';
+    view3dFrame.className = 'aq-viewport-frame relative min-h-0 min-w-0';
     this.previewHost = document.createElement('div');
     this.previewHost.className = 'h-full w-full';
     view3dFrame.appendChild(this.previewHost);
 
     const previewHint = document.createElement('div');
-    previewHint.className = 'pointer-events-none absolute bottom-1.5 left-1.5 border border-[#3b362b] bg-[#14120e]/85 px-1.5 py-0.5 text-[9px] text-[#9b9380]';
+    previewHint.className =
+      'aq-hud-chip pointer-events-none absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate px-1.5 py-0.5 text-[9px]';
     previewHint.textContent = '3D Preview · Drag orbit · Scroll zoom';
     view3dFrame.appendChild(previewHint);
 
     this.previewTimingEl = document.createElement('div');
-    this.previewTimingEl.className = 'hidden pointer-events-none absolute bottom-1.5 right-1.5 border border-[#3b362b] bg-[#14120e]/85 px-1.5 py-0.5 font-mono text-[9px] text-[#c7bfa8] tabular-nums';
+    this.previewTimingEl.className = 'hidden aq-hud-chip pointer-events-none absolute bottom-1.5 right-1.5 px-1.5 py-0.5 text-[9px]';
     view3dFrame.appendChild(this.previewTimingEl);
 
     previewWrap.append(editorFrame, view3dFrame);
 
     this.emptyHint = document.createElement('div');
-    this.emptyHint.className = 'pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#10110f]/82 p-6 text-center text-[#9b9380]';
-    this.emptyHint.innerHTML =
-      '<div class="text-xs font-bold uppercase tracking-widest text-[#c7bfa8]">2D Water Editor & 3D Terrain Preview</div>' +
-      '<div class="text-[11px]">Paste coordinates or search a place and press Enter, then click <span class="text-[#e8be78]">Load Area</span>.</div>';
+    this.emptyHint.className =
+      'aq-empty-scrim pointer-events-none absolute inset-0 flex flex-col items-center justify-center rounded-[8px] p-6 text-center';
+    const emptyCard = document.createElement('div');
+    emptyCard.className = 'aq-window-compact flex max-w-sm flex-col items-center gap-1.5 px-6 py-4';
+    const emptyIcon = createAqIcon('compass', 22, 'aq-ink-accent');
+    const emptyTitle = document.createElement('div');
+    emptyTitle.className = 'aq-ink-strong text-[12px] font-bold tracking-[0.03em]';
+    emptyTitle.textContent = '2D Water Editor & 3D Terrain Preview';
+    const emptySub = document.createElement('div');
+    emptySub.className = 'aq-ink-muted text-[11px] leading-snug';
+    emptySub.innerHTML = 'Paste coordinates or search a place and press Enter, then click <strong class="aq-ink-accent">Load Area</strong>.';
+    emptyCard.append(emptyIcon, emptyTitle, emptySub);
+    this.emptyHint.appendChild(emptyCard);
     previewWrap.appendChild(this.emptyHint);
 
     this.progressWrap = document.createElement('div');
-    this.progressWrap.className = 'hidden pointer-events-auto absolute inset-0 flex flex-col items-center justify-center bg-[#0d0c0a]/85 p-6';
+    this.progressWrap.className =
+      'hidden aq-dialog-scrim pointer-events-auto absolute inset-0 flex flex-col items-center justify-center rounded-[8px] p-6';
     const progBox = document.createElement('div');
-    progBox.className = 'flex w-full max-w-md flex-col gap-2 border border-[#7c6138] bg-[#171511] p-4';
+    progBox.className = 'aq-window flex w-full max-w-md flex-col';
+    progBox.appendChild(createAqTitleBar({ title: 'Processing Terrain', icon: 'globe' }));
+    const progBody = document.createElement('div');
+    progBody.className = 'flex flex-col gap-2.5 p-4';
     this.progressText = document.createElement('div');
-    this.progressText.className = 'text-[11px] uppercase tracking-wider text-[#f2cf8e]';
+    this.progressText.className = 'aq-readout text-[11px] font-semibold';
     this.progressText.textContent = 'Working...';
     const track = document.createElement('div');
-    track.className = 'h-3 w-full border border-[#5f5848] bg-[#0f0e0b]';
+    track.className = 'aq-progress-track';
     this.progressBar = document.createElement('div');
-    this.progressBar.className = 'h-full bg-[#d8a760] transition-[width] duration-100';
+    this.progressBar.className = 'aq-progress-bar';
     this.progressBar.style.width = '0%';
     track.appendChild(this.progressBar);
-    progBox.append(this.progressText, track);
+    progBody.append(this.progressText, track);
+    progBox.appendChild(progBody);
     this.progressWrap.appendChild(progBox);
     previewWrap.appendChild(this.progressWrap);
 
     left.appendChild(previewWrap);
 
     // ================= RIGHT COLUMN =================
+    const rightOuter = document.createElement('div');
+    rightOuter.className =
+      'relative z-10 flex min-h-0 w-full flex-1 p-2 pt-0 landscape:h-full landscape:w-[248px] landscape:flex-none landscape:shrink-0 landscape:p-2 landscape:pl-0 lg:landscape:w-[280px] lg:landscape:p-2.5 lg:landscape:pl-0 xl:landscape:w-[296px]';
+
     const right = document.createElement('aside');
-    right.className = 'flex w-full shrink-0 flex-col justify-between gap-3 border-t border-[#5f5848] bg-[#171511] p-3.5 md:w-72 md:border-l md:border-t-0';
+    right.className = 'aq-window flex h-full min-h-0 w-full flex-col';
+
+    right.appendChild(
+      createAqTitleBar({
+        title: 'Map Generator',
+        icon: 'globe',
+      }),
+    );
 
     const scrollWrap = document.createElement('div');
-    scrollWrap.className = 'flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1';
-
-    const heading = document.createElement('h2');
-    heading.className = 'border-b border-[#3b362b] pb-1.5 text-sm font-bold uppercase tracking-widest text-[#e8be78]';
-    heading.textContent = 'Map Generator';
-    scrollWrap.appendChild(heading);
+    scrollWrap.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2.5 py-2';
 
     // Terrain section
     this.sizeCtrl = this.makeSlider(scrollWrap, 'Map Size', MIN_MAP_SIZE_KM, MAX_MAP_SIZE_KM, 1, this.mapSizeKm, (v) => {
@@ -357,20 +402,20 @@ export class MapGeneratorScreen {
 
     // Auto Ocean & Sea detection toggle (default OFF)
     const autoOceanRow = document.createElement('div');
-    autoOceanRow.className = 'flex items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
+    autoOceanRow.className = 'aq-ink-label flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em]';
     const autoOceanLeft = document.createElement('label');
     autoOceanLeft.className = 'flex cursor-pointer items-center gap-1.5';
     this.autoOceanToggle = document.createElement('input');
     this.autoOceanToggle.type = 'checkbox';
     this.autoOceanToggle.checked = this.sliders.autoOcean === true;
-    this.autoOceanToggle.className = 'cursor-pointer accent-[#5aa9dc]';
+    this.autoOceanToggle.className = 'aq-checkbox';
     const autoOceanTitle = document.createElement('span');
     autoOceanTitle.textContent = 'Auto Ocean & Sea';
     autoOceanLeft.append(this.autoOceanToggle, autoOceanTitle);
     this.autoOceanValEl = document.createElement('span');
     this.autoOceanValEl.className = this.autoOceanToggle.checked
-      ? 'font-mono text-[#7dd3fc] tabular-nums'
-      : 'font-mono text-[#7c7566] tabular-nums';
+      ? 'aq-readout aq-ink-accent text-[10px] font-bold'
+      : 'aq-readout aq-ink-subtle text-[10px]';
     this.autoOceanValEl.textContent = this.autoOceanToggle.checked ? 'AUTO' : 'OFF';
     autoOceanRow.append(autoOceanLeft, this.autoOceanValEl);
     this.autoOceanToggle.addEventListener('change', () => {
@@ -382,20 +427,20 @@ export class MapGeneratorScreen {
 
     // Sea Level toggle + slider
     const seaGroup = document.createElement('div');
-    seaGroup.className = 'flex flex-col gap-1';
+    seaGroup.className = 'aq-well flex flex-col gap-0.5 px-2 py-1.5';
     const seaHead = document.createElement('div');
-    seaHead.className = 'flex items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
+    seaHead.className = 'aq-ink-label flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em]';
     const seaLeft = document.createElement('label');
     seaLeft.className = 'flex cursor-pointer items-center gap-1.5';
     this.seaToggle = document.createElement('input');
     this.seaToggle.type = 'checkbox';
     this.seaToggle.checked = this.sliders.seaLevelEnabled;
-    this.seaToggle.className = 'cursor-pointer accent-[#d8a760]';
+    this.seaToggle.className = 'aq-checkbox';
     const seaTitle = document.createElement('span');
     seaTitle.textContent = 'Sea Level';
     seaLeft.append(this.seaToggle, seaTitle);
     const seaVal = document.createElement('span');
-    seaVal.className = 'font-mono text-[#e8be78] tabular-nums';
+    seaVal.className = 'aq-readout text-[10px] font-bold';
     seaVal.textContent = 'OFF';
     seaHead.append(seaLeft, seaVal);
     const seaInput = document.createElement('input');
@@ -405,7 +450,7 @@ export class MapGeneratorScreen {
     seaInput.step = '0.5';
     seaInput.value = String(this.sliders.seaLevelOffsetM);
     seaInput.disabled = !this.sliders.seaLevelEnabled;
-    seaInput.className = 'w-full cursor-pointer accent-[#d8a760] disabled:opacity-40';
+    seaInput.className = 'aq-slider';
     this.seaCtrl = { input: seaInput, valEl: seaVal };
     const formatSeaVal = (v: number): string => `+${Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1)} m`;
     this.seaToggle.addEventListener('change', () => {
@@ -435,16 +480,16 @@ export class MapGeneratorScreen {
 
     // Rivers, lakes & banks divider + Natural Water toggle (default OFF)
     const rHeadRow = document.createElement('div');
-    rHeadRow.className = 'mt-1 flex items-center justify-between border-t border-[#3b362b] pt-2';
+    rHeadRow.className = 'mt-1 flex items-center justify-between border-t aq-divider pt-2.5';
     const rHead = document.createElement('span');
-    rHead.className = 'text-[10px] font-bold uppercase tracking-widest text-[#8dbbe0]';
+    rHead.className = 'aq-section-label';
     rHead.textContent = 'Natural Water';
     const autoWrap = document.createElement('label');
-    autoWrap.className = 'flex cursor-pointer items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#e2dac6]';
+    autoWrap.className = 'aq-ink-label flex cursor-pointer items-center gap-1.5 text-[10px] font-semibold';
     this.autoRiversToggle = document.createElement('input');
     this.autoRiversToggle.type = 'checkbox';
     this.autoRiversToggle.checked = this.sliders.autoRivers;
-    this.autoRiversToggle.className = 'cursor-pointer accent-[#d8a760]';
+    this.autoRiversToggle.className = 'aq-checkbox';
     const autoTxt = document.createElement('span');
     autoTxt.textContent = 'Auto rivers & lakes';
     autoWrap.append(this.autoRiversToggle, autoTxt);
@@ -453,13 +498,13 @@ export class MapGeneratorScreen {
 
     // Match real satellite water width toggle (water detection only, never displayed)
     const matchRow = document.createElement('label');
-    matchRow.className = 'flex cursor-pointer items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
+    matchRow.className = 'aq-ink-label flex cursor-pointer items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em]';
     const matchLbl = document.createElement('span');
     matchLbl.textContent = 'Match Real Width';
     const matchChk = document.createElement('input');
     matchChk.type = 'checkbox';
     matchChk.checked = this.sliders.matchRealWidth;
-    matchChk.className = 'cursor-pointer accent-[#d8a760] disabled:opacity-40';
+    matchChk.className = 'aq-checkbox';
     this.matchWidthChk = matchChk;
     matchChk.addEventListener('change', () => {
       this.sliders.matchRealWidth = matchChk.checked;
@@ -528,21 +573,21 @@ export class MapGeneratorScreen {
 
     // Snow section (Auto / Off / Custom + altitude slider, live 2D & 3D preview)
     const snowHeadRow = document.createElement('div');
-    snowHeadRow.className = 'mt-1 flex items-center justify-between border-t border-[#3b362b] pt-2';
+    snowHeadRow.className = 'mt-1 flex items-center justify-between border-t aq-divider pt-2.5';
     const snowTitle = document.createElement('span');
-    snowTitle.className = 'text-[10px] font-bold uppercase tracking-widest text-[#b9d2eb]';
+    snowTitle.className = 'aq-section-label';
     snowTitle.textContent = 'Snow';
     const snowSeg = document.createElement('div');
-    snowSeg.className = 'flex items-center gap-0.5';
+    snowSeg.className = 'aq-seg';
     for (const mode of ['auto', 'off', 'custom'] as SnowMode[]) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = mode === 'auto' ? 'Auto' : mode === 'off' ? 'Off' : 'Custom';
-      b.className = 'cursor-pointer border px-1.5 py-0.5 text-[9px] uppercase tracking-wider';
-      b.addEventListener('click', () => {
-        this.sliders.snowMode = mode;
-        this.syncSnowControls();
-        this.refreshSnowPreview();
+      const b = createAqButton(mode === 'auto' ? 'Auto' : mode === 'off' ? 'Off' : 'Custom', {
+        variant: 'silver',
+        size: 'xs',
+        onClick: () => {
+          this.sliders.snowMode = mode;
+          this.syncSnowControls();
+          this.refreshSnowPreview();
+        },
       });
       this.snowModeButtons.set(mode, b);
       snowSeg.appendChild(b);
@@ -551,13 +596,13 @@ export class MapGeneratorScreen {
     scrollWrap.appendChild(snowHeadRow);
 
     const snowGroup = document.createElement('label');
-    snowGroup.className = 'flex flex-col gap-1';
+    snowGroup.className = 'aq-well flex flex-col gap-0.5 px-2 py-1.5';
     const snowSliderHead = document.createElement('div');
-    snowSliderHead.className = 'flex items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
+    snowSliderHead.className = 'aq-ink-label flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em]';
     const snowLbl = document.createElement('span');
     snowLbl.textContent = 'Snow Line';
     const snowVal = document.createElement('span');
-    snowVal.className = 'font-mono text-[#e8be78] tabular-nums';
+    snowVal.className = 'aq-readout text-[10px] font-bold';
     snowSliderHead.append(snowLbl, snowVal);
     const snowInput = document.createElement('input');
     snowInput.type = 'range';
@@ -565,7 +610,7 @@ export class MapGeneratorScreen {
     snowInput.max = '4500';
     snowInput.step = '25';
     snowInput.value = String(this.sliders.snowLineM);
-    snowInput.className = 'w-full cursor-pointer accent-[#8cb8e0] disabled:opacity-40';
+    snowInput.className = 'aq-slider';
     snowInput.addEventListener('input', () => {
       this.sliders.snowLineM = Number(snowInput.value);
       this.syncSnowControls();
@@ -580,68 +625,84 @@ export class MapGeneratorScreen {
 
     // Bottom buttons
     const btnGroup = document.createElement('div');
-    btnGroup.className = 'flex flex-col gap-2 border-t border-[#3b362b] pt-2.5';
-    this.startBtn = document.createElement('button');
-    this.startBtn.type = 'button';
-    this.startBtn.textContent = 'Generate & Start';
+    btnGroup.className = 'aq-pane-tint flex shrink-0 flex-col gap-1.5 border-t aq-divider p-2';
+    this.startBtn = createAqButton('Generate & Start', {
+      variant: 'aqua',
+      size: 'md',
+      icon: 'play',
+      extraClass: 'w-full justify-center py-1.5',
+      onClick: () => void this.handleGenerateAndStart(),
+    });
     this.startBtn.disabled = true;
-    this.startBtn.className = 'w-full cursor-pointer border border-[#a88246] bg-[#2f2414] py-2 text-xs font-bold uppercase tracking-wider text-[#f2cf8e] hover:bg-[#3f301b] disabled:cursor-not-allowed disabled:opacity-45';
-    this.startBtn.addEventListener('click', () => void this.handleGenerateAndStart());
 
     const secondaryRow = document.createElement('div');
-    secondaryRow.className = 'grid grid-cols-2 gap-2';
-    this.saveBtn = document.createElement('button');
-    this.saveBtn.type = 'button';
-    this.saveBtn.textContent = 'Save';
+    secondaryRow.className = 'grid grid-cols-2 gap-1.5';
+    this.saveBtn = createAqButton('Save', {
+      variant: 'silver',
+      size: 'sm',
+      icon: 'save',
+      extraClass: 'justify-center',
+      onClick: () => this.openSaveModal(),
+    });
     this.saveBtn.disabled = true;
-    this.saveBtn.className = 'cursor-pointer border border-[#544d3e] bg-[#221f19] py-1.5 text-[11px] uppercase tracking-wider text-[#dcd4c0] hover:bg-[#312c22] disabled:cursor-not-allowed disabled:opacity-45';
-    this.saveBtn.addEventListener('click', () => this.openSaveModal());
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.textContent = 'Back';
-    backBtn.className = 'cursor-pointer border border-[#544d3e] bg-[#221f19] py-1.5 text-[11px] uppercase tracking-wider text-[#dcd4c0] hover:bg-[#312c22]';
-    backBtn.addEventListener('click', () => {
-      this.cancelActiveWork();
-      this.cb.onBack();
+    const backBtn = createAqButton('Back', {
+      variant: 'silver',
+      size: 'sm',
+      icon: 'arrowLeft',
+      extraClass: 'justify-center',
+      onClick: () => {
+        this.cancelActiveWork();
+        this.cb.onBack();
+      },
     });
     secondaryRow.append(this.saveBtn, backBtn);
     btnGroup.append(this.startBtn, secondaryRow);
     right.appendChild(btnGroup);
+    rightOuter.appendChild(right);
 
-    this.el.append(left, right);
+    this.el.append(left, rightOuter);
 
     // Inline save dialog (no window.prompt)
     this.saveModal = document.createElement('div');
-    this.saveModal.className = 'hidden fixed inset-0 z-50 flex items-center justify-center bg-[#0d0c0a]/85 p-4';
+    this.saveModal.className = 'hidden aq-dialog-scrim fixed inset-0 z-50 flex items-center justify-center p-4';
     const saveCard = document.createElement('div');
-    saveCard.className = 'flex w-full max-w-sm flex-col gap-3 border border-[#7c6138] bg-[#171511] p-5';
-    const saveTitle = document.createElement('h3');
-    saveTitle.className = 'text-sm font-bold uppercase tracking-widest text-[#e8be78]';
-    saveTitle.textContent = 'Save Map';
+    saveCard.className = 'aq-window aq-enter flex w-full max-w-sm flex-col';
+    saveCard.appendChild(
+      createAqTitleBar({
+        title: 'Save Map',
+        icon: 'save',
+        onClose: () => this.saveModal.classList.add('hidden'),
+        closeLabel: 'Cancel save',
+      }),
+    );
+    const saveBody = document.createElement('div');
+    saveBody.className = 'flex flex-col gap-3 p-4';
     this.saveNameInput = document.createElement('input');
     this.saveNameInput.type = 'text';
     this.saveNameInput.placeholder = 'Enter map name...';
-    this.saveNameInput.className = 'w-full border border-[#4f483b] bg-[#0f0e0b] px-2.5 py-2 text-xs text-[#e6dec9] focus:border-[#d8a760] focus:outline-none';
+    this.saveNameInput.className = 'aq-input w-full px-3 py-2 text-[12px]';
     this.saveNameInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') void this.confirmSave();
       e.stopPropagation();
     });
     this.saveMsgEl = document.createElement('div');
-    this.saveMsgEl.className = 'hidden text-[11px]';
+    this.saveMsgEl.className = 'hidden text-[11px] font-medium';
     const saveActions = document.createElement('div');
     saveActions.className = 'flex justify-end gap-2';
-    const cancelSaveBtn = document.createElement('button');
-    cancelSaveBtn.type = 'button';
-    cancelSaveBtn.textContent = 'Cancel';
-    cancelSaveBtn.className = 'cursor-pointer border border-[#544d3e] bg-[#221f19] px-3 py-1.5 text-[11px] uppercase tracking-wider text-[#c7bfa8] hover:bg-[#312c22]';
-    cancelSaveBtn.addEventListener('click', () => this.saveModal.classList.add('hidden'));
-    const confirmSaveBtn = document.createElement('button');
-    confirmSaveBtn.type = 'button';
-    confirmSaveBtn.textContent = 'Save Map';
-    confirmSaveBtn.className = 'cursor-pointer border border-[#a88246] bg-[#2f2414] px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#f2cf8e] hover:bg-[#3f301b]';
-    confirmSaveBtn.addEventListener('click', () => void this.confirmSave());
+    const cancelSaveBtn = createAqButton('Cancel', {
+      variant: 'silver',
+      size: 'sm',
+      onClick: () => this.saveModal.classList.add('hidden'),
+    });
+    const confirmSaveBtn = createAqButton('Save Map', {
+      variant: 'aqua',
+      size: 'sm',
+      icon: 'save',
+      onClick: () => void this.confirmSave(),
+    });
     saveActions.append(cancelSaveBtn, confirmSaveBtn);
-    saveCard.append(saveTitle, this.saveNameInput, this.saveMsgEl, saveActions);
+    saveBody.append(this.saveNameInput, this.saveMsgEl, saveActions);
+    saveCard.appendChild(saveBody);
     this.saveModal.appendChild(saveCard);
     this.el.appendChild(this.saveModal);
 
@@ -688,13 +749,13 @@ export class MapGeneratorScreen {
     note?: string,
   ): SliderControl {
     const grp = document.createElement('label');
-    grp.className = 'flex flex-col gap-1';
+    grp.className = 'aq-well flex flex-col gap-0.5 px-2 py-1.5';
     const head = document.createElement('div');
-    head.className = 'flex items-center justify-between text-[10px] uppercase tracking-wider text-[#c7bfa8]';
+    head.className = 'aq-ink-label flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.05em]';
     const title = document.createElement('span');
     title.textContent = label;
     const valEl = document.createElement('span');
-    valEl.className = 'font-mono text-[#e8be78] tabular-nums';
+    valEl.className = 'aq-readout text-[10px] font-bold';
     head.append(title, valEl);
     const input = document.createElement('input');
     input.type = 'range';
@@ -702,7 +763,7 @@ export class MapGeneratorScreen {
     input.max = String(max);
     input.step = String(step);
     input.value = String(initial);
-    input.className = 'w-full cursor-pointer accent-[#d8a760]';
+    input.className = 'aq-slider';
     valEl.textContent = onChange(initial);
     input.addEventListener('input', () => {
       valEl.textContent = onChange(Number(input.value));
@@ -710,7 +771,7 @@ export class MapGeneratorScreen {
     grp.append(head, input);
     if (note) {
       const n = document.createElement('div');
-      n.className = 'text-[9px] text-[#7c7566]';
+      n.className = 'aq-ink-muted text-[9px]';
       n.textContent = note;
       grp.appendChild(n);
     }
@@ -727,9 +788,7 @@ export class MapGeneratorScreen {
   private updateToolButtons(): void {
     for (const [id, btn] of this.toolButtons) {
       const active = id === this.activeTool;
-      btn.className = active
-        ? 'cursor-pointer border border-[#e8be78] bg-[#3b2d18] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#f2cf8e]'
-        : 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-2 py-1 text-[10px] uppercase tracking-wider text-[#c7bfa8] hover:bg-[#312c22]';
+      setAqButtonVariant(btn, active ? 'active' : 'silver');
     }
     const canFinish =
       (this.activeTool === 'river' && this.draftCount >= 2) ||
@@ -738,7 +797,8 @@ export class MapGeneratorScreen {
     const selCount = this.getSelectionCount();
     this.undoBtn.disabled = this.undoStack.length === 0 || !this.areaReady;
     this.deleteBtn.disabled = selCount === 0 || !this.areaReady;
-    this.deleteBtn.textContent = selCount > 1 ? `Delete (${selCount})` : 'Delete';
+    const delSpan = this.deleteBtn.querySelector('span');
+    if (delSpan) delSpan.textContent = selCount > 1 ? `Delete (${selCount})` : 'Delete';
   }
 
   private getSelectionCount(): number {
@@ -917,7 +977,7 @@ export class MapGeneratorScreen {
     this.inspectorEl.innerHTML = '';
 
     const title = document.createElement('span');
-    title.className = 'font-bold uppercase tracking-wider text-[#e8be78]';
+    title.className = 'aq-section-label';
 
     const addInlineSlider = (
       label: string,
@@ -929,7 +989,7 @@ export class MapGeneratorScreen {
       onInput: (v: number, firstMove: boolean) => void,
     ) => {
       const wrap = document.createElement('label');
-      wrap.className = 'flex items-center gap-1.5 text-[#c7bfa8]';
+      wrap.className = 'aq-ink-label flex items-center gap-1.5 font-semibold';
       const lbl = document.createElement('span');
       lbl.textContent = label;
       const inp = document.createElement('input');
@@ -938,9 +998,9 @@ export class MapGeneratorScreen {
       inp.max = String(max);
       inp.step = String(step);
       inp.value = String(val);
-      inp.className = 'w-24 cursor-pointer accent-[#d8a760]';
+      inp.className = 'aq-slider w-24';
       const read = document.createElement('span');
-      read.className = 'min-w-[44px] font-mono text-[#e8be78] tabular-nums';
+      read.className = 'aq-readout min-w-[44px] font-bold';
       read.textContent = fmt(val);
       let pushed = false;
       inp.addEventListener('pointerdown', () => { pushed = false; });
@@ -955,27 +1015,18 @@ export class MapGeneratorScreen {
     };
 
     const addBadge = (text: string, tone: 'info' | 'warn') => {
-      const b = document.createElement('span');
-      b.className =
-        tone === 'warn'
-          ? 'border border-[#c95e47] bg-[#361b15] px-1.5 py-0.5 font-bold text-[#ffac99]'
-          : 'border border-[#466c8a] bg-[#16232e] px-1.5 py-0.5 text-[#9bd6ff]';
-      b.textContent = text;
-      this.inspectorEl.appendChild(b);
+      this.inspectorEl.appendChild(createAqBadge(text, tone));
     };
 
     const addClassButtons = (curr: RiverClass, onPick: (c: RiverClass) => void) => {
       const grp = document.createElement('div');
-      grp.className = 'flex items-center gap-0.5';
+      grp.className = 'aq-seg';
       (['stream', 'river', 'main'] as RiverClass[]).forEach((cls) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = cls === 'main' ? 'Main' : cls === 'river' ? 'River' : 'Stream';
-        b.className =
-          curr === cls
-            ? 'cursor-pointer border border-[#e8be78] bg-[#3b2d18] px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#f2cf8e]'
-            : 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-1.5 py-0.5 text-[9px] uppercase text-[#c7bfa8] hover:bg-[#312c22]';
-        b.addEventListener('click', () => onPick(cls));
+        const b = createAqButton(cls === 'main' ? 'Main' : cls === 'river' ? 'River' : 'Stream', {
+          variant: curr === cls ? 'active' : 'silver',
+          size: 'xs',
+          onClick: () => onPick(cls),
+        });
         grp.appendChild(b);
       });
       this.inspectorEl.appendChild(grp);
@@ -1006,11 +1057,11 @@ export class MapGeneratorScreen {
           this.applyBulkDepth(v, first);
         });
       }
-      const clrBtn = document.createElement('button');
-      clrBtn.type = 'button';
-      clrBtn.textContent = 'Clear';
-      clrBtn.className = 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-1.5 py-0.5 text-[9px] uppercase text-[#c7bfa8] hover:bg-[#312c22]';
-      clrBtn.addEventListener('click', () => this.handleSelectionChange(new Set(), new Set()));
+      const clrBtn = createAqButton('Clear', {
+        variant: 'silver',
+        size: 'xs',
+        onClick: () => this.handleSelectionChange(new Set(), new Set()),
+      });
       this.inspectorEl.appendChild(clrBtn);
       return;
     }
@@ -1035,16 +1086,16 @@ export class MapGeneratorScreen {
         addBadge(`Real width ~${autoRiver.detectedWidthM} m`, 'info');
       }
       if (this.riverOverrides[autoRiver.id]) {
-        const rst = document.createElement('button');
-        rst.type = 'button';
-        rst.textContent = 'Auto';
-        rst.className = 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-1.5 py-0.5 text-[9px] uppercase text-[#c7bfa8] hover:bg-[#312c22]';
-        rst.addEventListener('click', () => {
-          this.pushUndoSnapshot();
-          const next = this.cloneOverrides(this.riverOverrides);
-          delete next[autoRiver.id];
-          this.riverOverrides = next;
-          this.requestLivePreview();
+        const rst = createAqButton('Auto', {
+          variant: 'silver',
+          size: 'xs',
+          onClick: () => {
+            this.pushUndoSnapshot();
+            const next = this.cloneOverrides(this.riverOverrides);
+            delete next[autoRiver.id];
+            this.riverOverrides = next;
+            this.requestLivePreview();
+          },
         });
         this.inspectorEl.appendChild(rst);
       }
@@ -1096,11 +1147,11 @@ export class MapGeneratorScreen {
         this.handleUpdateEdit({ ...sel, waterLevelM: v }, first);
       });
       const extLbl = document.createElement('label');
-      extLbl.className = 'flex cursor-pointer items-center gap-1.5 text-[#c7bfa8]';
+      extLbl.className = 'aq-ink-label flex cursor-pointer items-center gap-1.5 font-semibold';
       const extChk = document.createElement('input');
       extChk.type = 'checkbox';
       extChk.checked = sel.extendOuter !== false;
-      extChk.className = 'cursor-pointer accent-[#5aa9dc]';
+      extChk.className = 'aq-checkbox';
       extChk.addEventListener('change', () => {
         this.handleUpdateEdit({ ...sel, extendOuter: extChk.checked }, true);
       });
@@ -1131,8 +1182,8 @@ export class MapGeneratorScreen {
     if (!p) {
       this.autoOceanValEl.textContent = enabled ? 'AUTO' : 'OFF';
       this.autoOceanValEl.className = enabled
-        ? 'font-mono text-[#7dd3fc] tabular-nums'
-        : 'font-mono text-[#7c7566] tabular-nums';
+        ? 'aq-readout aq-ink-accent text-[10px] font-bold'
+        : 'aq-readout aq-ink-subtle text-[10px]';
       return;
     }
     const cov = p.detectedOceanCoverage ?? 0;
@@ -1142,13 +1193,13 @@ export class MapGeneratorScreen {
       const lv = p.detectedOceanLevelM;
       this.autoOceanValEl.textContent =
         lv !== null && lv !== undefined ? `${lv.toFixed(1)}m · ${pct}%` : `${pct}% SEA`;
-      this.autoOceanValEl.className = 'font-mono text-[#7dd3fc] tabular-nums';
+      this.autoOceanValEl.className = 'aq-readout aq-ink-accent text-[10px] font-bold';
     } else if (!enabled && autoCov > 0.001) {
       this.autoOceanValEl.textContent = `OFF (${Math.round(autoCov * 100)}%)`;
-      this.autoOceanValEl.className = 'font-mono text-[#9b9380] tabular-nums';
+      this.autoOceanValEl.className = 'aq-readout aq-ink-muted text-[10px]';
     } else {
       this.autoOceanValEl.textContent = enabled ? 'NONE' : 'OFF';
-      this.autoOceanValEl.className = 'font-mono text-[#7c7566] tabular-nums';
+      this.autoOceanValEl.className = 'aq-readout aq-ink-subtle text-[10px]';
     }
   }
 
@@ -1235,7 +1286,7 @@ export class MapGeneratorScreen {
     this.searchAbort = new AbortController();
     this.setError(null);
     this.searchResultsEl.classList.remove('hidden');
-    this.searchResultsEl.innerHTML = '<div class="px-1 py-1 text-[10px] text-[#9b9380]">Searching Nominatim...</div>';
+    this.searchResultsEl.innerHTML = '<div class="aq-ink-muted px-1 py-1 text-[10px] font-medium">Searching Nominatim...</div>';
     try {
       const results = await searchPlaceNominatim(query, this.searchAbort.signal);
       this.renderSearchResults(results);
@@ -1249,14 +1300,14 @@ export class MapGeneratorScreen {
   private renderSearchResults(results: PlaceSearchResult[]): void {
     this.searchResultsEl.innerHTML = '';
     if (results.length === 0) {
-      this.searchResultsEl.innerHTML = '<div class="px-1 py-1 text-[10px] text-[#9b9380]">No places found.</div>';
+      this.searchResultsEl.innerHTML = '<div class="aq-ink-muted px-1 py-1 text-[10px] font-medium">No places found.</div>';
       return;
     }
     for (const r of results) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'w-full cursor-pointer border border-[#3b362b] bg-[#0f0e0b] px-2 py-1.5 text-left text-[11px] text-[#dcd4c0] hover:border-[#7c6138] hover:bg-[#1f1b14]';
-      btn.innerHTML = `<div class="truncate">${escapeHtml(r.displayName)}</div><div class="font-mono text-[9px] text-[#9b9380]">${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</div>`;
+      btn.className = 'aq-card aq-card-interactive w-full cursor-pointer px-2.5 py-1.5 text-left text-[11px]';
+      btn.innerHTML = `<div class="aq-ink-strong truncate font-medium">${escapeHtml(r.displayName)}</div><div class="aq-readout aq-ink-muted text-[9px]">${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</div>`;
       btn.addEventListener('click', () => {
         this.coordInput.value = `${r.lat.toFixed(6)}, ${r.lon.toFixed(6)}`;
         this.searchResultsEl.classList.add('hidden');
@@ -1527,18 +1578,18 @@ export class MapGeneratorScreen {
   private async confirmSave(): Promise<void> {
     if (!this.areaReady || this.busy) return;
     const name = this.saveNameInput.value.trim() || `Map ${this.currentLat.toFixed(3)}, ${this.currentLon.toFixed(3)}`;
-    this.saveMsgEl.className = 'text-[11px] text-[#c7bfa8]';
+    this.saveMsgEl.className = 'aq-ink-muted text-[11px] font-medium';
     this.saveMsgEl.textContent = 'Generating & saving to IndexedDB...';
     this.saveMsgEl.classList.remove('hidden');
     try {
       const data = await this.materializeFullInWorker();
       this.syncPreviewBakedTrees(data);
       await saveMapToDb(name, data);
-      this.saveMsgEl.className = 'text-[11px] text-[#9ec47c]';
+      this.saveMsgEl.className = 'aq-ink-ok text-[11px] font-semibold';
       this.saveMsgEl.textContent = `Saved "${name}".`;
       window.setTimeout(() => this.saveModal.classList.add('hidden'), 650);
     } catch (err) {
-      this.saveMsgEl.className = 'text-[11px] text-[#d97862]';
+      this.saveMsgEl.className = 'aq-ink-err text-[11px] font-semibold';
       this.saveMsgEl.textContent = err instanceof Error ? err.message : 'Failed to save map.';
     }
   }
@@ -1563,9 +1614,7 @@ export class MapGeneratorScreen {
     const mode = this.sliders.snowMode;
     for (const [m, b] of this.snowModeButtons) {
       const active = m === mode;
-      b.className = active
-        ? 'cursor-pointer border border-[#8cb8e0] bg-[#1a2936] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#cfe5fb]'
-        : 'cursor-pointer border border-[#4f483b] bg-[#221f19] px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-[#c7bfa8] hover:bg-[#312c22]';
+      setAqButtonVariant(b, active ? 'active' : 'silver');
     }
     const cfg = this.getSnowPreviewConfig();
     this.snowCtrl.input.disabled = mode !== 'custom';

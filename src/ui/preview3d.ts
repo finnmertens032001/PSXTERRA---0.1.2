@@ -73,6 +73,10 @@ export class Preview3D {
   private lastX = 0;
   private lastY = 0;
   private rafId = 0;
+  private resizeRaf: number | null = null;
+  private lastW = 0;
+  private lastH = 0;
+  private lastDpr = 0;
   private disposed = false;
 
   private readonly onPointerDown: (e: PointerEvent) => void;
@@ -93,11 +97,11 @@ export class Preview3D {
 
     this.northLabel = document.createElement('div');
     this.northLabel.textContent = 'N ▲';
-    this.northLabel.className = 'hidden pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 border border-[#e8be78] bg-[#171511]/95 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider text-[#f2cf8e]';
+    this.northLabel.className = 'hidden aq-hud-chip pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-bold tracking-wider';
     this.container.appendChild(this.northLabel);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x10110f);
+    this.scene.background = new THREE.Color(0x0f2536);
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 10, 40000);
 
@@ -162,17 +166,32 @@ export class Preview3D {
     window.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
 
-    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
     this.resizeObserver.observe(this.container);
     this.resize();
     this.startLoop();
   }
 
+  private scheduleResize(): void {
+    if (this.disposed || this.resizeRaf !== null) return;
+    this.resizeRaf = requestAnimationFrame(() => {
+      this.resizeRaf = null;
+      if (!this.disposed) this.resize();
+    });
+  }
+
   private resize(): void {
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
-    this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
+    const cw = this.container.clientWidth;
+    const ch = this.container.clientHeight;
+    if (cw <= 0 || ch <= 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (cw === this.lastW && ch === this.lastH && dpr === this.lastDpr) return;
+    this.lastW = cw;
+    this.lastH = ch;
+    this.lastDpr = dpr;
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(cw, ch, false);
+    this.camera.aspect = cw / ch;
     this.camera.updateProjectionMatrix();
   }
 
@@ -738,6 +757,10 @@ export class Preview3D {
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    if (this.resizeRaf !== null) {
+      cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = null;
+    }
     this.resizeObserver.disconnect();
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);

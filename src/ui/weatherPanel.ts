@@ -1,6 +1,6 @@
 /**
- * Hidden PSX-styled Weather Selector toggled with [P].
- * Mirrors the Biome Teleport panel styling with zero backdrop-filter blur.
+ * Hidden Aqua Retro-Futurism Weather Selector toggled with [P].
+ * Mirrors the Biome Teleport panel styling.
  * Deliberately omitted from menus and permanent HUD hints.
  */
 
@@ -9,6 +9,7 @@ import {
   type ActiveWeatherKind,
   type WeatherMode,
 } from '../world/weather';
+import { createAqButton, createAqTitleBar } from './aquaKit';
 
 export interface WeatherPanelCallbacks {
   onSelectMode: (mode: WeatherMode) => void;
@@ -52,7 +53,10 @@ export class WeatherPanel {
   private readonly metaLineEl: HTMLElement;
   private readonly sliderEl: HTMLInputElement;
   private readonly intensityValEl: HTMLElement;
-  private readonly modeBtns = new Map<WeatherMode, HTMLButtonElement>();
+  private readonly modeBtns = new Map<
+    WeatherMode,
+    { btn: HTMLButtonElement; nameEl: HTMLElement; subEl: HTMLElement }
+  >();
   private readonly cb: WeatherPanelCallbacks;
   private readonly onWindowKeyDown: (e: KeyboardEvent) => void;
   private open = false;
@@ -63,7 +67,7 @@ export class WeatherPanel {
     this.panel = document.createElement('div');
     this.panel.id = 'weather-selector-panel';
     this.panel.className =
-      'pointer-events-auto fixed right-3 top-14 z-30 hidden max-h-[82vh] w-[288px] max-w-[92vw] flex-col border border-[#6e644f] bg-[#171511]/95 text-[11px] text-[#dcd4c0] shadow-lg';
+      'aq-window-compact aq-enter pointer-events-auto fixed right-3 top-14 z-30 hidden max-h-[calc(100dvh-68px)] w-[294px] max-w-[calc(100vw-24px)] flex-col text-[11px]';
     this.panel.setAttribute('role', 'dialog');
     this.panel.setAttribute('aria-label', 'Weather Selector');
 
@@ -81,71 +85,67 @@ export class WeatherPanel {
     });
     this.panel.addEventListener('keyup', stop);
 
-    // Header
-    const header = document.createElement('div');
-    header.className =
-      'flex items-center justify-between border-b border-[#4a4335] bg-[#1e1b15] px-2.5 py-2';
-    const title = document.createElement('span');
-    title.className = 'font-bold uppercase tracking-wider text-[#e8be78]';
-    title.textContent = 'Weather [P]';
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = '×';
-    closeBtn.setAttribute('aria-label', 'Close weather selector');
-    closeBtn.className =
-      'cursor-pointer border border-[#544d3e] bg-[#221f19] px-1.5 py-0 text-[12px] leading-tight text-[#d8d0be] hover:bg-[#312c22]';
-    closeBtn.addEventListener('click', () => this.setOpen(false));
-    header.append(title, closeBtn);
-    this.panel.appendChild(header);
+    // Centered glossy glass title bar
+    this.panel.appendChild(
+      createAqTitleBar({
+        title: 'Weather [P]',
+        icon: 'cloud',
+        onClose: () => this.setOpen(false),
+        closeLabel: 'Close weather selector',
+      }),
+    );
 
     // Live readout bar
+    const readoutWrap = document.createElement('div');
+    readoutWrap.className = 'border-b aq-divider px-2.5 pt-2.5 pb-2';
+
     const readoutBox = document.createElement('div');
-    readoutBox.className =
-      'flex flex-col gap-1 border-b border-[#3b362b] bg-[#12100d] px-2.5 py-2';
+    readoutBox.className = 'aq-well flex flex-col gap-0.5 px-2.5 py-2';
     this.statusLineEl = document.createElement('div');
-    this.statusLineEl.className =
-      'flex items-center justify-between font-mono text-[10px] tabular-nums text-[#dcd4c0]';
+    this.statusLineEl.className = 'aq-readout flex items-center justify-between text-[10.5px] font-bold';
     this.statusLineEl.textContent = 'Clear · Dry';
     this.metaLineEl = document.createElement('div');
-    this.metaLineEl.className = 'font-mono text-[9px] tabular-nums text-[#9b9380]';
+    this.metaLineEl.className = 'aq-readout aq-ink-muted text-[9.5px]';
     this.metaLineEl.textContent = 'Wind 0.7 · Wet 0%';
     readoutBox.append(this.statusLineEl, this.metaLineEl);
-    this.panel.appendChild(readoutBox);
+    readoutWrap.appendChild(readoutBox);
+    this.panel.appendChild(readoutWrap);
 
     // Mode buttons
     const list = document.createElement('div');
-    list.className = 'flex flex-1 flex-col gap-1 overflow-y-auto p-2';
+    list.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2';
 
     for (const opt of WEATHER_MODE_OPTIONS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.mode = opt.id;
       btn.className =
-        'flex w-full cursor-pointer items-center justify-between gap-2 border border-[#464034] bg-[#1e1b15] px-2 py-1.5 text-left hover:bg-[#2a261e] active:bg-[#353026]';
+        'aq-focus aq-card aq-card-interactive flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left';
       btn.addEventListener('click', () => this.cb.onSelectMode(opt.id));
 
       const left = document.createElement('div');
       left.className = 'flex min-w-0 items-center gap-2';
 
       const swatch = document.createElement('span');
-      swatch.className = 'h-3.5 w-3.5 shrink-0 border border-[#0d0c0a]';
+      swatch.className =
+        'h-3.5 w-3.5 shrink-0 rounded-[4px] border border-white/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_1px_2px_rgba(0,0,0,0.28)]';
       swatch.style.backgroundColor = opt.swatchHex;
 
       const textWrap = document.createElement('div');
       textWrap.className = 'flex min-w-0 flex-col';
 
       const nameEl = document.createElement('span');
-      nameEl.className = 'font-semibold text-[#e2dac6]';
+      nameEl.className = 'aq-ink-strong font-semibold';
       nameEl.textContent = opt.label;
 
       const subEl = document.createElement('span');
-      subEl.className = 'truncate text-[9px] text-[#9b9380]';
+      subEl.className = 'aq-ink-muted truncate text-[9.5px]';
       subEl.textContent = opt.subtitle;
 
       textWrap.append(nameEl, subEl);
       left.append(swatch, textWrap);
       btn.appendChild(left);
-      this.modeBtns.set(opt.id, btn);
+      this.modeBtns.set(opt.id, { btn, nameEl, subEl });
       list.appendChild(btn);
     }
 
@@ -153,16 +153,15 @@ export class WeatherPanel {
 
     // Intensity slider + instant thunder trigger
     const footer = document.createElement('div');
-    footer.className =
-      'flex flex-col gap-2 border-t border-[#3b362b] bg-[#12100d] px-2.5 py-2';
+    footer.className = 'aq-pane-tint flex flex-col gap-2 border-t aq-divider px-2.5 py-2.5';
 
     const sliderRow = document.createElement('div');
-    sliderRow.className = 'flex items-center justify-between text-[10px] text-[#aba28d]';
+    sliderRow.className = 'flex items-center justify-between text-[10px] font-semibold';
     const sliderLabel = document.createElement('span');
-    sliderLabel.className = 'uppercase tracking-wide';
+    sliderLabel.className = 'aq-section-label';
     sliderLabel.textContent = 'Intensity';
     this.intensityValEl = document.createElement('span');
-    this.intensityValEl.className = 'font-mono tabular-nums text-[#e8be78]';
+    this.intensityValEl.className = 'aq-readout text-[10px] font-bold';
     this.intensityValEl.textContent = '75%';
     sliderRow.append(sliderLabel, this.intensityValEl);
 
@@ -172,19 +171,20 @@ export class WeatherPanel {
     this.sliderEl.max = '100';
     this.sliderEl.step = '5';
     this.sliderEl.value = '75';
-    this.sliderEl.className = 'w-full cursor-pointer accent-[#c89d54]';
+    this.sliderEl.className = 'aq-slider';
     this.sliderEl.addEventListener('input', () => {
       const pct = Number(this.sliderEl.value);
       this.intensityValEl.textContent = `${pct}%`;
       this.cb.onIntensityChange(pct / 100);
     });
 
-    const thunderBtn = document.createElement('button');
-    thunderBtn.type = 'button';
-    thunderBtn.textContent = 'Trigger Thunder';
-    thunderBtn.className =
-      'cursor-pointer border border-[#5d6375] bg-[#20232c] px-2 py-1 text-[10px] uppercase tracking-wider text-[#cfd6ea] hover:bg-[#2c3140] active:bg-[#363c4e]';
-    thunderBtn.addEventListener('click', () => this.cb.onTriggerThunder());
+    const thunderBtn = createAqButton('Trigger Thunder', {
+      variant: 'aqua',
+      size: 'xs',
+      icon: 'thunder',
+      extraClass: 'w-full justify-center',
+      onClick: () => this.cb.onTriggerThunder(),
+    });
 
     footer.append(sliderRow, this.sliderEl, thunderBtn);
     this.panel.appendChild(footer);
@@ -218,12 +218,16 @@ export class WeatherPanel {
   }
 
   syncState(state: WeatherPanelSyncState): void {
-    // Highlight selected mode
-    for (const [id, btn] of this.modeBtns) {
+    // Highlight selected mode with theme active jewel state
+    for (const [id, refs] of this.modeBtns) {
       const active = id === state.mode;
-      btn.className = active
-        ? 'flex w-full cursor-pointer items-center justify-between gap-2 border border-[#b58f4c] bg-[#2d2517] px-2 py-1.5 text-left hover:bg-[#382e1d]'
-        : 'flex w-full cursor-pointer items-center justify-between gap-2 border border-[#464034] bg-[#1e1b15] px-2 py-1.5 text-left hover:bg-[#2a261e] active:bg-[#353026]';
+      refs.btn.className = active
+        ? 'aq-focus aq-btn-active flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-[filter,transform] duration-100 hover:brightness-105'
+        : 'aq-focus aq-card aq-card-interactive flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left';
+      refs.nameEl.className = active ? 'font-bold text-current' : 'aq-ink-strong font-semibold';
+      refs.subEl.className = active
+        ? 'truncate text-[9.5px] text-current opacity-85'
+        : 'aq-ink-muted truncate text-[9.5px]';
     }
 
     const pct = Math.round(state.intensityTarget * 100);
