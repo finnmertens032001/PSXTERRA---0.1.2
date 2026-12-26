@@ -46,6 +46,12 @@ import {
 } from '../world/oasisBiome';
 import { estimateClimateWeights } from '../world/climate';
 import {
+  computeRegionalEcologyProfile,
+  evaluateRegionalEcologyAt,
+  pickRegionalIdentityForTree,
+  pickRegionalTreeSpecies,
+} from '../world/regionalEcology';
+import {
   FOREST_FIELD_SIZE,
   SPECIES_ALDER,
   SPECIES_ASPEN,
@@ -62,6 +68,7 @@ import {
   SPECIES_MTN_SPRUCE_FULL,
   SPECIES_MTN_SPRUCE_NARROW,
   SPECIES_NONE,
+  SPECIES_OLD_OAK,
   SPECIES_PINE,
   SPECIES_WILLOW,
   type ForestField,
@@ -219,6 +226,26 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
   const slopeStepCells = Math.max(1, Math.round(8 / Math.max(1, data.spacingM)));
   const seed = computeBiomeSeed(data.lat, data.lon ?? 0);
   const scale = computeBiomeScaleFactor(data.sizeM);
+  const regionalIdentity = computeRegionalEcologyProfile(data.lat, data.lon ?? 0);
+  const regionalSpeciesCodes = {
+    conifer: SPECIES_CONIFER,
+    pine: SPECIES_PINE,
+    larch: SPECIES_LARCH,
+    broadleaf: SPECIES_BROADLEAF,
+    beech: SPECIES_BEECH,
+    maple: SPECIES_MAPLE,
+    birch: SPECIES_BIRCH,
+    aspen: SPECIES_ASPEN,
+    alder: SPECIES_ALDER,
+    willow: SPECIES_WILLOW,
+    oldOak: SPECIES_OLD_OAK,
+    dwarfPine: SPECIES_DWARF_PINE,
+    mtnSpruceNarrow: SPECIES_MTN_SPRUCE_NARROW,
+    mtnSpruceFull: SPECIES_MTN_SPRUCE_FULL,
+    mtnFir: SPECIES_MTN_FIR,
+    mtnPine: SPECIES_MTN_PINE,
+    mtnSapling: SPECIES_MTN_SAPLING,
+  };
   let sum = 0;
 
   for (let z = 0; z < n; z++) {
@@ -436,9 +463,19 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
           isPalmOasis && Number.isFinite(sdfD) && sdfD < OASIS_OUTER_MARGIN_MAX_M
             ? computeOasisTreeDensityFactor(sdfD)
             : 1.0;
+        const regionalActive =
+          !isDesertOrOasis &&
+          !isWarmFType &&
+          !warmClimateActive &&
+          regionalIdentity.dominantId !== 'temperate_default' &&
+          fType !== FOREST_TYPE_ALPINE &&
+          fType !== FOREST_TYPE_WETLAND &&
+          fType !== FOREST_TYPE_RIPARIAN &&
+          fType !== FOREST_TYPE_MOUNTAIN_CONIFER;
+        const regDenseMod = regionalActive ? regionalIdentity.densityMult : 1.0;
         const d = isPalmOasis
           ? clamp((0.68 + standNoise * 0.28) * slopeEase * Math.max(0.45, oasisRingMult), 0.14, 0.96)
-          : clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult, 0, 0.98);
+          : clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult * regDenseMod, 0, 0.98);
         const blendToRiparian =
           isMoistBank &&
           waterEdgeMult < 0.72 &&
@@ -448,7 +485,7 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
           !warmClimateActive;
         density[idx] = Math.round(d * 255);
         forestType[idx] = blendToRiparian && detail > 0.32 ? FOREST_TYPE_RIPARIAN : fType;
-        species[idx] =
+        let pickedSp =
           blendToRiparian && detail > 0.28
             ? (detail > 0.74 ? SPECIES_WILLOW : detail > 0.50 ? SPECIES_ALDER : detail > 0.38 ? SPECIES_BIRCH : SPECIES_ASPEN)
             : fType === FOREST_TYPE_NONE
@@ -478,10 +515,31 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
                 : cw.tropicalParadise > 0.25
                   ? SPECIES_NONE
                   : speciesForForestType(fType, detail);
+        if (regionalActive && !blendToRiparian && pickedSp !== SPECIES_NONE && pickedSp !== SPECIES_DWARF_PINE) {
+          const localRegW = evaluateRegionalEcologyAt(regionalIdentity, kz.altRatio, 0);
+          const regId = pickRegionalIdentityForTree(localRegW, (detail * 1.73 + standNoise * 0.41) % 1);
+          if (regId !== 'temperate_default') {
+            pickedSp = pickRegionalTreeSpecies({
+              identity: regId,
+              groveNoise: standNoise,
+              varC: detail,
+              varD: (detail * 3.17 + standNoise * 1.37) % 1,
+              altRatio: kz.altRatio,
+              moisture: clamp(0.42 + regionalIdentity.moistureBias + (Number.isFinite(sdfD) && sdfD < 45 ? 0.22 : 0), 0, 1),
+              waterDistM: Number.isFinite(sdfD) ? sdfD : 999,
+              isRegrowth: d < 0.38,
+              isEdge: ecoEdge < 0.35,
+              eurasianBoreal01: regionalIdentity.eurasianBoreal01,
+              speciesCodes: regionalSpeciesCodes,
+            });
+          }
+        }
+        species[idx] = pickedSp;
 
         // Mature height variation in cores; trees near water margins naturally taper slightly younger/shorter
         const shoreHeightTaper = isPalmOasis ? 0.84 + 0.16 * waterEdgeMult : 0.72 + 0.28 * waterEdgeMult;
-        const baseVar = (b === BIOME_FOREST ? 0.56 + standNoise * 0.42 : 0.48 + standNoise * 0.38) * shoreHeightTaper;
+        const regHeightMod = regionalActive ? regionalIdentity.heightMult : 1.0;
+        const baseVar = (b === BIOME_FOREST ? 0.56 + standNoise * 0.42 : 0.48 + standNoise * 0.38) * shoreHeightTaper * regHeightMod;
         const spScale =
           species[idx] === SPECIES_DWARF_PINE
             ? clamp(0.24 + kz.dwarfPinePatch * 0.34, 0.22, 0.58)
@@ -597,6 +655,7 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
     shrubDensity,
     forestType,
     typeWeights,
+    regionalIdentity,
     coverage: sum / total,
   };
 }

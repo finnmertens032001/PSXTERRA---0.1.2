@@ -21,7 +21,7 @@ import { computeCelestialState, type CelestialState } from './celestial';
 import { samplePaletteByElevation } from './dayPalette';
 import { BirdFlock } from './life/birds';
 import { AmbientParticles } from './life/particles';
-import { SkySystem } from './sky';
+import { SkySystem, type SkyAtmosphereState } from './sky';
 import { computeGoldenHourFactor, sampleSunnyGladeBlend, type SunnyGladeSite } from './sunnyGlade';
 import { SunnyGladeFx } from './sunnyGladeFx';
 import { GameClock, type ClockState } from './timeOfDay';
@@ -50,6 +50,7 @@ export interface WorldFrameState {
   goldenHourFactor: number;
   gladeAura: number;
   activeGladeId: number;
+  skyAtmosphere: SkyAtmosphereState;
 }
 
 export class WorldManager {
@@ -222,6 +223,7 @@ export class WorldManager {
       origin.lat,
       clock.hour,
       camera.quaternion,
+      origin.lon,
     );
     const hasBaked = this.bakedTrees.hasBakedMap();
     const forestOn = isTerrain && this.cfg.ENABLE_DENSE_FOREST;
@@ -316,6 +318,7 @@ export class WorldManager {
       goldenHourFactor,
       gladeAura,
       activeGladeId: gladeSample.site?.id ?? -1,
+      skyAtmosphere: this.sky.getAtmosphereState(),
     };
   }
 

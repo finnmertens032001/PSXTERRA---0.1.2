@@ -1,6 +1,7 @@
 /**
- * Bayer-dithered sky gradient dome plus crisp pixel sun disc (with soft dithered glow)
- * and pixel moon disc masked by real synodic moon phase.
+ * Bayer-dithered multi-band PS1/PS2 sky gradient dome with dramatic
+ * sunrise/sunset scatter, anti-solar twilight belt, crisp pixel sun disc
+ * with stepped dithered corona, and phase-masked pixel moon.
  */
 
 import * as THREE from 'three';
@@ -18,14 +19,22 @@ void main() {
 const DOME_FRAG = /* glsl */ `
 precision highp float;
 uniform vec3 uZenith;
+uniform vec3 uMidSky;
 uniform vec3 uHorizon;
 uniform vec3 uFog;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
+uniform vec3 uSunGlowColor;
 uniform vec3 uMoonDir;
 uniform float uMoonPhase;
 uniform float uNightFactor;
 uniform float uOvercast;
+uniform float uTwilight;
+uniform float uMidHeight;
+uniform float uBloomPow;
+uniform float uSunGlowStrength;
+uniform float uSunDiskScale;
+uniform float uAntiSolarStrength;
 varying vec3 vDir;
 
 float bayer4(vec2 p) {
@@ -54,23 +63,58 @@ void main() {
   float b = bayer4(gl_FragCoord.xy);
   float h = clamp(dir.y, 0.0, 1.0);
 
-  // PS2-era crisp sky dome gradient with subtle ordered dithering to prevent harsh banding
-  float grad = clamp(pow(h, 0.62) + b * 0.045, 0.0, 1.0);
-  grad = floor(grad * 14.0 + 0.5) / 14.0;
-  vec3 sky = mix(uHorizon, uZenith, grad);
-
-  // Warm atmospheric horizon scatter only near true sunrise/sunset (suppressed under overcast)
-  float sunCos = max(dot(dir, normalize(uSunDir)), 0.0);
-  float horizonBand = pow(1.0 - h, 3.6);
-  float lowSunGlow = (1.0 - smoothstep(0.0, 0.28, max(uSunDir.y, 0.0))) * (1.0 - uNightFactor * 0.85);
+  vec3 sDir = normalize(uSunDir);
+  float sunCos = max(dot(dir, sDir), 0.0);
+  float antiCos = max(dot(dir, -sDir), 0.0);
   float overcastFade = 1.0 - smoothstep(0.15, 0.72, uOvercast);
-  sky += uSunColor * pow(sunCos, 6.0) * horizonBand * (0.10 + lowSunGlow * 0.38) * (0.12 + 0.88 * overcastFade);
 
-  // Crisp pixel sun disc + dithered outer halo (hidden behind overcast clouds)
-  float sunVis = smoothstep(-0.06, 0.04, uSunDir.y) * overcastFade;
-  float sunHalo = pow(sunCos, 42.0) * 0.45 * sunVis;
-  float sunDisc = step(0.9985, dot(dir, normalize(uSunDir)) + b * 0.0005) * sunVis;
-  sky += uSunColor * (sunHalo + sunDisc * 1.45);
+  // PS1/PS2 3-stop Bayer-dithered sky gradient (horizon -> twilight mid-belt -> zenith)
+  float ditherH = clamp(pow(h, 0.64) + b * 0.042, 0.0, 1.0);
+  float midPivot = clamp(uMidHeight, 0.14, 0.45);
+  float lowT = smoothstep(0.0, midPivot, ditherH);
+  float highT = smoothstep(midPivot * 0.82, 1.0, ditherH);
+  float lowBand = floor(lowT * 12.0 + 0.5) / 12.0;
+  float highBand = floor(highT * 14.0 + 0.5) / 14.0;
+
+  // Keep mid-sky blend dormant at midday/night and vivid during sunrise/sunset
+  vec3 baseSky = mix(uHorizon, uZenith, floor(ditherH * 16.0 + 0.5) / 16.0);
+  vec3 twilightSky = mix(uHorizon, uMidSky, lowBand);
+  twilightSky = mix(twilightSky, uZenith, highBand);
+  vec3 sky = mix(baseSky, twilightSky, clamp(uTwilight * overcastFade, 0.0, 1.0));
+
+  // Directional sunrise/sunset horizon fire & wide solar sector scatter
+  float horizonBand = pow(1.0 - h, max(1.8, uBloomPow));
+  float wideBelt = pow(1.0 - h, 2.2) * (0.28 + 0.72 * pow(sunCos, 1.8));
+  float lowSunGlow = (1.0 - smoothstep(-0.02, 0.30, max(sDir.y, -0.05))) * (1.0 - uNightFactor * 0.88);
+  float twGlow = clamp(uTwilight * 0.85 + lowSunGlow * 0.45, 0.0, 1.25);
+
+  float sunScatterRaw =
+    (pow(sunCos, 4.5) * horizonBand * 0.52 + pow(sunCos, 14.0) * pow(1.0 - h, 1.4) * 0.32 + wideBelt * 0.18) *
+    twGlow * uSunGlowStrength * (0.12 + 0.88 * overcastFade);
+  float sunScatterBand = floor(clamp(sunScatterRaw + b * 0.055, 0.0, 1.5) * 10.0 + 0.5) / 10.0;
+  sky += uSunGlowColor * sunScatterBand;
+
+  // Anti-solar Belt of Venus (soft rose/plum glow opposite the rising/setting sun)
+  if (uTwilight > 0.02 && uAntiSolarStrength > 0.01) {
+    float antiBand = smoothstep(0.02, 0.14, h) * (1.0 - smoothstep(0.14, 0.42, h));
+    float antiAmt = antiBand * pow(antiCos, 2.0) * uTwilight * uAntiSolarStrength * overcastFade;
+    float antiStep = floor(clamp(antiAmt + b * 0.06, 0.0, 1.0) * 6.0 + 0.5) / 6.0;
+    sky = mix(sky, uMidSky * 1.15, antiStep * 0.42);
+  }
+
+  // Crisp pixel sun disc + stepped Bayer-dithered PS1 corona
+  float sunVis = smoothstep(-0.05, 0.045, sDir.y) * overcastFade;
+  float rawDot = dot(dir, sDir);
+  float haloInner = pow(sunCos, 36.0) * 0.48 * (0.65 + uTwilight * 0.65);
+  float haloOuter = pow(sunCos, 10.0) * 0.18 * uTwilight * uSunGlowStrength;
+  float haloStepped = floor(clamp((haloInner + haloOuter) * sunVis + b * 0.055, 0.0, 1.2) * 8.0 + 0.5) / 8.0;
+
+  // Sun disk slightly enlarges near the horizon (classic PS1/PS2 sunset sun)
+  float diskRadius = mix(0.00145, 0.00245, clamp(uTwilight * (1.0 - smoothstep(0.0, 0.22, max(sDir.y, 0.0))), 0.0, 1.0)) * uSunDiskScale;
+  float sunThresh = 1.0 - diskRadius;
+  float sunDisc = step(sunThresh, rawDot + b * 0.00035) * sunVis;
+  vec3 discCol = mix(uSunColor, uSunGlowColor * 1.18, uTwilight * 0.45);
+  sky += uSunGlowColor * haloStepped + discCol * sunDisc * 1.55;
 
   // Crisp pixel moon disc with synodic phase shadow & smooth tight dithered halo
   vec3 mDir = normalize(uMoonDir);
@@ -78,7 +122,6 @@ void main() {
   float moonIllum = clamp(0.5 - 0.5 * cos(uMoonPhase * 6.2831853), 0.0, 1.0);
   float moonVis = smoothstep(-0.04, 0.10, mDir.y) * smoothstep(0.08, 0.55, uNightFactor + 0.25);
 
-  // Smooth tight halo scaled by moon illumination (no hard 14-degree cutoff ring, zero glow on new moon)
   if (moonVis > 0.01 && moonIllum > 0.02 && mDot > 0.94) {
     float haloFade = smoothstep(0.96, 0.999, mDot);
     float haloAmt = pow(max(mDot, 0.0), 140.0) * haloFade * moonIllum * moonVis;
@@ -112,6 +155,17 @@ void main() {
 }
 `;
 
+export interface SkyDomeTwilightUniforms {
+  midSkyHex?: number;
+  sunGlowHex?: number;
+  twilightWeight?: number;
+  midBandHeight?: number;
+  horizonBloomPow?: number;
+  sunGlowStrength?: number;
+  sunDiskScale?: number;
+  antiSolarStrength?: number;
+}
+
 export class SkyDome {
   readonly mesh: THREE.Mesh;
   private readonly mat: THREE.ShaderMaterial;
@@ -120,14 +174,22 @@ export class SkyDome {
     this.mat = new THREE.ShaderMaterial({
       uniforms: {
         uZenith: { value: new THREE.Color(0x4a86d0) },
+        uMidSky: { value: new THREE.Color(0xa6524e) },
         uHorizon: { value: new THREE.Color(0xbcd4e8) },
         uFog: { value: new THREE.Color(0xc8d8e4) },
         uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.3) },
         uSunColor: { value: new THREE.Color(0xffe2b0) },
+        uSunGlowColor: { value: new THREE.Color(0xffaa48) },
         uMoonDir: { value: new THREE.Vector3(-0.4, -0.7, -0.3) },
         uMoonPhase: { value: 0.5 },
         uNightFactor: { value: 0 },
         uOvercast: { value: 0 },
+        uTwilight: { value: 0 },
+        uMidHeight: { value: 0.26 },
+        uBloomPow: { value: 3.6 },
+        uSunGlowStrength: { value: 0.75 },
+        uSunDiskScale: { value: 1.0 },
+        uAntiSolarStrength: { value: 0.35 },
       },
       vertexShader: DOME_VERT,
       fragmentShader: DOME_FRAG,
@@ -145,16 +207,26 @@ export class SkyDome {
     zenithOverrideHex?: number,
     horizonOverrideHex?: number,
     overcastAmt = 0,
+    twilight?: SkyDomeTwilightUniforms,
   ): void {
-    this.mat.uniforms.uZenith.value.setHex(zenithOverrideHex ?? pal.zenith);
-    this.mat.uniforms.uHorizon.value.setHex(horizonOverrideHex ?? pal.horizon);
-    this.mat.uniforms.uFog.value.setHex(horizonOverrideHex ?? pal.horizon);
-    this.mat.uniforms.uSunColor.value.setHex(pal.lightColor);
-    this.mat.uniforms.uSunDir.value.set(cel.sunDir.x, cel.sunDir.y, cel.sunDir.z);
-    this.mat.uniforms.uMoonDir.value.set(cel.moonDir.x, cel.moonDir.y, cel.moonDir.z);
-    this.mat.uniforms.uMoonPhase.value = cel.moonPhase;
-    this.mat.uniforms.uNightFactor.value = cel.nightFactor;
-    this.mat.uniforms.uOvercast.value = overcastAmt;
+    const u = this.mat.uniforms;
+    u.uZenith.value.setHex(zenithOverrideHex ?? pal.zenith);
+    u.uHorizon.value.setHex(horizonOverrideHex ?? pal.horizon);
+    u.uFog.value.setHex(horizonOverrideHex ?? pal.horizon);
+    u.uMidSky.value.setHex(twilight?.midSkyHex ?? horizonOverrideHex ?? pal.horizon);
+    u.uSunColor.value.setHex(pal.lightColor);
+    u.uSunGlowColor.value.setHex(twilight?.sunGlowHex ?? pal.lightColor);
+    u.uSunDir.value.set(cel.sunDir.x, cel.sunDir.y, cel.sunDir.z);
+    u.uMoonDir.value.set(cel.moonDir.x, cel.moonDir.y, cel.moonDir.z);
+    u.uMoonPhase.value = cel.moonPhase;
+    u.uNightFactor.value = cel.nightFactor;
+    u.uOvercast.value = overcastAmt;
+    u.uTwilight.value = twilight?.twilightWeight ?? 0;
+    u.uMidHeight.value = twilight?.midBandHeight ?? 0.26;
+    u.uBloomPow.value = twilight?.horizonBloomPow ?? 3.6;
+    u.uSunGlowStrength.value = twilight?.sunGlowStrength ?? 0.75;
+    u.uSunDiskScale.value = twilight?.sunDiskScale ?? 1.0;
+    u.uAntiSolarStrength.value = twilight?.antiSolarStrength ?? 0.35;
   }
 
   dispose(): void {

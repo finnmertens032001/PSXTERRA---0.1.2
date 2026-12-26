@@ -44,16 +44,23 @@ import {
   SPECIES_BAOBAB,
   SPECIES_CANOPY_TREE,
   SPECIES_JUNGLE_PALM,
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_REDCEDAR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
   type ForestSpeciesCode,
 } from '../world/forestField';
 import { createMediterraneanFoliageRaw } from './mediterraneanFoliage';
 import { createWarmBiomeFoliageRaw } from './warmBiomeFoliage';
 import { createOasisFloraTextures } from './oasisFoliage';
 import { createSavannaFoliageRaw } from './savannaFoliage';
+import { createRegionalFoliageRaw } from './regionalFoliage';
 
 export const BILLBOARD_ATLAS_COLS = 3;
-export const BILLBOARD_SNOW_ROW_OFFSET = 33;
-export const BILLBOARD_ATLAS_ROWS = 66;
+export const BILLBOARD_SNOW_ROW_OFFSET = 39;
+export const BILLBOARD_ATLAS_ROWS = 78;
 export const BILLBOARD_CELL_W = 64;
 export const BILLBOARD_CELL_H = 96;
 
@@ -98,7 +105,13 @@ export interface FoliageTextureSet {
   baobab: THREE.Texture;
   canopyTree: THREE.Texture;
   junglePalm: THREE.Texture;
-  // Snowy / frosted near variants (1:1 matched to billboardAtlas rows 33..65)
+  westernHemlock: THREE.Texture;
+  douglasFir: THREE.Texture;
+  sitkaSpruce: THREE.Texture;
+  westernRedcedar: THREE.Texture;
+  redAlder: THREE.Texture;
+  siberianSpruce: THREE.Texture;
+  // Snowy / frosted near variants (1:1 matched to billboardAtlas rows 39..77)
   coniferSnow: THREE.Texture;
   broadleafBare: THREE.Texture;
   birchBare: THREE.Texture;
@@ -132,6 +145,12 @@ export interface FoliageTextureSet {
   baobabSnow: THREE.Texture;
   canopyTreeSnow: THREE.Texture;
   junglePalmSnow: THREE.Texture;
+  westernHemlockSnow: THREE.Texture;
+  douglasFirSnow: THREE.Texture;
+  sitkaSpruceSnow: THREE.Texture;
+  westernRedcedarSnow: THREE.Texture;
+  redAlderBare: THREE.Texture;
+  siberianSpruceSnow: THREE.Texture;
   bush: THREE.CanvasTexture;
   maquisBush: THREE.CanvasTexture;
   rosemary: THREE.CanvasTexture;
@@ -1885,6 +1904,12 @@ const BILLBOARD_SPECIES_ORDER: readonly ForestSpeciesCode[] = [
   SPECIES_BAOBAB,
   SPECIES_CANOPY_TREE,
   SPECIES_JUNGLE_PALM,
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_REDCEDAR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
 ];
 
 /**
@@ -4507,6 +4532,7 @@ export function createFoliageTextures(): FoliageTextureSet {
   const bleachedBranch = savannaRaw.bleachedBranch;
   const graniteOutcrop = savannaRaw.graniteOutcrop;
   const savannaGroundVariants = savannaRaw.savannaGroundVariants;
+  const regionalRaw = createRegionalFoliageRaw();
 
   const bush = buildBushTexture();
   const fern = buildFernTexture();
@@ -4587,6 +4613,12 @@ export function createFoliageTextures(): FoliageTextureSet {
       [SPECIES_BAOBAB]: warmRaw.baobabRaw,
       [SPECIES_CANOPY_TREE]: warmRaw.canopyTreeRaw,
       [SPECIES_JUNGLE_PALM]: warmRaw.junglePalmRaw,
+      [SPECIES_WESTERN_HEMLOCK]: regionalRaw.westernHemlockRaw,
+      [SPECIES_DOUGLAS_FIR]: regionalRaw.douglasFirRaw,
+      [SPECIES_SITKA_SPRUCE]: regionalRaw.sitkaSpruceRaw,
+      [SPECIES_WESTERN_REDCEDAR]: regionalRaw.westernRedcedarRaw,
+      [SPECIES_RED_ALDER]: regionalRaw.redAlderRaw,
+      [SPECIES_SIBERIAN_SPRUCE]: regionalRaw.siberianSpruceRaw,
     },
     {
       [SPECIES_CONIFER]: coniferSnowRaw,
@@ -4622,6 +4654,12 @@ export function createFoliageTextures(): FoliageTextureSet {
       [SPECIES_BAOBAB]: warmRaw.baobabSnowRaw,
       [SPECIES_CANOPY_TREE]: warmRaw.canopyTreeSnowRaw,
       [SPECIES_JUNGLE_PALM]: warmRaw.junglePalmSnowRaw,
+      [SPECIES_WESTERN_HEMLOCK]: regionalRaw.westernHemlockSnowRaw,
+      [SPECIES_DOUGLAS_FIR]: regionalRaw.douglasFirSnowRaw,
+      [SPECIES_SITKA_SPRUCE]: regionalRaw.sitkaSpruceSnowRaw,
+      [SPECIES_WESTERN_REDCEDAR]: regionalRaw.westernRedcedarSnowRaw,
+      [SPECIES_RED_ALDER]: regionalRaw.redAlderBareRaw,
+      [SPECIES_SIBERIAN_SPRUCE]: regionalRaw.siberianSpruceSnowRaw,
     },
   );
   const impostorAtlas = buildImpostorAtlasTexture();
@@ -4673,6 +4711,12 @@ export function createFoliageTextures(): FoliageTextureSet {
   const baobab = toMipTree(warmRaw.baobabRaw, 0.16);
   const canopyTree = toMipTree(warmRaw.canopyTreeRaw, 0.14);
   const junglePalm = toMipTree(warmRaw.junglePalmRaw, 0.16);
+  const westernHemlock = toMipTree(regionalRaw.westernHemlockRaw, 0.16);
+  const douglasFir = toMipTree(regionalRaw.douglasFirRaw, 0.16);
+  const sitkaSpruce = toMipTree(regionalRaw.sitkaSpruceRaw, 0.16);
+  const westernRedcedar = toMipTree(regionalRaw.westernRedcedarRaw, 0.16);
+  const redAlder = toMipTree(regionalRaw.redAlderRaw, 0.14);
+  const siberianSpruce = toMipTree(regionalRaw.siberianSpruceRaw, 0.16);
 
   const coniferSnow = toMipTree(coniferSnowRaw, 0.22);
   const broadleafBare = toMipTree(broadleafBareRaw, 0.22);
@@ -4707,6 +4751,12 @@ export function createFoliageTextures(): FoliageTextureSet {
   const baobabSnow = toMipTree(warmRaw.baobabSnowRaw, 0.22);
   const canopyTreeSnow = toMipTree(warmRaw.canopyTreeSnowRaw, 0.22);
   const junglePalmSnow = toMipTree(warmRaw.junglePalmSnowRaw, 0.22);
+  const westernHemlockSnow = toMipTree(regionalRaw.westernHemlockSnowRaw, 0.22);
+  const douglasFirSnow = toMipTree(regionalRaw.douglasFirSnowRaw, 0.22);
+  const sitkaSpruceSnow = toMipTree(regionalRaw.sitkaSpruceSnowRaw, 0.22);
+  const westernRedcedarSnow = toMipTree(regionalRaw.westernRedcedarSnowRaw, 0.22);
+  const redAlderBare = toMipTree(regionalRaw.redAlderBareRaw, 0.22);
+  const siberianSpruceSnow = toMipTree(regionalRaw.siberianSpruceSnowRaw, 0.22);
   const whistlingThorn = toMipTree(savannaRaw.whistlingThornRaw, 0.14);
   const candelabraEuphorbia = toMipTree(savannaRaw.candelabraEuphorbiaRaw, 0.16);
   const sausageTree = toMipTree(savannaRaw.sausageTreeRaw, 0.14);
@@ -4755,6 +4805,12 @@ export function createFoliageTextures(): FoliageTextureSet {
     baobab,
     canopyTree,
     junglePalm,
+    westernHemlock,
+    douglasFir,
+    sitkaSpruce,
+    westernRedcedar,
+    redAlder,
+    siberianSpruce,
     coniferSnow,
     broadleafBare,
     birchBare,
@@ -4788,6 +4844,12 @@ export function createFoliageTextures(): FoliageTextureSet {
     baobabSnow,
     canopyTreeSnow,
     junglePalmSnow,
+    westernHemlockSnow,
+    douglasFirSnow,
+    sitkaSpruceSnow,
+    westernRedcedarSnow,
+    redAlderBare,
+    siberianSpruceSnow,
     bush,
     maquisBush,
     rosemary,
@@ -4894,6 +4956,12 @@ export function createFoliageTextures(): FoliageTextureSet {
       baobab.dispose();
       canopyTree.dispose();
       junglePalm.dispose();
+      westernHemlock.dispose();
+      douglasFir.dispose();
+      sitkaSpruce.dispose();
+      westernRedcedar.dispose();
+      redAlder.dispose();
+      siberianSpruce.dispose();
       coniferSnow.dispose();
       broadleafBare.dispose();
       birchBare.dispose();
@@ -4927,6 +4995,12 @@ export function createFoliageTextures(): FoliageTextureSet {
       baobabSnow.dispose();
       canopyTreeSnow.dispose();
       junglePalmSnow.dispose();
+      westernHemlockSnow.dispose();
+      douglasFirSnow.dispose();
+      sitkaSpruceSnow.dispose();
+      westernRedcedarSnow.dispose();
+      redAlderBare.dispose();
+      siberianSpruceSnow.dispose();
       bush.dispose();
       maquisBush.dispose();
       rosemary.dispose();

@@ -130,8 +130,8 @@ describe('Step 2.1: Mediterranean scrub & woodland biome', () => {
     expect(FOREST_WEIGHT_COUNT).toBe(15);
     expect(FOREST_WEIGHT_TYPES.length).toBe(FOREST_WEIGHT_COUNT);
     expect(FOREST_WEIGHT_TYPES[8]).toBe(FOREST_TYPE_MEDITERRANEAN);
-    expect(BILLBOARD_SNOW_ROW_OFFSET).toBe(33);
-    expect(BILLBOARD_ATLAS_ROWS).toBe(66);
+    expect(BILLBOARD_SNOW_ROW_OFFSET).toBe(39);
+    expect(BILLBOARD_ATLAS_ROWS).toBe(78);
   });
 
   it('leaves temperate weights with zero Mediterranean contribution', () => {

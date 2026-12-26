@@ -1603,7 +1603,8 @@ function renderWorldFrame(dtSim: number): void {
 
   const nightLight = computeNightLighting(wf.celestial, wState.cloudCoverage);
   const cloudLight = world.sky.getCloudLighting();
-  const effHorizonHex = lerpHex(pal.horizon, nightLight.skyHorizonHex, nf);
+  const atmo = wf.skyAtmosphere;
+  const effHorizonHex = lerpHex(lerpHex(pal.horizon, nightLight.skyHorizonHex, nf), atmo.horizonHex, atmo.twilightWeight);
   _cloudHorizonColor.setHex(effHorizonHex);
   heightfieldWorld.setWaterLighting(effHorizonHex, nf, rainPrecip, wState.windSpeed);
   sharedUniforms.uWetness.value = wState.wetness;
@@ -1645,8 +1646,8 @@ function renderWorldFrame(dtSim: number): void {
 
   _nightAmbientSky.setHex(nightLight.ambientSkyHex);
   _nightAmbientGround.setHex(nightLight.ambientGroundHex);
-  hemi.color.setHex(pal.ambientSky).lerp(_nightAmbientSky, nf);
-  hemi.groundColor.setHex(pal.ambientGround).lerp(_nightAmbientGround, nf);
+  hemi.color.setHex(lerpHex(pal.ambientSky, atmo.ambientSkyHex, atmo.twilightWeight * 0.85)).lerp(_nightAmbientSky, nf * (1 - atmo.twilightWeight * 0.65));
+  hemi.groundColor.setHex(lerpHex(pal.ambientGround, atmo.ambientGroundHex, atmo.twilightWeight * 0.85)).lerp(_nightAmbientGround, nf * (1 - atmo.twilightWeight * 0.65));
   const effAmbientInt = lerp(pal.ambientIntensity, nightLight.ambientIntensity, nf);
   hemi.intensity = effAmbientInt * userOptions.picture.ambient * (1 - canopyDim * 0.22);
   if (stormAmt > 0.01) {
@@ -1662,7 +1663,7 @@ function renderWorldFrame(dtSim: number): void {
     hemi.groundColor.lerp(_torchBounceGround, torchNightMix * 0.75);
     hemi.intensity = Math.max(hemi.intensity, 0.085 * torchNightMix * userOptions.picture.ambient);
   }
-  sun.color.setHex(pal.lightColor);
+  sun.color.setHex(lerpHex(pal.lightColor, atmo.lightColorHex, atmo.twilightWeight));
   const effSunInt = lerp(pal.lightIntensity, nightLight.moonLightIntensity, nf);
   const stormSunAtten = 1 - clamp(stormAmt * 0.72 + wState.precipAmount * 0.35, 0, 0.88);
   sun.intensity = effSunInt * userOptions.picture.sun * (1 - canopyDim * 0.28) * stormSunAtten;

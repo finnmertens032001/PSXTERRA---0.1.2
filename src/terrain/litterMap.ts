@@ -32,6 +32,7 @@ import {
 } from '../world/forestField';
 import { isMediterraneanBroadleaf, isMediterraneanConifer } from '../world/mediterraneanData';
 import { isWarmBroadleafSpecies, isWarmPalmSpecies, SPECIES_CANOPY_TREE } from '../world/warmBiomeData';
+import { isPnwSpecies, isRegionalBroadleaf, isRegionalConifer } from '../world/regionalEcology';
 import type { BakedTreeData } from './mapTypes';
 
 export const LITTER_TEX_SIZE = 256;
@@ -95,7 +96,8 @@ export function buildTreeLitterMap(
         sp === SPECIES_MTN_FIR ||
         sp === SPECIES_MTN_PINE ||
         sp === SPECIES_MTN_SAPLING ||
-        isMediterraneanConifer(sp);
+        isMediterraneanConifer(sp) ||
+        isRegionalConifer(sp);
       const isBroad =
         sp === SPECIES_BROADLEAF ||
         sp === SPECIES_BEECH ||
@@ -108,7 +110,8 @@ export function buildTreeLitterMap(
         sp === SPECIES_WILLOW ||
         isMediterraneanBroadleaf(sp) ||
         isWarmBroadleafSpecies(sp) ||
-        isWarmPalmSpecies(sp);
+        isWarmPalmSpecies(sp) ||
+        isRegionalBroadleaf(sp);
       if (!isConifer && !isBroad) continue;
 
       const crownRadiusM = clamp(heightM * (isConifer ? 0.30 : sp === SPECIES_OLD_OAK ? 0.50 : 0.42), 2.5, 18.0);
@@ -125,7 +128,7 @@ export function buildTreeLitterMap(
           ? 0.62
           : sp === SPECIES_BEECH || sp === SPECIES_OLD_OAK
             ? 0.56
-            : sp === SPECIES_ALDER || sp === SPECIES_WILLOW
+            : sp === SPECIES_ALDER || sp === SPECIES_WILLOW || isRegionalBroadleaf(sp)
               ? 0.40
               : 0.46
         : 0;
@@ -136,20 +139,24 @@ export function buildTreeLitterMap(
             ? 0.42
             : sp === SPECIES_MTN_SAPLING
               ? 0.24
-              : 0.48
+              : isPnwSpecies(sp)
+                ? 0.54
+                : 0.48
         : 0;
       const mossBoost =
-        sp === SPECIES_CONIFER ||
-        sp === SPECIES_WILLOW ||
-        sp === SPECIES_ALDER ||
-        sp === SPECIES_MTN_SPRUCE_FULL ||
-        sp === SPECIES_MTN_FIR
-          ? 0.42
-          : sp === SPECIES_OLD_OAK || sp === SPECIES_MTN_SPRUCE_NARROW || sp === SPECIES_CANOPY_TREE
-            ? 0.38
-            : sp === SPECIES_MTN_SAPLING
-              ? 0.14
-              : 0.24;
+        isPnwSpecies(sp) && isConifer
+          ? 0.64
+          : sp === SPECIES_CONIFER ||
+              sp === SPECIES_WILLOW ||
+              sp === SPECIES_ALDER ||
+              sp === SPECIES_MTN_SPRUCE_FULL ||
+              sp === SPECIES_MTN_FIR
+            ? 0.42
+            : sp === SPECIES_OLD_OAK || sp === SPECIES_MTN_SPRUCE_NARROW || sp === SPECIES_CANOPY_TREE
+              ? 0.38
+              : sp === SPECIES_MTN_SAPLING
+                ? 0.14
+                : 0.24;
 
       const invR2 = 1 / Math.max(0.25, radTex * radTex);
       for (let pz = iz0; pz <= iz1; pz++) {

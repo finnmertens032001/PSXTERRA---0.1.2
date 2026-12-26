@@ -11,6 +11,7 @@ import {
   sampleKrummholzPatchNoise,
 } from './alpineZones';
 import { estimateClimateWeights, lookupClimateWeights } from './climate';
+import { computeRegionalEcologyProfile } from './regionalEcology';
 import {
   computeOasisWeightFromWaterDist,
   OASIS_OUTER_MARGIN_MAX_M,
@@ -737,6 +738,8 @@ export interface ClimateEstimateInput {
   valley?: number; // -0.5..1.0 concavity
   slopeDeg?: number;
   noise?: number; // 0..1 regional variation
+  /** Optional regional moisture offset (e.g. oceanic PNW rain belt). Defaults to 0. */
+  regionalMoistureBias?: number;
 }
 
 export interface ClimateEstimate {
@@ -757,7 +760,8 @@ export function estimateTemperatureAndMoisture(input: ClimateEstimateInput): Cli
   const waterWet = wDist < 90 ? clamp(1 - wDist / 90, 0, 1) * 0.55 : 0;
   const valleyWet = clamp((input.valley ?? 0) * 0.25, -0.12, 0.25);
   const slopeDry = clamp(Math.max(0, (input.slopeDeg ?? 0) - 14) / 30, 0, 0.35);
-  const moistureNorm = clamp(0.42 + waterWet + valleyWet - slopeDry + (n - 0.5) * 0.26, 0, 1);
+  const regWet = input.regionalMoistureBias ?? 0;
+  const moistureNorm = clamp(0.42 + regWet + waterWet + valleyWet - slopeDry + (n - 0.5) * 0.26, 0, 1);
 
   return { tempNorm, moistureNorm };
 }
@@ -1278,6 +1282,7 @@ export function computeMapEcology(opts: {
   const absLat = Math.abs(lat);
   const seed = computeBiomeSeed(lat, opts.lon ?? 0);
   const scale = computeBiomeScaleFactor(sizeM);
+  const regionalProfile = computeRegionalEcologyProfile(lat, opts.lon ?? 0);
 
   // Seed-varied macro region wavelengths (400-1500 m at full scale, scaled down for 1-2 km maps)
   const regionWaveM = lerp(520, 1380, hash1D(seed, 5101)) * scale;
@@ -1728,6 +1733,14 @@ export function computeMapEcology(opts: {
       const blendNoise = clamp(macroNoise * 0.72 + subNoise * 0.28, 0, 1);
       const meadowGroupNoise = domainWarpedFbm(wx, wz, meadowFreq, 80 * scale, seed + 5407, 2);
 
+      const cw = estimateClimateWeights(lat, opts.lon ?? 0, altRatio);
+      const med01 = cw.mediterranean;
+      const sav01 = cw.savanna;
+      const des01 = cw.hotDesert;
+      const trf01 = cw.tropicalRainforest;
+      const tp01 = cw.tropicalParadise;
+      const warmAny = clamp(med01 + sav01 + des01 + trf01 + tp01, 0, 1);
+
       const valley = valleyArr[i];
       const climate = estimateTemperatureAndMoisture({
         absLat,
@@ -1737,15 +1750,8 @@ export function computeMapEcology(opts: {
         valley,
         slopeDeg,
         noise: blendNoise,
+        regionalMoistureBias: warmAny < 0.25 ? regionalProfile.moistureBias * (1 - warmAny) : 0,
       });
-
-      const cw = estimateClimateWeights(lat, opts.lon ?? 0, altRatio);
-      const med01 = cw.mediterranean;
-      const sav01 = cw.savanna;
-      const des01 = cw.hotDesert;
-      const trf01 = cw.tropicalRainforest;
-      const tp01 = cw.tropicalParadise;
-      const warmAny = clamp(med01 + sav01 + des01 + trf01 + tp01, 0, 1);
 
       // Optional OSM `landuse=orchard` mask (1 = olive, 2 = orange), falling back smoothly to
       // satellite/ground-color heuristic in warm Mediterranean regions on gentle dry non-rocky ground.

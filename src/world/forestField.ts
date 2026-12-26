@@ -80,6 +80,27 @@ export {
   SPECIES_CANOPY_TREE,
   SPECIES_JUNGLE_PALM,
 };
+import {
+  isRegionalSpecies,
+  regionalSpeciesBaseWidthRatio,
+  regionalSpeciesHeightBounds,
+  regionalSpeciesTrunkRadius,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_WESTERN_REDCEDAR,
+  type RegionalEcologyProfile,
+} from './regionalEcology';
+export {
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_REDCEDAR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
+};
 
 export const FOREST_FIELD_SIZE = 128;
 
@@ -139,7 +160,13 @@ export type ForestSpeciesCode =
   | typeof SPECIES_ACACIA
   | typeof SPECIES_BAOBAB
   | typeof SPECIES_CANOPY_TREE
-  | typeof SPECIES_JUNGLE_PALM;
+  | typeof SPECIES_JUNGLE_PALM
+  | typeof SPECIES_WESTERN_HEMLOCK
+  | typeof SPECIES_DOUGLAS_FIR
+  | typeof SPECIES_SITKA_SPRUCE
+  | typeof SPECIES_WESTERN_REDCEDAR
+  | typeof SPECIES_RED_ALDER
+  | typeof SPECIES_SIBERIAN_SPRUCE;
 
 export type TreeAgeStage = 'young' | 'mature' | 'old' | 'dead';
 
@@ -177,6 +204,12 @@ export const ALL_ACTIVE_TREE_SPECIES: readonly ForestSpeciesCode[] = [
   SPECIES_BAOBAB,
   SPECIES_CANOPY_TREE,
   SPECIES_JUNGLE_PALM,
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_REDCEDAR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
 ];
 
 export type GroundFloraKind =
@@ -260,6 +293,8 @@ export interface ForestField {
   heightFactor?: Uint8Array;
   /** Optional 6-channel normalized forest-type weights per cell (0..255): [boreal, pineHeath, mixed, broadleaf, alpine, riparian] */
   typeWeights?: Uint8Array;
+  /** Optional map-level regional ecological identity computed once from (lat, lon). */
+  regionalIdentity?: RegionalEcologyProfile;
   /** Average forest coverage 0..1 */
   coverage: number;
 }
@@ -529,6 +564,10 @@ export function decodeTreeHeightM(code: number, species: ForestSpeciesCode): num
     const b = warmSpeciesHeightBounds(species);
     return lerp(b.min, b.max, t);
   }
+  if (isRegionalSpecies(species)) {
+    const b = regionalSpeciesHeightBounds(species);
+    return lerp(b.min, b.max, t);
+  }
   if (species === SPECIES_DWARF_PINE) {
     return lerp(2.8, 7.5, t);
   }
@@ -590,6 +629,7 @@ export function decodeTreeHeightM(code: number, species: ForestSpeciesCode): num
 export function getSpeciesBaseWidthRatio(sp: ForestSpeciesCode): number {
   if (isMediterraneanSpecies(sp)) return medSpeciesBaseWidthRatio(sp);
   if (isWarmBiomeSpecies(sp)) return warmSpeciesBaseWidthRatio(sp);
+  if (isRegionalSpecies(sp)) return regionalSpeciesBaseWidthRatio(sp);
   switch (sp) {
     case SPECIES_CONIFER:
       return 0.48;
@@ -663,7 +703,13 @@ export function ageWidthMultiplierForSpecies(
   const j = 0.90 + clamp(jitter01, 0, 1) * 0.20;
   if (stage === 'dead') return (0.86 + clamp(jitter01, 0, 1) * 0.22);
   if (stage === 'young') {
-    if (species === SPECIES_CONIFER || species === SPECIES_MTN_SPRUCE_NARROW || species === SPECIES_ASPEN) {
+    if (
+      species === SPECIES_CONIFER ||
+      species === SPECIES_MTN_SPRUCE_NARROW ||
+      species === SPECIES_ASPEN ||
+      species === SPECIES_WESTERN_HEMLOCK ||
+      species === SPECIES_SIBERIAN_SPRUCE
+    ) {
       return 0.82 * j;
     }
     return 0.88 * j;
@@ -675,7 +721,8 @@ export function ageWidthMultiplierForSpecies(
       species === SPECIES_BEECH ||
       species === SPECIES_MAPLE ||
       species === SPECIES_AUTUMN_BROADLEAF ||
-      species === SPECIES_WILLOW
+      species === SPECIES_WILLOW ||
+      species === SPECIES_RED_ALDER
     ) {
       return 1.12 * j;
     }
@@ -1252,6 +1299,8 @@ export interface GenerateCellParams {
   sampleAt: (wx: number, wz: number) => ForestSample | null;
   /** Optional predicate verifying real tall forest trees exist near (wx, wz) before placing forest-floor clutter. */
   hasNearbyTree?: (wx: number, wz: number) => boolean;
+  /** Optional regional ecological identity driving ground-floor flora weighting. */
+  regionalIdentity?: RegionalEcologyProfile;
 }
 
 /**
@@ -2370,7 +2419,9 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
         const ageStage = classifyTreeAgeStage(instSpecies, treeH);
         const widthRatio = getSpeciesBaseWidthRatio(instSpecies);
         const treeW = treeH * widthRatio * ageWidthMultiplierForSpecies(instSpecies, ageStage, varA);
-        const trunkRadiusM = instSpecies === SPECIES_DWARF_PINE
+        const trunkRadiusM = isRegionalSpecies(instSpecies)
+          ? regionalSpeciesTrunkRadius(instSpecies, treeH)
+          : instSpecies === SPECIES_DWARF_PINE
           ? 0.16
           : instSpecies === SPECIES_OLD_OAK
             ? clamp(treeH * 0.036, 0.52, 0.96)
@@ -2421,6 +2472,9 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
           const treeMushPatch = fbm2D(wx * 0.085, wz * 0.085, 2, patchSeed + 1451);
           const nearW = wDist !== undefined && wDist < 24 ? smoothstep(24, 6, wDist) * 0.14 : 0;
           const effMoistTree = clamp(sMoist + nearW, 0, 1);
+          const regFloor = params.regionalIdentity?.floorAffinity;
+          const pnwFloor = (params.regionalIdentity?.weights.pacificNorthwest ?? 0) > 0.35;
+          const alpineFloor = (params.regionalIdentity?.weights.alpineSubalpine ?? 0) > 0.35 || treeZone === 'alpine';
           if (treeZone === 'snow') {
             if (varC > 0.72) {
               gk = 'snowStone';
@@ -2439,6 +2493,39 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
               gh = 0.30 + varA * 0.24;
               gw = 0.62 + varA * 0.42;
             }
+          } else if (pnwFloor && effMoistTree >= 0.40 && varC > 0.34) {
+            // Pacific Northwest coastal conifer floor: deep moss carpets, lush shade ferns, needle litter & decaying wood
+            gk =
+              varA > 0.68
+                ? 'woodlandMoss'
+                : varA > 0.42
+                  ? 'fernShade'
+                  : varA > 0.22
+                    ? 'coniferLitter'
+                    : varA > 0.10
+                      ? 'fern'
+                      : 'deadBranch';
+            gh =
+              gk === 'coniferLitter'
+                ? 0.14 + varA * 0.08
+                : gk === 'woodlandMoss'
+                  ? 0.18 + varA * 0.10
+                  : gk === 'deadBranch'
+                    ? 0.24 + varA * 0.16
+                    : 0.92 + varA * 0.94;
+            gw =
+              gk === 'coniferLitter'
+                ? 1.44 + varA * 0.82
+                : gk === 'woodlandMoss'
+                  ? 1.24 + varA * 0.72
+                  : gk === 'deadBranch'
+                    ? 0.96 + varA * 0.68
+                    : 1.32 + varA * 1.08;
+          } else if (alpineFloor && varC > 0.44) {
+            // Alpine & subalpine understory: low juniper, alpine moss cushions, lichen boulders & hardy heather
+            gk = varA > 0.68 ? 'alpineMoss' : varA > 0.42 ? 'juniper' : varA > 0.20 ? 'lichenBoulder' : 'heather';
+            gh = gk === 'alpineMoss' ? 0.18 + varA * 0.08 : gk === 'juniper' ? 0.42 + varA * 0.28 : 0.34 + varA * 0.24;
+            gw = gk === 'alpineMoss' ? 1.10 + varA * 0.62 : 0.86 + varA * 0.54;
           } else if (
             sample.density > 0.48 &&
             effMoistTree >= 0.42 &&
@@ -2476,11 +2563,11 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             gk = varA > 0.70 ? 'coniferLitter' : varA > 0.42 ? 'heather' : 'blueberry';
             gh = gk === 'coniferLitter' ? 0.14 + varA * 0.08 : 0.32 + varA * 0.24;
             gw = gk === 'coniferLitter' ? 1.35 + varA * 0.75 : 0.74 + varA * 0.50;
-          } else if (treeZone === 'boreal' && varC > 0.66) {
-            // Visible moss cushions, needle/cone beds, bark debris, and fallen twigs around boreal trunks
-            gk = varA > 0.70 ? 'coniferLitter' : varA > 0.42 ? 'woodlandMoss' : varA > 0.20 ? 'deadBranch' : 'alpineMoss';
-            gh = gk === 'coniferLitter' ? 0.14 + varA * 0.08 : gk === 'woodlandMoss' ? 0.18 + varA * 0.10 : 0.24 + varA * 0.16;
-            gw = gk === 'coniferLitter' ? 1.38 + varA * 0.82 : gk === 'woodlandMoss' ? 1.12 + varA * 0.68 : 0.88 + varA * 0.62;
+          } else if (treeZone === 'boreal' && varC > (regFloor && regFloor.ericaceous > 1.3 ? 0.56 : 0.66)) {
+            // Visible moss cushions, needle/cone beds, bark debris, blueberry/heather, and fallen twigs around boreal trunks
+            gk = varA > 0.74 ? 'coniferLitter' : varA > 0.50 ? 'woodlandMoss' : varA > 0.34 && regFloor && regFloor.ericaceous > 1.3 ? 'blueberry' : varA > 0.18 ? 'deadBranch' : 'alpineMoss';
+            gh = gk === 'coniferLitter' ? 0.14 + varA * 0.08 : gk === 'woodlandMoss' ? 0.18 + varA * 0.10 : 0.26 + varA * 0.18;
+            gw = gk === 'coniferLitter' ? 1.38 + varA * 0.82 : gk === 'woodlandMoss' ? 1.12 + varA * 0.68 : 0.86 + varA * 0.58;
           } else if (treeZone === 'wetland' && varC > 0.32) {
             gk = varA > 0.66 ? 'sedge' : varA > 0.38 ? 'woodlandMoss' : varA > 0.18 ? 'reed' : 'broadGrass';
             gh = gk === 'reed' ? 1.05 + varA * 0.85 : gk === 'woodlandMoss' ? 0.18 + varA * 0.10 : 0.56 + varA * 0.44;

@@ -82,6 +82,12 @@ import {
   SPECIES_BAOBAB,
   SPECIES_CANOPY_TREE,
   SPECIES_JUNGLE_PALM,
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_REDCEDAR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
   type ForestSpeciesCode,
 } from './forestField';
 import { MAX_ACTIVE_GLADES, type SunnyGladeSite } from './sunnyGlade';
@@ -179,6 +185,18 @@ function speciesToBillboardRow(sp: ForestSpeciesCode): number {
       return 31;
     case SPECIES_JUNGLE_PALM:
       return 32;
+    case SPECIES_WESTERN_HEMLOCK:
+      return 33;
+    case SPECIES_DOUGLAS_FIR:
+      return 34;
+    case SPECIES_SITKA_SPRUCE:
+      return 35;
+    case SPECIES_WESTERN_REDCEDAR:
+      return 36;
+    case SPECIES_RED_ALDER:
+      return 37;
+    case SPECIES_SIBERIAN_SPRUCE:
+      return 38;
     default:
       return 0;
   }
@@ -339,7 +357,25 @@ interface BuiltBakedCell {
   junglePalms: Float32Array;
   junglePalmInfo: Float32Array;
   junglePalmSnow: Float32Array;
-  // Tier 2: single-atlas billboards (all 33 species x 3 variants in 1 draw call)
+  westernHemlocks: Float32Array;
+  westernHemlockInfo: Float32Array;
+  westernHemlockSnow: Float32Array;
+  douglasFirs: Float32Array;
+  douglasFirInfo: Float32Array;
+  douglasFirSnow: Float32Array;
+  sitkaSpruces: Float32Array;
+  sitkaSpruceInfo: Float32Array;
+  sitkaSpruceSnow: Float32Array;
+  westernRedcedars: Float32Array;
+  westernRedcedarInfo: Float32Array;
+  westernRedcedarSnow: Float32Array;
+  redAlders: Float32Array;
+  redAlderInfo: Float32Array;
+  redAlderSnow: Float32Array;
+  siberianSpruces: Float32Array;
+  siberianSpruceInfo: Float32Array;
+  siberianSpruceSnow: Float32Array;
+  // Tier 2: single-atlas billboards (all 39 species x 3 variants in 1 draw call)
   billboardMats: Float32Array;
   billboardInfo: Float32Array;
   billboardSnow: Float32Array;
@@ -851,7 +887,7 @@ function makeBakedTierMaterial(
                 if (uSnowEnabled > 0.5 && vSnowFrost > 0.02) {
                   vec4 snowTex = texture2D( map, vec2(vMapUv.x, vMapUv.y - 0.5) );
                   float bbRow = vTreeInfo.y;
-                  bool isDecRow = (bbRow > 0.5 && bbRow < 2.5) || (bbRow > 4.5 && bbRow < 6.5) || (bbRow > 13.5 && bbRow < 19.5);
+                  bool isDecRow = (bbRow > 0.5 && bbRow < 2.5) || (bbRow > 4.5 && bbRow < 6.5) || (bbRow > 13.5 && bbRow < 19.5) || (bbRow > 36.5 && bbRow < 37.5);
                   if (isDecRow) {
                     float swapB = worldDitherThreshold(vBakedWorldPos, 1.5);
                     float leafKeep = 1.0 - smoothstep(0.18, 0.72, vSnowFrost);
@@ -1126,8 +1162,14 @@ export class BakedTreeRenderer {
   private t1Baobabs: MatrixBucket;
   private t1CanopyTrees: MatrixBucket;
   private t1JunglePalms: MatrixBucket;
+  private t1WesternHemlocks: MatrixBucket;
+  private t1DouglasFirs: MatrixBucket;
+  private t1SitkaSpruces: MatrixBucket;
+  private t1WesternRedcedars: MatrixBucket;
+  private t1RedAlders: MatrixBucket;
+  private t1SiberianSpruces: MatrixBucket;
 
-  // Tier 2 single atlas bucket (all 33 species x 3 variants in 1 draw call)
+  // Tier 2 single atlas bucket (all 39 species x 3 variants in 1 draw call)
   private t2Billboards: MatrixBucket;
 
   // Tier 3 single atlas bucket (all 16 m uneven-ridgeline block impostors in 1 draw call)
@@ -1206,6 +1248,12 @@ export class BakedTreeRenderer {
     const baobabMat = makeBakedTierMaterial(foliage.baobab, this.uniforms, 'full', 0.014, foliage.baobabSnow, false, 4.2, 0.66);
     const canopyTreeMat = makeBakedTierMaterial(foliage.canopyTree, this.uniforms, 'full', 0.028, foliage.canopyTreeSnow, false);
     const junglePalmMat = makeBakedTierMaterial(foliage.junglePalm, this.uniforms, 'full', 0.036, foliage.junglePalmSnow, false);
+    const westernHemlockMat = makeBakedTierMaterial(foliage.westernHemlock, this.uniforms, 'full', 0.024, foliage.westernHemlockSnow, false);
+    const douglasFirMat = makeBakedTierMaterial(foliage.douglasFir, this.uniforms, 'full', 0.020, foliage.douglasFirSnow, false);
+    const sitkaSpruceMat = makeBakedTierMaterial(foliage.sitkaSpruce, this.uniforms, 'full', 0.022, foliage.sitkaSpruceSnow, false);
+    const westernRedcedarMat = makeBakedTierMaterial(foliage.westernRedcedar, this.uniforms, 'full', 0.018, foliage.westernRedcedarSnow, false);
+    const redAlderMat = makeBakedTierMaterial(foliage.redAlder, this.uniforms, 'full', 0.036, foliage.redAlderBare, true);
+    const siberianSpruceMat = makeBakedTierMaterial(foliage.siberianSpruce, this.uniforms, 'full', 0.020, foliage.siberianSpruceSnow, false);
 
     const bbAtlasMat = makeBakedTierMaterial(foliage.billboardAtlas, this.uniforms, 'billboard', 0.0);
     const impAtlasMat = makeBakedTierMaterial(foliage.impostorAtlas, this.uniforms, 'impostor', 0.0);
@@ -1247,6 +1295,12 @@ export class BakedTreeRenderer {
     const baobabDepth = makeBakedCrownDepthMaterial(foliage.baobab, this.uniforms, 0.014);
     const canopyTreeDepth = makeBakedCrownDepthMaterial(foliage.canopyTree, this.uniforms, 0.028);
     const junglePalmDepth = makeBakedCrownDepthMaterial(foliage.junglePalm, this.uniforms, 0.036);
+    const westernHemlockDepth = makeBakedCrownDepthMaterial(foliage.westernHemlock, this.uniforms, 0.024);
+    const douglasFirDepth = makeBakedCrownDepthMaterial(foliage.douglasFir, this.uniforms, 0.020);
+    const sitkaSpruceDepth = makeBakedCrownDepthMaterial(foliage.sitkaSpruce, this.uniforms, 0.022);
+    const westernRedcedarDepth = makeBakedCrownDepthMaterial(foliage.westernRedcedar, this.uniforms, 0.018);
+    const redAlderDepth = makeBakedCrownDepthMaterial(foliage.redAlder, this.uniforms, 0.036);
+    const siberianSpruceDepth = makeBakedCrownDepthMaterial(foliage.siberianSpruce, this.uniforms, 0.020);
 
     this.mats.push(
       coniferMat, broadMat, birchMat, dwarfMat, pineMat, willowMat, autumnMat, deadMat,
@@ -1256,6 +1310,7 @@ export class BakedTreeRenderer {
       oliveTreeMat, orangeTreeMat, datePalmMat, fanPalmMat,
       acaciaMat, whistlingThornMat, candelabraMat, sausageMat, feverMat,
       baobabMat, canopyTreeMat, junglePalmMat,
+      westernHemlockMat, douglasFirMat, sitkaSpruceMat, westernRedcedarMat, redAlderMat, siberianSpruceMat,
       bbAtlasMat, impAtlasMat,
     );
     this.depthMats.push(
@@ -1266,6 +1321,7 @@ export class BakedTreeRenderer {
       oliveTreeDepth, orangeTreeDepth, datePalmDepth, fanPalmDepth,
       acaciaDepth, whistlingThornDepth, candelabraDepth, sausageDepth, feverDepth,
       baobabDepth, canopyTreeDepth, junglePalmDepth,
+      westernHemlockDepth, douglasFirDepth, sitkaSpruceDepth, westernRedcedarDepth, redAlderDepth, siberianSpruceDepth,
     );
 
     this.t1Conifers = this.createBucket(this.cardGeo, coniferMat, 4096, true, false, true, true, true, coniferDepth);
@@ -1305,6 +1361,12 @@ export class BakedTreeRenderer {
     this.t1Baobabs = this.createBucket(this.cardGeo, baobabMat, 256, true, false, true, true, true, baobabDepth);
     this.t1CanopyTrees = this.createBucket(this.cardGeo, canopyTreeMat, 1536, true, false, true, true, true, canopyTreeDepth);
     this.t1JunglePalms = this.createBucket(this.cardGeo, junglePalmMat, 1024, true, false, true, true, true, junglePalmDepth);
+    this.t1WesternHemlocks = this.createBucket(this.cardGeo, westernHemlockMat, 1536, true, false, true, true, true, westernHemlockDepth);
+    this.t1DouglasFirs = this.createBucket(this.cardGeo, douglasFirMat, 1536, true, false, true, true, true, douglasFirDepth);
+    this.t1SitkaSpruces = this.createBucket(this.cardGeo, sitkaSpruceMat, 1024, true, false, true, true, true, sitkaSpruceDepth);
+    this.t1WesternRedcedars = this.createBucket(this.cardGeo, westernRedcedarMat, 1024, true, false, true, true, true, westernRedcedarDepth);
+    this.t1RedAlders = this.createBucket(this.cardGeo, redAlderMat, 512, true, false, true, true, true, redAlderDepth);
+    this.t1SiberianSpruces = this.createBucket(this.cardGeo, siberianSpruceMat, 1024, true, false, true, true, true, siberianSpruceDepth);
 
     this.t2Billboards = this.createBucket(this.billboardGeo, bbAtlasMat, 24576, true, false, true, false, false);
     this.t3Impostors = this.createBucket(this.billboardGeo, impAtlasMat, 24576, true, true, true, false, false);
@@ -1782,6 +1844,24 @@ export class BakedTreeRenderer {
     const junglePalms: number[] = [];
     const junglePalmInfo: number[] = [];
     const junglePalmSnow: number[] = [];
+    const westernHemlocks: number[] = [];
+    const westernHemlockInfo: number[] = [];
+    const westernHemlockSnow: number[] = [];
+    const douglasFirs: number[] = [];
+    const douglasFirInfo: number[] = [];
+    const douglasFirSnow: number[] = [];
+    const sitkaSpruces: number[] = [];
+    const sitkaSpruceInfo: number[] = [];
+    const sitkaSpruceSnow: number[] = [];
+    const westernRedcedars: number[] = [];
+    const westernRedcedarInfo: number[] = [];
+    const westernRedcedarSnow: number[] = [];
+    const redAlders: number[] = [];
+    const redAlderInfo: number[] = [];
+    const redAlderSnow: number[] = [];
+    const siberianSpruces: number[] = [];
+    const siberianSpruceInfo: number[] = [];
+    const siberianSpruceSnow: number[] = [];
 
     const bbMats: number[] = [];
     const bbInfo: number[] = [];
@@ -2029,6 +2109,36 @@ export class BakedTreeRenderer {
           targetInfo = junglePalmInfo;
           targetSnow = junglePalmSnow;
           break;
+        case SPECIES_WESTERN_HEMLOCK:
+          targetMats = westernHemlocks;
+          targetInfo = westernHemlockInfo;
+          targetSnow = westernHemlockSnow;
+          break;
+        case SPECIES_DOUGLAS_FIR:
+          targetMats = douglasFirs;
+          targetInfo = douglasFirInfo;
+          targetSnow = douglasFirSnow;
+          break;
+        case SPECIES_SITKA_SPRUCE:
+          targetMats = sitkaSpruces;
+          targetInfo = sitkaSpruceInfo;
+          targetSnow = sitkaSpruceSnow;
+          break;
+        case SPECIES_WESTERN_REDCEDAR:
+          targetMats = westernRedcedars;
+          targetInfo = westernRedcedarInfo;
+          targetSnow = westernRedcedarSnow;
+          break;
+        case SPECIES_RED_ALDER:
+          targetMats = redAlders;
+          targetInfo = redAlderInfo;
+          targetSnow = redAlderSnow;
+          break;
+        case SPECIES_SIBERIAN_SPRUCE:
+          targetMats = siberianSpruces;
+          targetInfo = siberianSpruceInfo;
+          targetSnow = siberianSpruceSnow;
+          break;
         default:
           targetMats = dwarves;
           targetInfo = dwarfInfo;
@@ -2241,6 +2351,24 @@ export class BakedTreeRenderer {
       junglePalms: new Float32Array(junglePalms),
       junglePalmInfo: new Float32Array(junglePalmInfo),
       junglePalmSnow: new Float32Array(junglePalmSnow),
+      westernHemlocks: new Float32Array(westernHemlocks),
+      westernHemlockInfo: new Float32Array(westernHemlockInfo),
+      westernHemlockSnow: new Float32Array(westernHemlockSnow),
+      douglasFirs: new Float32Array(douglasFirs),
+      douglasFirInfo: new Float32Array(douglasFirInfo),
+      douglasFirSnow: new Float32Array(douglasFirSnow),
+      sitkaSpruces: new Float32Array(sitkaSpruces),
+      sitkaSpruceInfo: new Float32Array(sitkaSpruceInfo),
+      sitkaSpruceSnow: new Float32Array(sitkaSpruceSnow),
+      westernRedcedars: new Float32Array(westernRedcedars),
+      westernRedcedarInfo: new Float32Array(westernRedcedarInfo),
+      westernRedcedarSnow: new Float32Array(westernRedcedarSnow),
+      redAlders: new Float32Array(redAlders),
+      redAlderInfo: new Float32Array(redAlderInfo),
+      redAlderSnow: new Float32Array(redAlderSnow),
+      siberianSpruces: new Float32Array(siberianSpruces),
+      siberianSpruceInfo: new Float32Array(siberianSpruceInfo),
+      siberianSpruceSnow: new Float32Array(siberianSpruceSnow),
       billboardMats: new Float32Array(bbMats),
       billboardInfo: new Float32Array(bbInfo),
       billboardSnow: new Float32Array(bbSnow),
@@ -2446,6 +2574,12 @@ export class BakedTreeRenderer {
     this.resetBucket(this.t1Baobabs);
     this.resetBucket(this.t1CanopyTrees);
     this.resetBucket(this.t1JunglePalms);
+    this.resetBucket(this.t1WesternHemlocks);
+    this.resetBucket(this.t1DouglasFirs);
+    this.resetBucket(this.t1SitkaSpruces);
+    this.resetBucket(this.t1WesternRedcedars);
+    this.resetBucket(this.t1RedAlders);
+    this.resetBucket(this.t1SiberianSpruces);
     this.resetBucket(this.t2Billboards);
     this.resetBucket(this.t3Impostors);
 
@@ -2494,6 +2628,12 @@ export class BakedTreeRenderer {
         this.appendBucketData(this.t1Baobabs, c.baobabs, c.baobabInfo, undefined, undefined, c.baobabSnow);
         this.appendBucketData(this.t1CanopyTrees, c.canopyTrees, c.canopyTreeInfo, undefined, undefined, c.canopyTreeSnow);
         this.appendBucketData(this.t1JunglePalms, c.junglePalms, c.junglePalmInfo, undefined, undefined, c.junglePalmSnow);
+        this.appendBucketData(this.t1WesternHemlocks, c.westernHemlocks, c.westernHemlockInfo, undefined, undefined, c.westernHemlockSnow);
+        this.appendBucketData(this.t1DouglasFirs, c.douglasFirs, c.douglasFirInfo, undefined, undefined, c.douglasFirSnow);
+        this.appendBucketData(this.t1SitkaSpruces, c.sitkaSpruces, c.sitkaSpruceInfo, undefined, undefined, c.sitkaSpruceSnow);
+        this.appendBucketData(this.t1WesternRedcedars, c.westernRedcedars, c.westernRedcedarInfo, undefined, undefined, c.westernRedcedarSnow);
+        this.appendBucketData(this.t1RedAlders, c.redAlders, c.redAlderInfo, undefined, undefined, c.redAlderSnow);
+        this.appendBucketData(this.t1SiberianSpruces, c.siberianSpruces, c.siberianSpruceInfo, undefined, undefined, c.siberianSpruceSnow);
         fullTrees += c.treeCount;
       }
       if (wantT2) {
@@ -2550,6 +2690,12 @@ export class BakedTreeRenderer {
     this.finalizeBucket(this.t1Baobabs);
     this.finalizeBucket(this.t1CanopyTrees);
     this.finalizeBucket(this.t1JunglePalms);
+    this.finalizeBucket(this.t1WesternHemlocks);
+    this.finalizeBucket(this.t1DouglasFirs);
+    this.finalizeBucket(this.t1SitkaSpruces);
+    this.finalizeBucket(this.t1WesternRedcedars);
+    this.finalizeBucket(this.t1RedAlders);
+    this.finalizeBucket(this.t1SiberianSpruces);
     this.finalizeBucket(this.t2Billboards);
     this.finalizeBucket(this.t3Impostors);
 
@@ -2736,6 +2882,8 @@ export class BakedTreeRenderer {
       this.t1OliveTrees, this.t1OrangeTrees, this.t1DatePalms, this.t1FanPalms,
       this.t1Acacias, this.t1WhistlingThorns, this.t1CandelabraEuphorbias, this.t1SausageTrees, this.t1FeverTrees,
       this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
+      this.t1WesternHemlocks, this.t1DouglasFirs, this.t1SitkaSpruces,
+      this.t1WesternRedcedars, this.t1RedAlders, this.t1SiberianSpruces,
       this.t2Billboards, this.t3Impostors,
     ];
     for (const b of buckets) {
@@ -2758,6 +2906,8 @@ export class BakedTreeRenderer {
       this.t1OliveTrees, this.t1OrangeTrees, this.t1DatePalms, this.t1FanPalms,
       this.t1Acacias, this.t1WhistlingThorns, this.t1CandelabraEuphorbias, this.t1SausageTrees, this.t1FeverTrees,
       this.t1Baobabs, this.t1CanopyTrees, this.t1JunglePalms,
+      this.t1WesternHemlocks, this.t1DouglasFirs, this.t1SitkaSpruces,
+      this.t1WesternRedcedars, this.t1RedAlders, this.t1SiberianSpruces,
       this.t2Billboards, this.t3Impostors,
     ];
     for (const b of buckets) {

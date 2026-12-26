@@ -1,17 +1,14 @@
 /**
  * World-anchored 3D PS1 cloud system:
- * - Stage 1: world-anchored drift, altitude bands 0.2–10 km above local ground.
- * - Stage 2: stratus, stratocumulus, fair-weather cumulus, towering cauliflower
- *   cumulus, altocumulus, cirrus streaks, cumulonimbus anvil stacks with
- *   irregular placement, slow grow/morph/dissolve lifecycle, and
- *   season/weather/time regimes (including clear-sky days).
- * - Stage 3: quantized PS1 lit/shaded/base bands driven by sun/moon direction
- *   (noon white/blue-grey, golden hour gold/orange, sunset pink/purple/peach,
- *   blue hour violet, night dim blue-grey + silver moon rims), backlit glow,
- *   cheap radial sun-ray shafts, and clean occlusion of stars/moon behind clouds.
- * - Stage 4: close-range Bayer near-fade (no hard clipping), drifting wisp
- *   sprites when flying into/through clouds, whiteout tint output, and a
- *   world-anchored rolling "sea of clouds" deck when flying high above.
+ * - Stage 1: world-anchored drift, altitude bands 0.2–10 km above local ground (36 km domain).
+ * - Stage 2: stratus, stratocumulus bars, fair-weather cumulus, towering cauliflower
+ *   cumulus, altocumulus mackerel ripples, 3D & sheet cirrus streaks, cumulonimbus
+ *   anvil stacks with 16-tile puff atlas & 4-tile impostor silhouettes.
+ * - Stage 3: quantized PS1 lit/shaded/base/underlit bands reacting dramatically to
+ *   each sunrise & sunset archetype (fiery under-lighting, dark twilight tops,
+ *   high-altitude crimson/gold glow, backlit rims, radial sun-ray shafts).
+ * - Stage 4: close-range Bayer near-fade, rolling sea-of-clouds deck, 4.2 km
+ *   mackerel altocumulus layer, and dual 6.8/8.8 km multi-channel cirrus layers.
  */
 
 import * as THREE from 'three';
@@ -51,6 +48,7 @@ import {
   buildStratocumulusDeckTex,
   buildTileableCloudNoiseTex,
 } from './cloudTextures';
+import type { TwilightAtmosphereState } from './twilightProfiles';
 
 export const CLOUD_SHADOW_WORLD_SCALE = 0.00024;
 
@@ -69,7 +67,7 @@ attribute vec3 aAnchorBase;    // unwrapped world anchor (x, baseY + baseElev, z
 attribute vec3 aLocalOffset;   // puff center relative to cloud center (life-scaled)
 attribute vec3 aMassExtent;    // cloud half-widths (rx, height, rz) for unified mass lighting
 attribute vec3 aPuffMeta;      // x: base radius, y: aspectY, z: base rotation (rad)
-attribute vec4 aPuffAnim;      // x: tile index (0..3), y: morph phase, z: lodRank (0..1), w: overlapRank (0..1)
+attribute vec4 aPuffAnim;      // x: tile index (0..15), y: morph phase, z: lodRank (0..1), w: overlapRank (0..1)
 attribute vec2 aCloudMeta;     // x: windFactor, y: lifeScale
 
 uniform vec3 uCamPos;
@@ -86,9 +84,9 @@ varying vec3 vMassNormal;
 varying float vMassHeight01;
 varying vec3 vWorldPos;
 varying float vFadeKeep;
+varying float vAltNorm;
 
 void main() {
-  // Wrap cloud anchor seamlessly on GPU so wind drift costs ZERO CPU buffer uploads
   vec2 drifted = aAnchorBase.xz + uWindOffset * aCloudMeta.x;
   vec2 wrappedXZ = mod(mod(drifted + uHalfDomain, uDomain) + uDomain, uDomain) - uHalfDomain;
   vec3 anchorWorld = vec3(wrappedXZ.x, aAnchorBase.y, wrappedXZ.y);
@@ -98,11 +96,9 @@ void main() {
   float distSq = dot(toCamVec, toCamVec);
   float distXZ = length(toCamVec.xz);
 
-  // Distance thinning: drop secondary puffs smoothly with distance and Cloud Quality
   float distFrac = clamp(distXZ / max(1.0, uNearEnd), 0.0, 1.0);
-  float keepCut = uKeepRatio * mix(1.0, 0.44, distFrac);
-  float lodKeep = 1.0 - smoothstep(keepCut, keepCut + 0.18, aPuffAnim.z);
-  // Complementary dither fade out into distant impostor band
+  float keepCut = uKeepRatio * mix(1.0, 0.78, distFrac);
+  float lodKeep = 1.0 - smoothstep(keepCut, keepCut + 0.16, aPuffAnim.z);
   float impFade = 1.0 - smoothstep(uImpostorStart, uNearEnd, distXZ);
 
   float lifeVis = clamp(aCloudMeta.y, 0.0, 1.0);
@@ -113,14 +109,13 @@ void main() {
     vMassHeight01 = 0.5;
     vWorldPos = puffCenter;
     vFadeKeep = 0.0;
+    vAltNorm = 0.0;
     return;
   }
 
   float dist3D = sqrt(max(0.0001, distSq));
-  // Overlap cap when camera flies inside or very close to the cloud (protects fillrate)
   float insideNear = 1.0 - smoothstep(85.0, 280.0, dist3D);
   float overlapKeep = mix(1.0, step(aPuffAnim.w, 0.42), insideNear);
-  // Close-camera dither fade (prevents blinding flat planes when inside a cloud)
   float closeFade = smoothstep(60.0, 155.0, dist3D);
 
   float keep = lodKeep * overlapKeep * closeFade * impFade * lifeVis;
@@ -132,25 +127,25 @@ void main() {
     vMassNormal = vec3(0.0, 1.0, 0.0);
     vMassHeight01 = 0.5;
     vWorldPos = puffCenter;
+    vAltNorm = 0.0;
     return;
   }
 
-  // Slow organic morphing, gentle drift, and subtle rotation
   float phase = aPuffAnim.y;
   float ang = uTime * 0.16 + phase * 6.2831853;
   float s = sin(ang);
   float c = cos(ang);
-  float breathe = 1.0 + s * 0.06;
-  puffCenter += vec3(s * 11.0, c * 5.0, (s - c) * 7.5);
+  float breathe = 1.0 + s * 0.04;
+  puffCenter += vec3(s * 6.0, c * 2.5, (s - c) * 4.0);
 
-  float rot = aPuffMeta.z + c * 0.12;
+  float rot = aPuffMeta.z + c * 0.04;
   float cs = cos(rot);
   float sn = sin(rot);
   vec2 localQ = vec2(position.x * cs - position.y * sn, position.x * sn + position.y * cs);
-  float sizeX = aPuffMeta.x * breathe;
-  float sizeY = aPuffMeta.x * aPuffMeta.y * breathe;
+  float lodGrow = 1.0 + distFrac * 0.18;
+  float sizeX = aPuffMeta.x * breathe * lodGrow;
+  float sizeY = aPuffMeta.x * aPuffMeta.y * breathe * lodGrow;
 
-  // Spherical camera-facing billboard (works from above, below, or inside — no flat cards)
   vec3 toCam = toCamVec / dist3D;
   vec3 refUp = abs(toCam.y) > 0.94 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
   vec3 right = normalize(cross(refUp, toCam));
@@ -158,8 +153,8 @@ void main() {
 
   vec3 worldPos = puffCenter + right * (localQ.x * sizeX) + up * (localQ.y * sizeY);
   vWorldPos = worldPos;
+  vAltNorm = smoothstep(2000.0, 6200.0, aAnchorBase.y);
 
-  // Light the cloud as ONE unified mass using the smooth ellipsoid normal of the whole cluster
   vec3 normPos = vec3(
     aLocalOffset.x / max(1.0, aMassExtent.x),
     (aLocalOffset.y - aMassExtent.y * 0.42) / max(1.0, aMassExtent.y * 0.62),
@@ -169,12 +164,12 @@ void main() {
   vMassHeight01 = clamp(approxY / max(1.0, aMassExtent.y), 0.0, 1.0);
   vMassNormal = normalize(normPos + vec3(0.0, (worldPos.y - puffCenter.y) / max(1.0, aMassExtent.y) * 0.55, 0.0));
 
-  // Map quad UV (0..1) into one of the 4 atlas tiles (2x2) with safe inset
+  // Map quad UV (0..1) into one of the 16 atlas tiles (4x4) with safe inset
   float tileIdx = floor(aPuffAnim.x + 0.5);
-  float tx = mod(tileIdx, 2.0);
-  float ty = floor(tileIdx * 0.5);
-  vec2 tileOrigin = vec2(tx, ty) * 0.5;
-  vAtlasUv = tileOrigin + (uv * 0.49 + 0.005);
+  float tx = mod(tileIdx, 4.0);
+  float ty = floor(tileIdx * 0.25);
+  vec2 tileOrigin = vec2(tx, ty) * 0.25;
+  vAtlasUv = tileOrigin + (uv * 0.242 + 0.004);
 
   gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
 }
@@ -183,12 +178,18 @@ void main() {
 const PUFF_FRAG = /* glsl */ `
 precision highp float;
 uniform sampler2D uPuffAtlas;
-uniform vec3 uKeyDir; // pre-normalized on CPU
+uniform vec3 uKeyDir;
 uniform vec3 uLitColor;
 uniform vec3 uShadowColor;
 uniform vec3 uBaseColor;
 uniform vec3 uRimColor;
+uniform vec3 uUnderlitColor;
+uniform vec3 uTopShadowColor;
+uniform vec3 uHighLitColor;
+uniform vec3 uHighShadowColor;
 uniform float uRimStrength;
+uniform float uUnderlightStrength;
+uniform float uTwilightFactor;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
 uniform float uHalfDomain;
@@ -203,6 +204,7 @@ varying vec3 vMassNormal;
 varying float vMassHeight01;
 varying vec3 vWorldPos;
 varying float vFadeKeep;
+varying float vAltNorm;
 ${BAYER4_GLSL}
 
 void main() {
@@ -211,43 +213,59 @@ void main() {
   vec4 tex = texture2D(uPuffAtlas, vAtlasUv);
   if (tex.r < 0.03) discard;
 
-  // Screen-pixel-aligned branchless Bayer 4x4 ordered dither (no sparkling/crawling)
   float b = bayer4(gl_FragCoord.xy);
   float rimDom = max(abs(vWorldPos.x), abs(vWorldPos.z)) / max(1.0, uHalfDomain);
   float domFade = 1.0 - smoothstep(0.84, 0.99, rimDom);
   float density = tex.r * vFadeKeep * domFade;
 
-  // Ordered Bayer cutout: solid dense middle -> scattered PS1 dots at edges -> 0 outside
-  if ((density + b * 0.48) < 0.34) discard;
+  if ((density + b * 0.34) < 0.24) discard;
 
   vec3 n = normalize(vMassNormal);
   vec3 toCamVec = uCamPos - vWorldPos;
   float dist3D = length(toCamVec);
   vec3 vDir = dist3D > 0.001 ? toCamVec / dist3D : vec3(0.0, 1.0, 0.0);
+  vec3 kDir = normalize(uKeyDir);
 
-  // One-mass shading: bright sun side, cool shaded side, darker flat underside (deepened under overcast)
-  float ndotl = dot(n, uKeyDir) * 0.5 + 0.5;
+  // Sun-sector directional warmth so clouds toward the rising/setting sun blaze brighter
+  float sunSector = max(dot(-vDir, kDir), 0.0);
+  float sunAzimuthMix = smoothstep(0.15, 0.92, sunSector) * uTwilightFactor;
+
+  float ndotl = dot(n, kDir) * 0.5 + 0.5;
   float rawShade = clamp(ndotl * 0.52 + vMassHeight01 * 0.48, 0.0, 1.0) * tex.g;
   rawShade *= mix(1.0, 0.72 + vMassHeight01 * 0.28, uOvercastAmt);
   float shade = floor(clamp(rawShade + b * 0.14, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
 
-  vec3 col = mix(uBaseColor, uShadowColor, smoothstep(0.0, 0.46, shade));
-  col = mix(col, uLitColor, smoothstep(0.42, 0.92, shade));
+  vec3 effLit = mix(uLitColor, uHighLitColor, vAltNorm * 0.85);
+  vec3 effShadow = mix(uShadowColor, uHighShadowColor, vAltNorm * 0.75);
 
-  // Soft backlit silver/gold glow focused toward the active sun/moon side (not washing out the whole sky)
-  float bs1 = max(dot(-vDir, uKeyDir), 0.0);
-  float bs2 = bs1 * bs1;
-  float crownMask = smoothstep(0.28, 0.92, vMassHeight01) * smoothstep(0.18, 0.88, ndotl);
-  float rimAmt = clamp(crownMask * (0.08 + bs2 * bs2 * 0.92) * uRimStrength, 0.0, 0.72);
-  rimAmt = floor(clamp(rimAmt + b * 0.10, 0.0, 1.0) * 3.0 + 0.5) * 0.3333;
-  col = mix(col, uRimColor, rimAmt * 0.62);
+  vec3 col = mix(uBaseColor, effShadow, smoothstep(0.0, 0.46, shade));
+  col = mix(col, effLit, smoothstep(0.42, 0.92, shade));
 
-  // Distant stormcloud bank (dark slate anvil tint far away toward thunder)
+  // Dramatic twilight reaction: low sun lights cloud bellies/flanks from below while upper backs go moody violet/indigo
+  if (uUnderlightStrength > 0.01) {
+    float bellyMask = (1.0 - smoothstep(0.10, 0.78, vMassHeight01)) * (0.35 + 0.65 * ndotl);
+    float underAmt = bellyMask * uUnderlightStrength * (0.45 + 0.55 * sunSector);
+    float underStep = floor(clamp(underAmt + b * 0.12, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
+    col = mix(col, uUnderlitColor, underStep * 0.85);
+
+    float darkTopMask = smoothstep(0.45, 0.95, vMassHeight01) * (1.0 - ndotl) * uUnderlightStrength;
+    float topStep = floor(clamp(darkTopMask + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    col = mix(col, uTopShadowColor, topStep * 0.62 * (1.0 - vAltNorm * 0.7));
+  }
+
+  // Forward-scattering backlit silver/gold/scarlet rim
+  float bs2 = sunSector * sunSector;
+  float crownMask = mix(smoothstep(0.24, 0.92, vMassHeight01), 1.0, uUnderlightStrength * 0.55) * smoothstep(0.14, 0.88, ndotl);
+  float rimAmt = clamp(crownMask * (0.08 + bs2 * bs2 * 0.94 + sunAzimuthMix * 0.28) * uRimStrength, 0.0, 0.82);
+  rimAmt = floor(clamp(rimAmt + b * 0.10, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
+  col = mix(col, uRimColor, rimAmt * 0.72);
+
+  // Distant stormcloud bank
   vec2 toWorldXZ = vWorldPos.xz - uCamPos.xz;
   float distXZ = length(toWorldXZ);
   float dirDot = distXZ > 1.0 ? dot(toWorldXZ / distXZ, uDistantStormDir) : 0.0;
   float bankDir = smoothstep(0.10, 0.78, dirDot);
-  float bankDist = smoothstep(3200.0, 12500.0, distXZ);
+  float bankDist = smoothstep(3200.0, 13500.0, distXZ);
   float bankMask = bankDir * bankDist * uDistantStormAmt;
   if (bankMask > 0.01) {
     float bStep = floor(clamp(bankMask + b * 0.14, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
@@ -255,7 +273,6 @@ void main() {
     col = mix(col, stormBankCol, bStep * 0.86);
   }
 
-  // Lightning flash inside distant anvil bank or across overhead storm cloud bellies
   if (uCloudFlash > 0.01) {
     float belly = 1.0 - smoothstep(0.18, 0.86, vMassHeight01);
     float fMask = uLightningIsDistant > 0.5
@@ -265,8 +282,7 @@ void main() {
     col = mix(col, vec3(0.76, 0.84, 1.0), fAmt * (uLightningIsDistant > 0.5 ? 0.58 : 0.48));
   }
 
-  // Match distant horizon fog color smoothly
-  float hFog = smoothstep(5500.0, 18500.0, dist3D);
+  float hFog = smoothstep(6500.0, 21000.0, dist3D);
   col = mix(col, uFogColor, hFog * (0.58 - bankMask * 0.22));
 
   gl_FragColor = vec4(col, 1.0);
@@ -275,13 +291,18 @@ void main() {
 
 const IMPOSTOR_VERT = /* glsl */ `
 attribute float aShadeBias;
+attribute float aTileIdx;
 varying vec3 vWorldPos;
-varying vec2 vUv;
+varying vec2 vAtlasUv;
 varying float vShadeBias;
+varying float vRawY;
 
 void main() {
-  vUv = uv;
   vShadeBias = aShadeBias;
+  vRawY = uv.y;
+  float tx = mod(floor(aTileIdx + 0.5), 2.0);
+  float ty = floor(floor(aTileIdx + 0.5) * 0.5);
+  vAtlasUv = vec2(tx, ty) * 0.5 + (uv * 0.49 + 0.005);
   vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
   gl_Position = projectionMatrix * viewMatrix * wp;
@@ -296,7 +317,11 @@ uniform vec3 uLitColor;
 uniform vec3 uShadowColor;
 uniform vec3 uBaseColor;
 uniform vec3 uRimColor;
+uniform vec3 uUnderlitColor;
+uniform vec3 uTopShadowColor;
 uniform float uRimStrength;
+uniform float uUnderlightStrength;
+uniform float uTwilightFactor;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
 uniform float uImpostorStart;
@@ -309,8 +334,9 @@ uniform float uCloudFlash;
 uniform float uLightningIsDistant;
 uniform float uOvercastAmt;
 varying vec3 vWorldPos;
-varying vec2 vUv;
+varying vec2 vAtlasUv;
 varying float vShadeBias;
+varying float vRawY;
 ${BAYER4_GLSL}
 
 void main() {
@@ -318,7 +344,6 @@ void main() {
   vec3 toCam = uCamPos - vWorldPos;
   float dist3D = length(toCam);
   float distXZ = length(toCam.xz);
-  // Complementary Bayer dither in where 3D puffs fade out
   float inFade = smoothstep(uImpostorStart, uNearEnd, distXZ);
   float outFade = 1.0 - smoothstep(uImpostorEnd * 0.75, uImpostorEnd, distXZ);
   float rimDom = max(abs(vWorldPos.x), abs(vWorldPos.z)) / max(1.0, uHalfDomain);
@@ -326,7 +351,7 @@ void main() {
   float vis = inFade * outFade * edgeFade;
   if (vis < 0.02 || (b + 0.5) > vis) discard;
 
-  vec4 tex = texture2D(uImpostorTex, vUv);
+  vec4 tex = texture2D(uImpostorTex, vAtlasUv);
   if (tex.a < 0.5) discard;
 
   float rawImp = tex.r + vShadeBias + b * 0.12;
@@ -336,17 +361,27 @@ void main() {
   vec3 col = mix(uBaseColor, uShadowColor, smoothstep(0.0, 0.45, shade));
   col = mix(col, uLitColor, smoothstep(0.42, 0.92, shade));
 
-  // Backlit rim glow on upper-edge pixels baked in green channel
   vec3 vDir = dist3D > 0.001 ? toCam / dist3D : vec3(0.0, 1.0, 0.0);
-  float fwdScatter = pow(max(dot(-vDir, normalize(uKeyDir)), 0.0), 5.0);
-  float rim = tex.g * uRimStrength * (0.08 + fwdScatter * 0.96);
-  col = mix(col, uRimColor, clamp(rim * 0.7, 0.0, 0.7));
+  vec3 kDir = normalize(uKeyDir);
+  float fwdScatter = max(dot(-vDir, kDir), 0.0);
 
-  // Distant brooding stormcloud bank in the thunder direction (authentic PS1 Bayer stepped darkening)
+  if (uUnderlightStrength > 0.01) {
+    float belly = 1.0 - smoothstep(0.15, 0.75, vRawY);
+    float underAmt = belly * uUnderlightStrength * (0.4 + 0.6 * fwdScatter);
+    float underStep = floor(clamp(underAmt + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+    col = mix(col, uUnderlitColor, underStep * 0.80);
+
+    float topMask = smoothstep(0.55, 0.96, vRawY) * (1.0 - fwdScatter * 0.65) * uUnderlightStrength;
+    col = mix(col, uTopShadowColor, clamp(topMask * 0.58, 0.0, 0.58));
+  }
+
+  float rim = tex.g * uRimStrength * (0.08 + pow(fwdScatter, 4.0) * 0.96 + fwdScatter * uTwilightFactor * 0.30);
+  col = mix(col, uRimColor, clamp(rim * 0.75, 0.0, 0.75));
+
   vec2 toWorldXZ = vWorldPos.xz - uCamPos.xz;
   float dirDot = distXZ > 1.0 ? dot(toWorldXZ / distXZ, uDistantStormDir) : 0.0;
   float bankDir = smoothstep(0.08, 0.76, dirDot);
-  float bankDist = smoothstep(3200.0, 12500.0, distXZ);
+  float bankDist = smoothstep(3200.0, 13500.0, distXZ);
   float bankMask = bankDir * bankDist * uDistantStormAmt;
   if (bankMask > 0.01) {
     float bStep = floor(clamp(bankMask + b * 0.14, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
@@ -360,8 +395,8 @@ void main() {
     col = mix(col, vec3(0.76, 0.84, 1.0), fAmt * (uLightningIsDistant > 0.5 ? 0.62 : 0.45));
   }
 
-  float hFog = smoothstep(7500.0, 23000.0, dist3D);
-  col = mix(col, uFogColor, hFog * (0.68 - bankMask * 0.24));
+  float hFog = smoothstep(8500.0, 25000.0, dist3D);
+  col = mix(col, uFogColor, hFog * (0.64 - bankMask * 0.24));
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -382,11 +417,13 @@ uniform sampler2D uCirrusTex;
 uniform vec2 uWindOffset;
 uniform float uScale;
 uniform float uCoverage;
+uniform vec3 uChannelWeights; // x: sweeping mare's-tails, y: mackerel ripples, z: lenticular bands
 uniform vec3 uKeyDir;
 uniform vec3 uLitColor;
 uniform vec3 uShadowColor;
 uniform vec3 uRimColor;
 uniform float uRimStrength;
+uniform float uTwilightFactor;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
 uniform float uOpacity;
@@ -394,32 +431,42 @@ varying vec3 vWorldPos;
 ${BAYER4_GLSL}
 
 void main() {
+  if (uOpacity < 0.01) discard;
   float b = bayer4(gl_FragCoord.xy);
-  // Sample strictly from world XZ + wind offset so cirrus stays anchored in world space
   vec2 uv = vWorldPos.xz * uScale + uWindOffset;
-  float d = texture2D(uCirrusTex, uv).r;
-  float thresh = mix(0.76, 0.32, clamp(uCoverage, 0.0, 1.0));
-  float alpha = smoothstep(thresh, thresh + 0.24, d);
+  vec3 ch = texture2D(uCirrusTex, uv).rgb;
+  vec3 ch2 = texture2D(uCirrusTex, uv * 0.57 + vec2(0.23, 0.41)).rgb;
+
+  float wSum = max(0.001, uChannelWeights.x + uChannelWeights.y + uChannelWeights.z);
+  vec3 w = uChannelWeights / wSum;
+  float dPrimary = dot(ch, w);
+  float dMacro = dot(ch2, w);
+  float d = mix(dPrimary, dPrimary * 0.68 + dMacro * 0.42, 0.45);
+
+  float thresh = mix(0.68, 0.28, clamp(uCoverage, 0.0, 1.0));
+  float alpha = smoothstep(thresh, thresh + 0.22, d);
   if (alpha < 0.04) discard;
-  // Ordered dither cutout for crisp PS1 look & clean occlusion of stars/moon behind streaks
   float dAlpha = alpha * uOpacity;
-  if (dAlpha + b * 0.18 < 0.20) discard;
+  if (dAlpha + b * 0.14 < 0.12) discard;
 
   vec3 toCam = uCamPos - vWorldPos;
   float distXZ = length(toCam.xz);
-  float rimFade = 1.0 - smoothstep(14000.0, 28500.0, distXZ);
+  float rimFade = 1.0 - smoothstep(16000.0, 29500.0, distXZ);
   if (rimFade < 0.02) discard;
 
-  float shade = floor(clamp(d + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
+  vec3 vDir = normalize(vWorldPos - uCamPos);
+  vec3 kDir = normalize(uKeyDir);
+  float sunSector = max(dot(vDir, kDir), 0.0);
+
+  // Thin wispy edges glow brightest while thick cores show twilight gradient
+  float ridgeLit = clamp(d * 0.80 + (1.0 - alpha) * 0.35 * uTwilightFactor + sunSector * 0.25 * uTwilightFactor, 0.0, 1.0);
+  float shade = floor(clamp(ridgeLit + b * 0.12, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
   vec3 col = mix(uShadowColor, uLitColor, shade);
 
-  // Subtle sun/moon backlit sheen along wispy cirrus streaks
-  vec3 vDir = normalize(vWorldPos - uCamPos);
-  float sheen = pow(max(dot(vDir, normalize(uKeyDir)), 0.0), 6.0) * uRimStrength;
-  col = mix(col, uRimColor, clamp(sheen * 0.65, 0.0, 0.65));
+  float sheen = (pow(sunSector, 4.5) * 0.85 + sunSector * 0.22 * uTwilightFactor) * uRimStrength;
+  col = mix(col, uRimColor, clamp(sheen * 0.72, 0.0, 0.78));
 
   col = mix(uFogColor, col, clamp(rimFade * 1.35, 0.0, 1.0));
-  // Smoothly ramp into opaque dithered cutout at dense core so stars/moon stay occluded without contour lines
   float outA = mix(dAlpha, 1.0, smoothstep(0.28, 0.52, dAlpha));
   gl_FragColor = vec4(col, outA * rimFade);
 }
@@ -442,12 +489,16 @@ uniform float uScale;
 uniform float uCoverage;
 uniform float uOpacity;
 uniform float uIsAbove;
+uniform float uBarMix; // 0 = rolling mounds, 1 = parallel twilight stratocumulus bars
 uniform vec3 uKeyDir;
 uniform vec3 uLitColor;
 uniform vec3 uShadowColor;
 uniform vec3 uBaseColor;
 uniform vec3 uRimColor;
+uniform vec3 uUnderlitColor;
 uniform float uRimStrength;
+uniform float uUnderlightStrength;
+uniform float uTwilightFactor;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
 uniform float uDistantStormAmt;
@@ -462,27 +513,28 @@ void main() {
   if (uOpacity < 0.01 && uDistantStormAmt < 0.01) discard;
   float b = bayer4(gl_FragCoord.xy);
   vec2 uv = vWorldPos.xz * uScale + uWindOffset;
-  float d1 = texture2D(uDeckTex, uv).r;
-  float d2 = texture2D(uDeckTex, uv * 0.43 + vec2(0.31, 0.17)).r;
-  float d3 = texture2D(uDeckTex, uv * 1.65 - vec2(0.19, 0.41)).r;
-  float d4 = texture2D(uDeckTex, uv * 3.10 + vec2(0.67, 0.29)).r;
-  float dBase = d1 * 0.50 + d2 * 0.26 + d3 * 0.16 + d4 * 0.08;
-  // Boost continuous density under overcast so heavy rain seals the sky without blue gaps
+  vec3 t1 = texture2D(uDeckTex, uv).rgb;
+  vec3 t2 = texture2D(uDeckTex, uv * 0.43 + vec2(0.31, 0.17)).rgb;
+  vec3 t3 = texture2D(uDeckTex, uv * 1.65 - vec2(0.19, 0.41)).rgb;
+
+  float barW = clamp(uBarMix * (1.0 - uOvercastAmt * 0.75), 0.0, 1.0);
+  float c1 = mix(t1.r, t1.g, barW);
+  float c2 = mix(t2.r, t2.g, barW);
+  float c3 = mix(t3.r, t3.b, uOvercastAmt);
+  float dBase = c1 * 0.50 + c2 * 0.28 + c3 * 0.22;
   float d = mix(dBase, 0.44 + dBase * 0.56, uOvercastAmt);
 
   vec2 toWorldXZ = vWorldPos.xz - uCamPos.xz;
   float distXZ = length(toWorldXZ);
   float dirDot = distXZ > 1.0 ? dot(toWorldXZ / distXZ, uDistantStormDir) : 0.0;
   float bankDir = smoothstep(0.12, 0.74, dirDot);
-  float bankDist = smoothstep(4200.0, 12800.0, distXZ);
+  float bankDist = smoothstep(4200.0, 13800.0, distXZ);
   float bankMask = bankDir * bankDist * uDistantStormAmt;
 
   float effCov = clamp(max(uCoverage, bankMask * 0.96), 0.0, 1.0);
   float thresh = mix(mix(0.68, 0.14, effCov), 0.01, uOvercastAmt * 0.94);
   float mask = smoothstep(thresh, thresh + mix(0.24, 0.14, uOvercastAmt), d);
-  // Wide world horizon fade; overcast deck reaches closer to horizon before dissolving into fog
-  float horizonFade = 1.0 - smoothstep(mix(14000.0, 19500.0, uOvercastAmt), 29000.0, distXZ);
-  // Softly dissolve right underneath the camera when passing through the deck plane
+  float horizonFade = 1.0 - smoothstep(mix(14500.0, 19500.0, uOvercastAmt), 29500.0, distXZ);
   float altGap = abs(uCamPos.y - vWorldPos.y);
   float nearAltFade = smoothstep(45.0, 280.0, altGap);
   float effOp = max(uOpacity, bankMask * 0.94);
@@ -490,41 +542,48 @@ void main() {
   float solidOvercast = smoothstep(0.76, 0.92, alpha);
   if (solidOvercast < 0.5 && (alpha < 0.04 || (b + 0.5) > alpha * 1.18)) discard;
 
-  // Approximate mound & thick rolling cloud-belly lighting from multi-octave noise + derivative
   vec2 sunStep = normalize(uKeyDir.xz + vec2(0.001)) * 0.012;
-  float dSun = texture2D(uDeckTex, uv + sunStep).r;
-  float slopeLit = clamp((dBase - dSun) * 2.8 + 0.5, 0.0, 1.0);
-  float belowBillow = clamp(d2 * 0.45 + d1 * 0.35 + slopeLit * 0.20, 0.0, 1.0);
+  vec3 tSun = texture2D(uDeckTex, uv + sunStep).rgb;
+  float dSun = mix(tSun.r, tSun.g, barW);
+  float slopeLit = clamp((c1 - dSun) * 2.8 + 0.5, 0.0, 1.0);
+  float belowBillow = clamp(c2 * 0.45 + c1 * 0.35 + slopeLit * 0.20, 0.0, 1.0);
   float shade = mix(belowBillow, slopeLit * 0.55 + dBase * 0.45, uIsAbove);
   shade = floor(clamp(shade + b * 0.13, 0.0, 1.0) * 5.0 + 0.5) / 5.0;
 
-  // From above: bright sunlit rolling tops & cool troughs ("sea of clouds").
-  // From below: richly sculpted heavy rain-cloud bellies (deep dark troughs -> brooding mid slate).
   vec3 deepBelly = uBaseColor * mix(1.0, 0.72, uOvercastAmt);
   vec3 belowCol = mix(deepBelly, uShadowColor, smoothstep(0.08, 0.92, shade) * mix(0.85, 0.96, uOvercastAmt));
   vec3 aboveCol = mix(uShadowColor, uLitColor, smoothstep(0.18, 0.88, shade));
   vec3 col = mix(belowCol, aboveCol, uIsAbove);
 
-  // Dark brooding stormcloud bank on the far horizon during distant thunder (no rain overhead)
+  vec3 vDir = normalize(vWorldPos - uCamPos);
+  vec3 kDir = normalize(uKeyDir);
+  float sunSector = max(dot(vDir, kDir), 0.0);
+
+  // Dramatic twilight reaction on deck undersides & gaps: dark cloud ridges with fiery orange/rose edges & troughs facing sun!
+  if (uUnderlightStrength > 0.01 && uIsAbove < 0.5) {
+    float slitEdge = (1.0 - smoothstep(0.45, 0.95, mask)) * 0.55 + slopeLit * 0.45;
+    float bellyGlow = slitEdge * uUnderlightStrength * (0.25 + 0.75 * pow(sunSector, 1.5)) * (1.0 - uOvercastAmt * 0.72);
+    float gStep = floor(clamp(bellyGlow + b * 0.12, 0.0, 1.0) * 4.0 + 0.5) * 0.25;
+    col = mix(col, uUnderlitColor, gStep * 0.88);
+  }
+
   if (bankMask > 0.01) {
     float bStep = floor(clamp(bankMask + b * 0.14, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
     vec3 bankCol = mix(vec3(0.045, 0.056, 0.090), vec3(0.14, 0.16, 0.22), shade);
     col = mix(col, bankCol, bStep * 0.90);
   }
 
-  vec3 vDir = normalize(vWorldPos - uCamPos);
-  float sheen = pow(max(dot(vDir, normalize(uKeyDir)), 0.0), 5.0) * uRimStrength * (1.0 - bankMask * 0.85);
-  col = mix(col, uRimColor, clamp(sheen * 0.48, 0.0, 0.48));
+  float sheen = (pow(sunSector, 4.5) + sunSector * 0.18 * uTwilightFactor) * uRimStrength * (1.0 - bankMask * 0.85);
+  col = mix(col, uRimColor, clamp(sheen * 0.55, 0.0, 0.62));
 
-  // Stepped PS1 sheet-lightning glow pulsing inside distant storm bank or overhead storm bellies
   if (uCloudFlash > 0.01) {
     float fMask = uLightningIsDistant > 0.5 ? bankDir * bankDist : (0.55 + (1.0 - shade) * 0.45);
     float fAmt = floor(clamp(uCloudFlash * fMask + b * 0.12, 0.0, 1.0) * 3.0 + 0.5) / 3.0;
     col = mix(col, vec3(0.76, 0.84, 1.0), fAmt * (uLightningIsDistant > 0.5 ? 0.62 : 0.46));
   }
 
-  float fogMix = smoothstep(8000.0, 27000.0, distXZ);
-  col = mix(col, uFogColor, fogMix * (0.78 - bankMask * 0.26));
+  float fogMix = smoothstep(8000.0, 27500.0, distXZ);
+  col = mix(col, uFogColor, fogMix * (0.76 - bankMask * 0.26));
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -549,13 +608,12 @@ ${BAYER4_GLSL}
 void main() {
   if (uStrength < 0.01) discard;
   float b = bayer4(gl_FragCoord.xy);
-  // Radial spoke pattern anchored around bottom center -> sunward fan
   float along = 1.0 - vUv.y;
   float across = abs(vUv.x - 0.5) * 2.0;
   float taper = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.08, vUv.y);
   float widthFade = 1.0 - smoothstep(0.1, 0.95, across);
   float shimmer = 0.78 + 0.22 * sin(vUv.x * 16.0 + uTime * 0.35);
-  float alpha = taper * widthFade * along * shimmer * uStrength * 0.32;
+  float alpha = taper * widthFade * along * shimmer * uStrength * 0.34;
   if (alpha < 0.02 || (b + 0.5) > alpha * 2.1) discard;
   gl_FragColor = vec4(uColor * alpha, alpha);
 }
@@ -600,15 +658,11 @@ interface SmokePuffInstance {
   overlapRank: number;
 }
 
-const MAX_ACTIVE_PUFFS = 780;
+const MAX_ACTIVE_PUFFS = 820;
 const PUFF_BUDGET_LOW = 260;
-const PUFF_BUDGET_MEDIUM = 460;
-const PUFF_BUDGET_HIGH = 760;
+const PUFF_BUDGET_MEDIUM = 490;
+const PUFF_BUDGET_HIGH = 800;
 
-/**
- * Corner-trimmed octagon billboard geometry: removes ~19% of dead transparent
- * square-corner pixels while keeping the entire 2px-padded puff blob inside.
- */
 function buildOctagonPuffGeometry(): THREE.BufferGeometry {
   const c = 0.38;
   const pos = new Float32Array([
@@ -627,12 +681,8 @@ function buildOctagonPuffGeometry(): THREE.BufferGeometry {
     uv[i * 2 + 1] = pos[i * 3 + 1] * 0.5 + 0.5;
   }
   const idx = new Uint16Array([
-    0, 1, 2,
-    0, 2, 3,
-    0, 3, 4,
-    0, 4, 5,
-    0, 5, 6,
-    0, 6, 7,
+    0, 1, 2, 0, 2, 3, 0, 3, 4,
+    0, 4, 5, 0, 5, 6, 0, 6, 7,
   ]);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -642,8 +692,8 @@ function buildOctagonPuffGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Generates overlapping soft PS1 smoke-particle puffs tuned per cloud kind:
- * tight puff counts keep silhouettes rich while slashing GPU overdraw.
+ * Generates overlapping soft PS1 smoke-particle puffs tuned per cloud kind and
+ * selecting appropriate tiles from the 16-variant 4x4 puff atlas.
  */
 function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
   const puffs: SmokePuffInstance[] = [];
@@ -651,14 +701,28 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
   const h = Math.max(140, anchor.topY - anchor.baseY);
   const seed = anchor.id * 197 + 31;
 
+  const pickTile = (i: number, salt: number, rowMin: number, rowCount: number): number => {
+    const rIdx = Math.floor(hash1D(i, seed + salt + 7) * rowCount) % rowCount;
+    return (rowMin + rIdx) % 16;
+  };
+
+  const sxEff = Math.min(anchor.stretchX, 1.48);
+  const szEff = Math.max(0.76, Math.min(anchor.stretchZ, 1.15));
+  const puffStretchScale = 0.85 + 0.15 * sxEff;
+
   const pushPuff = (
     ox: number, oy: number, oz: number,
     size: number, aspectY: number, i: number, salt: number, lodRank: number,
+    tileMin = 0, tileCount = 4, rotTilt = 0.22,
   ) => {
     puffs.push({
-      ox, oy, oz, size, aspectY,
-      rot: hash1D(i, seed + salt) * Math.PI * 2,
-      tileIdx: Math.floor(hash1D(i, seed + salt + 7) * 4) % 4,
+      ox: ox * sxEff,
+      oy,
+      oz: oz * szEff,
+      size: size * puffStretchScale,
+      aspectY,
+      rot: (hash1D(i, seed + salt) - 0.5) * rotTilt,
+      tileIdx: pickTile(i, salt, tileMin, tileCount),
       morphPhase: hash1D(i, seed + salt + 13),
       lodRank: clamp(lodRank, 0, 1),
       overlapRank: hash1D(i, seed + salt + 23),
@@ -668,15 +732,33 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
   if (anchor.kind === 'stratus') {
     const count = 12;
     for (let i = 0; i < count; i++) {
-      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.7;
-      const d = Math.sqrt((i + 0.25) / count) * r * 0.96;
+      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.45;
+      const d = Math.sqrt((i + 0.15) / count) * r * 0.66;
       pushPuff(
         Math.cos(a) * d,
-        h * (0.28 + hash1D(i, seed + 17) * 0.36),
-        Math.sin(a) * d * (0.72 + hash1D(i, seed + 23) * 0.36),
-        r * (0.36 + hash1D(i, seed + 31) * 0.18),
-        0.52 + hash1D(i, seed + 41) * 0.18,
-        i, 53, i < 5 ? 0.08 + i * 0.06 : 0.42 + (i - 5) * 0.08,
+        h * (0.28 + hash1D(i, seed + 17) * 0.30),
+        Math.sin(a) * d * (0.72 + hash1D(i, seed + 23) * 0.24),
+        r * (0.48 + hash1D(i, seed + 31) * 0.14),
+        0.46 + hash1D(i, seed + 41) * 0.12,
+        i, 53, i < 6 ? 0.05 + i * 0.05 : 0.40 + (i - 6) * 0.08,
+        4, 4, 0.14,
+      );
+    }
+    return puffs;
+  }
+
+  if (anchor.kind === 'cirrus') {
+    const count = 10;
+    for (let i = 0; i < count; i++) {
+      const frac = i / (count - 1) - 0.5;
+      pushPuff(
+        frac * r * 0.88,
+        h * (0.34 + hash1D(i, seed + 19) * 0.28),
+        Math.sin(frac * 2.8 + hash1D(i, seed + 29) * 0.8) * r * 0.14,
+        r * (0.44 + hash1D(i, seed + 37) * 0.14),
+        0.34 + hash1D(i, seed + 43) * 0.12,
+        i, 67, i < 5 ? 0.05 + i * 0.06 : 0.40 + (i - 5) * 0.09,
+        8, 4, 0.12,
       );
     }
     return puffs;
@@ -685,15 +767,16 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
   if (anchor.kind === 'altocumulus') {
     const count = 12;
     for (let i = 0; i < count; i++) {
-      const a = i * 2.3999632 + (hash1D(i, seed + 11) - 0.5) * 0.8;
-      const d = Math.sqrt((i + 0.2) / count) * r * 0.92;
+      const a = i * 2.3999632 + (hash1D(i, seed + 11) - 0.5) * 0.5;
+      const d = Math.sqrt((i + 0.15) / count) * r * 0.62;
       pushPuff(
         Math.cos(a) * d,
-        h * (0.22 + hash1D(i, seed + 19) * 0.44),
-        Math.sin(a) * d * (0.8 + hash1D(i, seed + 29) * 0.3),
-        r * (0.28 + hash1D(i, seed + 37) * 0.14),
-        0.64 + hash1D(i, seed + 43) * 0.20,
-        i, 61, i < 5 ? 0.06 + i * 0.07 : 0.44 + (i - 5) * 0.08,
+        h * (0.24 + hash1D(i, seed + 19) * 0.34),
+        Math.sin(a) * d * (0.78 + hash1D(i, seed + 29) * 0.22),
+        r * (0.40 + hash1D(i, seed + 37) * 0.14),
+        0.54 + hash1D(i, seed + 43) * 0.14,
+        i, 61, i < 6 ? 0.05 + i * 0.05 : 0.40 + (i - 6) * 0.08,
+        8, 4, 0.18,
       );
     }
     return puffs;
@@ -702,130 +785,141 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
   if (anchor.kind === 'stratocumulus') {
     const count = 16;
     for (let i = 0; i < count; i++) {
-      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.65;
-      const d = Math.sqrt((i + 0.3) / count) * r * 0.95;
+      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.48;
+      const d = Math.sqrt((i + 0.2) / count) * r * 0.64;
       pushPuff(
         Math.cos(a) * d,
-        h * (0.16 + hash1D(i, seed + 17) * 0.42),
-        Math.sin(a) * d * (0.80 + hash1D(i, seed + 23) * 0.32),
-        r * (0.32 + hash1D(i, seed + 31) * 0.16),
-        0.68 + hash1D(i, seed + 41) * 0.20,
-        i, 71, i < 6 ? 0.05 + i * 0.06 : 0.40 + (i - 6) * 0.06,
+        h * (0.18 + hash1D(i, seed + 17) * 0.34),
+        Math.sin(a) * d * (0.76 + hash1D(i, seed + 23) * 0.24),
+        r * (0.46 + hash1D(i, seed + 31) * 0.16),
+        0.54 + hash1D(i, seed + 41) * 0.14,
+        i, 71, i < 8 ? 0.04 + i * 0.045 : 0.42 + (i - 8) * 0.06,
+        4, 4, 0.16,
       );
     }
     return puffs;
   }
 
   if (anchor.kind === 'cumulus_tower') {
-    // Wide flat base + towering cauliflower column
+    const baseAspect = clamp((h * 0.28) / (r * 0.55), 0.62, 0.95);
     for (let i = 0; i < 8; i++) {
-      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.6;
-      const d = Math.sqrt((i + 0.2) / 8) * r * 0.88;
+      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.45;
+      const d = Math.sqrt((i + 0.15) / 8) * r * 0.58;
       pushPuff(
-        Math.cos(a) * d, h * (0.08 + hash1D(i, seed + 17) * 0.12), Math.sin(a) * d,
-        r * (0.38 + hash1D(i, seed + 31) * 0.16), 0.72 + hash1D(i, seed + 41) * 0.2,
-        i, 83, i < 4 ? 0.05 + i * 0.06 : 0.48 + (i - 4) * 0.11,
+        Math.cos(a) * d, h * (0.08 + hash1D(i, seed + 17) * 0.10), Math.sin(a) * d,
+        r * (0.50 + hash1D(i, seed + 31) * 0.14), baseAspect + (hash1D(i, seed + 41) - 0.5) * 0.10,
+        i, 83, i < 5 ? 0.04 + i * 0.05 : 0.44 + (i - 5) * 0.11,
+        4, 4, 0.16,
       );
     }
+    const midAspect = clamp((h * 0.30) / (r * 0.50), 0.78, 1.18);
     for (let i = 0; i < 12; i++) {
       const t = i / 11;
-      const a = i * 2.3999632 + 1.0 + (hash1D(i, seed + 109) - 0.5) * 0.75;
-      const d = r * (0.12 + hash1D(i, seed + 127) * (0.48 - t * 0.20));
+      const a = i * 2.3999632 + 1.0 + (hash1D(i, seed + 109) - 0.5) * 0.55;
+      const d = r * (0.05 + hash1D(i, seed + 127) * (0.29 - t * 0.12));
       pushPuff(
-        Math.cos(a) * d, h * (0.24 + t * 0.52), Math.sin(a) * d,
-        r * (0.34 - t * 0.06 + hash1D(i, seed + 149) * 0.14), 0.90 + hash1D(i, seed + 157) * 0.22,
-        i, 163, i % 2 === 0 ? 0.04 + t * 0.28 : 0.45 + t * 0.45,
+        Math.cos(a) * d, h * (0.22 + t * 0.52), Math.sin(a) * d,
+        r * (0.48 - t * 0.05 + hash1D(i, seed + 149) * 0.10), midAspect + (hash1D(i, seed + 157) - 0.5) * 0.12,
+        i, 163, i < 6 ? 0.04 + (i / 6) * 0.26 : 0.36 + ((i - 6) / 6) * 0.34,
+        12, 4, 0.22,
       );
     }
     for (let i = 0; i < 8; i++) {
-      const a = hash1D(i, seed + 223) * Math.PI * 2;
-      const d = hash1D(i, seed + 229) * r * 0.28;
+      const a = i * 2.3999632 + (hash1D(i, seed + 223) - 0.5) * 0.5;
+      const d = Math.sqrt((i + 0.1) / 8) * r * 0.28;
       pushPuff(
-        Math.cos(a) * d, h * (0.76 + (i / 8) * 0.20), Math.sin(a) * d,
-        r * (0.26 + (1 - i / 8) * 0.14), 0.96 + hash1D(i, seed + 281) * 0.18,
-        i, 293, i < 3 ? 0.06 + i * 0.08 : 0.42 + (i - 3) * 0.11,
+        Math.cos(a) * d, h * (0.72 + (i / 8) * 0.18), Math.sin(a) * d,
+        r * (0.42 + (1 - i / 8) * 0.12), 0.78 + hash1D(i, seed + 281) * 0.18,
+        i, 293, i < 4 ? 0.06 + i * 0.07 : 0.42 + (i - 4) * 0.11,
+        0, 4, 0.24,
       );
     }
     return puffs;
   }
 
   if (anchor.kind === 'cumulonimbus') {
-    // Broad storm base + rising column + spreading anvil crown
+    const baseAspect = clamp((h * 0.20) / (r * 0.62), 0.58, 0.95);
     for (let i = 0; i < 10; i++) {
-      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.6;
-      const d = Math.sqrt((i + 0.2) / 10) * r * 0.94;
+      const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.45;
+      const d = Math.sqrt((i + 0.15) / 10) * r * 0.66;
       pushPuff(
-        Math.cos(a) * d, h * (0.06 + hash1D(i, seed + 17) * 0.10), Math.sin(a) * d,
-        r * (0.42 + hash1D(i, seed + 31) * 0.16), 0.68 + hash1D(i, seed + 41) * 0.16,
-        i, 89, i < 4 ? 0.05 + i * 0.06 : 0.46 + (i - 4) * 0.08,
+        Math.cos(a) * d, h * (0.05 + hash1D(i, seed + 17) * 0.09), Math.sin(a) * d,
+        r * (0.56 + hash1D(i, seed + 31) * 0.14), baseAspect + (hash1D(i, seed + 41) - 0.5) * 0.08,
+        i, 89, i < 6 ? 0.04 + i * 0.05 : 0.44 + (i - 6) * 0.08,
+        4, 4, 0.14,
       );
     }
+    const coreAspect = clamp((h * 0.28) / (r * 0.58), 0.88, 1.28);
     for (let i = 0; i < 12; i++) {
       const t = i / 11;
-      const a = i * 2.3999632 + 0.8 + (hash1D(i, seed + 109) - 0.5) * 0.7;
-      const d = r * (0.08 + hash1D(i, seed + 127) * 0.36);
+      const a = i * 2.3999632 + 0.8 + (hash1D(i, seed + 109) - 0.5) * 0.5;
+      const d = r * (0.04 + hash1D(i, seed + 127) * 0.24);
       pushPuff(
-        Math.cos(a) * d, h * (0.20 + t * 0.58), Math.sin(a) * d,
-        r * (0.36 + hash1D(i, seed + 149) * 0.14), 0.92 + hash1D(i, seed + 157) * 0.20,
-        i, 173, i % 2 === 0 ? 0.05 + t * 0.26 : 0.44 + t * 0.48,
+        Math.cos(a) * d, h * (0.16 + t * 0.58), Math.sin(a) * d,
+        r * (0.54 + hash1D(i, seed + 149) * 0.14), coreAspect + (hash1D(i, seed + 157) - 0.5) * 0.10,
+        i, 173, i < 6 ? 0.05 + (i / 6) * 0.25 : 0.36 + ((i - 6) / 6) * 0.34,
+        12, 4, 0.20,
       );
     }
     for (let i = 0; i < 12; i++) {
-      const a = i * 2.3999632 + (hash1D(i, seed + 251) - 0.5) * 0.6;
-      const d = Math.sqrt((i + 0.25) / 12) * r * 1.18;
+      const a = i * 2.3999632 + (hash1D(i, seed + 251) - 0.5) * 0.45;
+      const d = Math.sqrt((i + 0.15) / 12) * r * 0.82;
       pushPuff(
-        Math.cos(a) * d, h * (0.82 + hash1D(i, seed + 263) * 0.14), Math.sin(a) * d,
-        r * (0.42 + hash1D(i, seed + 271) * 0.18), 0.52 + hash1D(i, seed + 281) * 0.14,
-        i, 307, i < 5 ? 0.05 + i * 0.06 : 0.42 + (i - 5) * 0.08,
+        Math.cos(a) * d, h * (0.78 + hash1D(i, seed + 263) * 0.14), Math.sin(a) * d,
+        r * (0.54 + hash1D(i, seed + 271) * 0.16), 0.46 + hash1D(i, seed + 281) * 0.16,
+        i, 307, i < 6 ? 0.05 + i * 0.05 : 0.42 + (i - 6) * 0.08,
+        8, 8, 0.12,
       );
     }
     return puffs;
   }
 
-  // Fair-weather cumulus: crisp flat skirt + dense mid billows + asymmetric crowns (22 puffs)
+  // Fair-weather cumulus (uses tiles 0..3 & 12..15)
   for (let i = 0; i < 8; i++) {
-    const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.65;
-    const d = Math.sqrt((i + 0.25) / 8) * r * 0.90;
+    const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.48;
+    const d = Math.sqrt((i + 0.18) / 8) * r * 0.60;
     pushPuff(
       Math.cos(a) * d,
-      h * (0.10 + hash1D(i, seed + 17) * 0.14),
-      Math.sin(a) * d * (0.84 + hash1D(i, seed + 23) * 0.28),
-      r * (0.36 + hash1D(i, seed + 31) * 0.16),
-      0.72 + hash1D(i, seed + 41) * 0.22,
-      i, 53, i < 4 ? 0.05 + i * 0.07 : 0.46 + (i - 4) * 0.12,
+      h * (0.10 + hash1D(i, seed + 17) * 0.12),
+      Math.sin(a) * d * (0.82 + hash1D(i, seed + 23) * 0.20),
+      r * (0.46 + hash1D(i, seed + 31) * 0.14),
+      0.62 + hash1D(i, seed + 41) * 0.14,
+      i, 53, i < 5 ? 0.05 + i * 0.06 : 0.44 + (i - 5) * 0.11,
+      0, 4, 0.16,
     );
   }
   for (let i = 0; i < 8; i++) {
-    const a = i * 2.3999632 + 1.15 + (hash1D(i, seed + 109) - 0.5) * 0.7;
-    const d = Math.sqrt((i + 0.2) / 8) * r * 0.64;
+    const a = i * 2.3999632 + 1.15 + (hash1D(i, seed + 109) - 0.5) * 0.5;
+    const d = Math.sqrt((i + 0.15) / 8) * r * 0.44;
     pushPuff(
       Math.cos(a) * d,
-      h * (0.34 + hash1D(i, seed + 127) * 0.26),
-      Math.sin(a) * d * (0.82 + hash1D(i, seed + 137) * 0.26),
-      r * (0.38 + hash1D(i, seed + 149) * 0.16),
-      0.86 + hash1D(i, seed + 157) * 0.24,
-      i, 173, i < 4 ? 0.04 + i * 0.07 : 0.44 + (i - 4) * 0.12,
+      h * (0.32 + hash1D(i, seed + 127) * 0.24),
+      Math.sin(a) * d * (0.80 + hash1D(i, seed + 137) * 0.20),
+      r * (0.46 + hash1D(i, seed + 149) * 0.12),
+      0.76 + hash1D(i, seed + 157) * 0.18,
+      i, 173, i < 4 ? 0.04 + i * 0.07 : 0.42 + (i - 4) * 0.11,
+      12, 4, 0.24,
     );
   }
   for (let i = 0; i < 6; i++) {
     const t = i < 3 ? 0 : 1;
     const ta = t * 2.2 + hash1D(t, seed + 223) * 0.9;
-    const td = r * (0.14 + hash1D(t, seed + 229) * 0.26);
+    const td = r * (0.08 + hash1D(t, seed + 229) * 0.16);
     const a = hash1D(i, seed + 251) * Math.PI * 2;
-    const d = hash1D(i, seed + 263) * r * 0.22;
+    const d = hash1D(i, seed + 263) * r * 0.16;
     pushPuff(
       Math.cos(ta) * td + Math.cos(a) * d,
-      h * (0.62 + (i % 3) * (t === 0 ? 0.14 : 0.10)),
+      h * (0.58 + (i % 3) * (t === 0 ? 0.12 : 0.10)),
       Math.sin(ta) * td + Math.sin(a) * d,
-      r * (0.28 + (1 - (i % 3) / 3) * 0.12 + hash1D(i, seed + 271) * 0.06),
-      0.92 + hash1D(i, seed + 281) * 0.22,
-      i, 307, i % 3 === 0 ? 0.06 + t * 0.1 : 0.46 + (i - 1) * 0.1,
+      r * (0.38 + (1 - (i % 3) / 3) * 0.10),
+      0.80 + hash1D(i, seed + 281) * 0.18,
+      i, 307, i % 3 === 0 ? 0.06 + t * 0.1 : 0.44 + (i - 1) * 0.09,
+      0, 4, 0.26,
     );
   }
   return puffs;
 }
 
-/** Builds a crossed 2-card impostor geometry (visible from any azimuth without CPU rotation). */
 function buildCrossImpostorGeometry(): THREE.BufferGeometry {
   const a = new THREE.PlaneGeometry(2, 1);
   a.translate(0, 0.42, 0);
@@ -914,17 +1008,17 @@ export class CloudLayers {
   private readonly impostorMat: THREE.ShaderMaterial;
   private readonly deckMesh: THREE.Mesh;
   private readonly deckMat: THREE.ShaderMaterial;
+  private readonly altoDeckMesh: THREE.Mesh;
+  private readonly altoDeckMat: THREE.ShaderMaterial;
   private readonly cirrusLowMesh: THREE.Mesh;
   private readonly cirrusLowMat: THREE.ShaderMaterial;
   private readonly cirrusHighMesh: THREE.Mesh;
   private readonly cirrusHighMat: THREE.ShaderMaterial;
 
-  // Stage 3: cheap radial sun-ray shafts
   private readonly rayGroup = new THREE.Group();
   private readonly rayMat: THREE.ShaderMaterial;
   private readonly rays: SunRayShaft[] = [];
 
-  // Stage 4: close drifting cloud wisps (shown only while inside/skimming a cloud)
   private readonly wispGroup = new THREE.Group();
   private readonly wispMat: THREE.ShaderMaterial;
   private readonly wisps: WispSeed[] = [];
@@ -965,13 +1059,12 @@ export class CloudLayers {
     this.shadowNoiseTex = buildTileableCloudNoiseTex(256, 4111, 5);
     this.puffSurfaceTex = buildCloudPuffAtlasTex(32);
     this.impostorTex = buildCloudPuffImpostorTex(64);
-    this.cirrusTex = buildCirrusStreakTex(128);
-    this.deckTex = buildStratocumulusDeckTex(128);
+    this.cirrusTex = buildCirrusStreakTex(256);
+    this.deckTex = buildStratocumulusDeckTex(256);
     this.wispTex = buildCloudWispTex(64);
 
     const layout = buildWorldCloudLayout(4111);
     this.anchors = layout.anchors;
-    // Pre-generate PS1 smoke-puff clusters once for every world-anchored cloud
     this.anchorPuffs = this.anchors.map((a) => buildCloudSmokePuffs(a));
 
     const initCel: CelestialState = {
@@ -986,7 +1079,7 @@ export class CloudLayers {
     this.smoothedLight = computeCloudLighting(initCel, 0xbcd4e8, 0, 0.4);
     this.targetLight = this.smoothedLight;
 
-    // 1. Near camera-facing PS1 smoke-puff billboards (distance-culled, front-to-back sorted, octagon-trimmed)
+    // 1. Near camera-facing PS1 smoke-puff billboards
     const puffGeo = buildOctagonPuffGeometry();
     this.anchorBaseAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 3), 3);
     this.localOffsetAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 3), 3);
@@ -1016,7 +1109,13 @@ export class CloudLayers {
         uShadowColor: { value: new THREE.Color(0x98aec8) },
         uBaseColor: { value: new THREE.Color(0x637690) },
         uRimColor: { value: new THREE.Color(0xfff2d0) },
+        uUnderlitColor: { value: new THREE.Color(0xff8444) },
+        uTopShadowColor: { value: new THREE.Color(0x282644) },
+        uHighLitColor: { value: new THREE.Color(0xffe0c8) },
+        uHighShadowColor: { value: new THREE.Color(0x685678) },
         uRimStrength: { value: 0.4 },
+        uUnderlightStrength: { value: 0 },
+        uTwilightFactor: { value: 0 },
         uFogColor: { value: new THREE.Color(0xb8d4ea) },
         uCamPos: { value: new THREE.Vector3() },
         uWindOffset: { value: new THREE.Vector2() },
@@ -1046,14 +1145,17 @@ export class CloudLayers {
     this.puffMesh.frustumCulled = false;
     this.puffMesh.renderOrder = 0;
 
-    // 2. Far crossed-card impostors (cheap nearest-filtered cutouts with complementary dither fade)
+    // 2. Far crossed-card impostors (4 silhouette tiles in 2x2 atlas)
     const impGeo = buildCrossImpostorGeometry();
     const impShades = new Float32Array(this.anchors.length);
+    const impTiles = new Float32Array(this.anchors.length);
     for (let i = 0; i < this.anchors.length; i++) {
       const k = this.anchors[i].kind;
       impShades[i] = k === 'cumulonimbus' ? -0.08 : k === 'cumulus_tower' ? 0.06 : 0.03;
+      impTiles[i] = this.anchors[i].impostorTile;
     }
     impGeo.setAttribute('aShadeBias', new THREE.InstancedBufferAttribute(impShades, 1));
+    impGeo.setAttribute('aTileIdx', new THREE.InstancedBufferAttribute(impTiles, 1));
 
     this.impostorMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1063,7 +1165,11 @@ export class CloudLayers {
         uShadowColor: { value: new THREE.Color(0x889fb8) },
         uBaseColor: { value: new THREE.Color(0x5b6e87) },
         uRimColor: { value: new THREE.Color(0xfff2d0) },
+        uUnderlitColor: { value: new THREE.Color(0xff8444) },
+        uTopShadowColor: { value: new THREE.Color(0x282644) },
         uRimStrength: { value: 0.4 },
+        uUnderlightStrength: { value: 0 },
+        uTwilightFactor: { value: 0 },
         uFogColor: { value: new THREE.Color(0xb8d4ea) },
         uCamPos: { value: new THREE.Vector3() },
         uImpostorStart: { value: CLOUD_LOD_IMPOSTOR_START_M },
@@ -1089,23 +1195,27 @@ export class CloudLayers {
     this.impostorMesh.frustumCulled = false;
     this.impostorMesh.renderOrder = 0;
 
-    // 3. World-anchored rolling Stratocumulus / Sea-of-Clouds deck (~1.9 km above local ground)
+    // 3. World-anchored rolling Stratocumulus / Cloud-Bars / Sea-of-Clouds deck (~1.9 km above ground)
     const deckGeo = new THREE.PlaneGeometry(58000, 58000);
     deckGeo.rotateX(Math.PI * 0.5);
     this.deckMat = new THREE.ShaderMaterial({
       uniforms: {
         uDeckTex: { value: this.deckTex },
         uWindOffset: { value: new THREE.Vector2(0, 0) },
-        uScale: { value: 0.000072 },
+        uScale: { value: 0.000064 },
         uCoverage: { value: 0.4 },
         uOpacity: { value: 0 },
         uIsAbove: { value: 0 },
+        uBarMix: { value: 0.28 },
         uKeyDir: { value: new THREE.Vector3(0.4, 0.7, 0.3) },
         uLitColor: { value: new THREE.Color(0xfff6e8) },
         uShadowColor: { value: new THREE.Color(0x9fb8d4) },
         uBaseColor: { value: new THREE.Color(0x637690) },
         uRimColor: { value: new THREE.Color(0xfff2d0) },
+        uUnderlitColor: { value: new THREE.Color(0xff8444) },
         uRimStrength: { value: 0.4 },
+        uUnderlightStrength: { value: 0 },
+        uTwilightFactor: { value: 0 },
         uFogColor: { value: new THREE.Color(0xb8d4ea) },
         uCamPos: { value: new THREE.Vector3() },
         uDistantStormAmt: { value: 0 },
@@ -1126,17 +1236,25 @@ export class CloudLayers {
     this.deckMesh.name = 'cloud-sea-deck';
     this.deckMesh.renderOrder = -2;
 
-    // 4. World-anchored high Cirrus streak layers (6.8 km and 8.8 km above local ground)
+    // 4a. Mid-altitude Altocumulus / Mackerel-Sky sheet (~4.2 km above local ground)
+    const altoGeo = new THREE.PlaneGeometry(58000, 58000);
+    altoGeo.rotateX(Math.PI * 0.5);
+    this.altoDeckMat = this.makeCirrusMat(0.000084, 0.46, new THREE.Vector3(0.15, 0.75, 0.25));
+    this.altoDeckMesh = new THREE.Mesh(altoGeo, this.altoDeckMat);
+    this.altoDeckMesh.name = 'cloud-altocumulus-mackerel';
+    this.altoDeckMesh.renderOrder = -3;
+
+    // 4b. High Cirrus streak layers (6.8 km and 8.8 km above local ground)
     const cirrusGeoA = new THREE.PlaneGeometry(58000, 58000);
     cirrusGeoA.rotateX(Math.PI * 0.5);
-    this.cirrusLowMat = this.makeCirrusMat(0.000095, 0.52);
+    this.cirrusLowMat = this.makeCirrusMat(0.000072, 0.56, new THREE.Vector3(0.68, 0.16, 0.24));
     this.cirrusLowMesh = new THREE.Mesh(cirrusGeoA, this.cirrusLowMat);
     this.cirrusLowMesh.name = 'cloud-cirrus-low';
     this.cirrusLowMesh.renderOrder = -4;
 
     const cirrusGeoB = new THREE.PlaneGeometry(62000, 62000);
     cirrusGeoB.rotateX(Math.PI * 0.5);
-    this.cirrusHighMat = this.makeCirrusMat(0.000062, 0.42);
+    this.cirrusHighMat = this.makeCirrusMat(0.000048, 0.46, new THREE.Vector3(0.55, 0.10, 0.45));
     this.cirrusHighMesh = new THREE.Mesh(cirrusGeoB, this.cirrusHighMat);
     this.cirrusHighMesh.name = 'cloud-cirrus-high';
     this.cirrusHighMesh.renderOrder = -5;
@@ -1171,7 +1289,7 @@ export class CloudLayers {
       });
     }
 
-    // 6. Close-range drifting wisps when flying inside/through clouds (never shown in clear air)
+    // 6. Close-range drifting wisps placeholder
     this.wispMat = new THREE.ShaderMaterial({
       uniforms: {
         uWispTex: { value: this.wispTex },
@@ -1206,6 +1324,7 @@ export class CloudLayers {
     this.worldGroup.add(
       this.cirrusHighMesh,
       this.cirrusLowMesh,
+      this.altoDeckMesh,
       this.deckMesh,
       this.impostorMesh,
       this.puffMesh,
@@ -1215,18 +1334,20 @@ export class CloudLayers {
     this.applyQualityConfig(CLOUD_QUALITY_PRESETS.medium);
   }
 
-  private makeCirrusMat(scale: number, opacity: number): THREE.ShaderMaterial {
+  private makeCirrusMat(scale: number, opacity: number, weights: THREE.Vector3): THREE.ShaderMaterial {
     return new THREE.ShaderMaterial({
       uniforms: {
         uCirrusTex: { value: this.cirrusTex },
         uWindOffset: { value: new THREE.Vector2(0, 0) },
         uScale: { value: scale },
         uCoverage: { value: 0.4 },
+        uChannelWeights: { value: weights },
         uKeyDir: { value: new THREE.Vector3(0.4, 0.7, 0.3) },
         uLitColor: { value: new THREE.Color(0xfff6e8) },
         uShadowColor: { value: new THREE.Color(0x9fb8d4) },
         uRimColor: { value: new THREE.Color(0xfff2d0) },
         uRimStrength: { value: 0.4 },
+        uTwilightFactor: { value: 0 },
         uFogColor: { value: new THREE.Color(0xb8d4ea) },
         uCamPos: { value: new THREE.Vector3() },
         uOpacity: { value: opacity },
@@ -1258,6 +1379,7 @@ export class CloudLayers {
     this.impostorMesh.visible = cfg.enabled;
     this.cirrusLowMesh.visible = cfg.enabled && cfg.showCirrusLow;
     this.cirrusHighMesh.visible = cfg.enabled && cfg.showCirrusHigh;
+    this.altoDeckMesh.visible = cfg.enabled && cfg.showCirrusLow;
     this.deckMesh.visible = cfg.enabled && (cfg.showStratocumulusDeck || cfg.showSeaOfClouds);
     this.rayGroup.visible = cfg.enabled && cfg.showSunRays;
     if (!cfg.showWisps || !cfg.enabled) this.wispGroup.visible = false;
@@ -1268,7 +1390,6 @@ export class CloudLayers {
     this.impostorMat.uniforms.uImpostorStart.value = cfg.impostorStartM;
     this.impostorMat.uniforms.uImpostorEnd.value = cfg.impostorEndM;
 
-    // Force matrix refresh when puffDetailRatio changes
     this.lastMatrixUpdateT = -Infinity;
   }
 
@@ -1359,15 +1480,17 @@ export class CloudLayers {
       const w = evaluateCloudWorldPos(anchor, weather.cloudOffsetX, weather.cloudOffsetZ, baseElevM, CLOUD_DOMAIN_M);
       const h = Math.max(120, anchor.topY - anchor.baseY) * life.heightScale;
 
-      // Update distant crossed-card impostor matrix
       _pos.set(w.x, w.y, w.z);
       _euler.set(0, anchor.yaw, 0);
       _quat.setFromEuler(_euler);
-      _scale.set(anchor.radiusM * 1.15 * life.scale, h * 1.08, anchor.radiusM * 1.15 * life.scale);
+      _scale.set(
+        anchor.radiusM * anchor.stretchX * 1.15 * life.scale,
+        h * 1.08,
+        anchor.radiusM * anchor.stretchZ * 1.15 * life.scale,
+      );
       _mat4.compose(_pos, _quat, _scale);
       this.impostorMesh.setMatrixAt(i, _mat4);
 
-      // Collect nearby active clouds for front-to-back early-Z puff packing
       if (budget > 0) {
         let dx = w.x - cameraPos.x;
         let dz = w.z - cameraPos.z;
@@ -1375,7 +1498,7 @@ export class CloudLayers {
         else if (dx < -half) dx += CLOUD_DOMAIN_M;
         if (dz > half) dz -= CLOUD_DOMAIN_M;
         else if (dz < -half) dz += CLOUD_DOMAIN_M;
-        const limit = nearCutoff + anchor.radiusM;
+        const limit = nearCutoff + anchor.radiusM * Math.max(anchor.stretchX, anchor.stretchZ);
         if (Math.abs(dx) <= limit && Math.abs(dz) <= limit) {
           const distSq = dx * dx + dz * dz;
           if (distSq <= limit * limit) {
@@ -1391,7 +1514,6 @@ export class CloudLayers {
     }
     this.impostorMesh.instanceMatrix.needsUpdate = true;
 
-    // Sort only nearby active clouds front-to-back so hardware early-Z rejects hidden puff overdraw
     this.activeSortBuf.sort((a, b) => a.distSq - b.distSq);
 
     const aBase = this.anchorBaseAttr.array as Float32Array;
@@ -1407,9 +1529,9 @@ export class CloudLayers {
       const anchor = this.anchors[entry.idx];
       const puffs = this.anchorPuffs[entry.idx];
       const cloudH = Math.max(140, anchor.topY - anchor.baseY) * entry.lifeHeight;
-      const rad = anchor.radiusM * entry.lifeScale;
+      const radX = anchor.radiusM * anchor.stretchX * entry.lifeScale;
+      const radZ = anchor.radiusM * anchor.stretchZ * entry.lifeScale;
       const baseY = baseElevM + anchor.baseY;
-      // Rotate offsets slightly per-anchor yaw so no two clusters align
       const cy = Math.cos(anchor.yaw);
       const sy = Math.sin(anchor.yaw);
 
@@ -1426,9 +1548,9 @@ export class CloudLayers {
         aOff[i3] = rx * cy - rz * sy;
         aOff[i3 + 1] = pf.oy * entry.lifeHeight;
         aOff[i3 + 2] = rx * sy + rz * cy;
-        aExt[i3] = Math.max(1, rad);
+        aExt[i3] = Math.max(1, radX);
         aExt[i3 + 1] = cloudH;
-        aExt[i3 + 2] = Math.max(1, rad);
+        aExt[i3 + 2] = Math.max(1, radZ);
         aMeta[i3] = pf.size * entry.lifeScale;
         aMeta[i3 + 1] = pf.aspectY;
         aMeta[i3 + 2] = pf.rot;
@@ -1453,16 +1575,16 @@ export class CloudLayers {
       this.cloudMetaAttr.needsUpdate = true;
     }
 
-    // World-anchored deck (~1.9 km) and cirrus layers (6.8 km and 8.8 km above local ground)
     if (Math.abs(baseElevM - this.lastBaseElev) > 1.0) {
       this.deckMesh.position.set(0, baseElevM + 1900, 0);
+      this.altoDeckMesh.position.set(0, baseElevM + 4250, 0);
       this.cirrusLowMesh.position.set(0, baseElevM + 6800, 0);
       this.cirrusHighMesh.position.set(0, baseElevM + 8800, 0);
     }
   }
 
   private updateSunRays(cameraPos: THREE.Vector3, cel: CelestialState, light: CloudLightingPalette): void {
-    const show = this.qualityCfg.enabled && this.qualityCfg.showSunRays && light.sunRayStrength > 0.02 && cel.sunDir.y > 0.02;
+    const show = this.qualityCfg.enabled && this.qualityCfg.showSunRays && light.sunRayStrength > 0.02 && cel.sunDir.y > 0.015;
     this.rayGroup.visible = show;
     if (!show) return;
 
@@ -1490,7 +1612,6 @@ export class CloudLayers {
     _immersion: CloudImmersionState,
     _light: CloudLightingPalette,
   ): void {
-    // Disabled: camera-locked wisps blinded the viewport when inside a cloud
     this.wispGroup.visible = false;
   }
 
@@ -1507,6 +1628,7 @@ export class CloudLayers {
     hourLocal = 10.5,
     cameraQuat?: THREE.Quaternion,
     horizonHexOverride?: number,
+    twilight?: TwilightAtmosphereState,
   ): void {
     if (dt > 0 && dt < 0.5) {
       this.simTime += dt;
@@ -1526,17 +1648,19 @@ export class CloudLayers {
       return;
     }
 
-    // Keep shadow offset synced with world-space wind drift & existing shadow system
     this.shadowOffset.set(
       (weather.cloudOffsetX * CLOUD_SHADOW_WORLD_SCALE) % 1,
       (weather.cloudOffsetZ * CLOUD_SHADOW_WORLD_SCALE) % 1,
     );
 
-    // Compute weather / season / time regime
-    this.lastRegime = resolveCloudRegime(weather.cloudCoverage, dayOfYear, latDeg, hourLocal);
+    this.lastRegime = resolveCloudRegime(
+      weather.cloudCoverage,
+      dayOfYear,
+      latDeg,
+      hourLocal,
+      twilight?.cloudShapes,
+    );
 
-    // Rebuild active near-cloud list only when camera moves >220m, every ~0.55s, or coverage/elevation shifts.
-    // Smooth wind drift runs every frame on the GPU with zero buffer uploads!
     const camMoved = Math.hypot(cameraPos.x - this.lastPuffCamX, cameraPos.z - this.lastPuffCamZ);
     const needsMatrix =
       this.simTime - this.lastMatrixUpdateT > 0.55 ||
@@ -1552,10 +1676,6 @@ export class CloudLayers {
       this.lastCoverage = weather.cloudCoverage;
     }
 
-    // Derive weather cloud mood:
-    // - Rain / thunderstorm: full brooding dark slate overcast blanket
-    // - Snow: full cool pale blue-grey winter overcast blanket (brighter, never muddy black)
-    // - Distant thunder (no rain): keep overhead sky partly open while a dark storm bank forms far away
     const isDryDistant = weather.activeKind === 'distant_thunder';
     const snowShare = clamp(weather.localSnowFactor * (weather.precipAmount > 0.05 ? 1 : weather.snowModeBlend), 0, 1);
     const overcastAmt = isDryDistant
@@ -1577,7 +1697,6 @@ export class CloudLayers {
     const cloudFlash = clamp(weather.lightningFlash, 0, 1);
     const isDistantFlash = weather.lightningIsDistant ? 1 : 0;
 
-    // Throttled + smoothed Stage 3 lighting updates (zero abrupt snaps & low CPU cost)
     if (this.simTime - this.lastLightUpdateT >= this.qualityCfg.lightUpdateIntervalS) {
       this.targetLight = computeCloudLighting(
         cel,
@@ -1585,6 +1704,7 @@ export class CloudLayers {
         effectiveStorm,
         weather.cloudCoverage,
         snowShare,
+        twilight,
       );
       this.lastLightUpdateT = this.simTime;
     }
@@ -1592,7 +1712,6 @@ export class CloudLayers {
     this.smoothedLight = lerpCloudLighting(this.smoothedLight, this.targetLight, smoothAlpha);
     const L = this.smoothedLight;
 
-    // Stage 4: evaluate flight immersion & sea-of-clouds state
     this.lastImmersion = evaluateCloudImmersion(
       cameraPos,
       this.anchors,
@@ -1604,19 +1723,25 @@ export class CloudLayers {
       CLOUD_DOMAIN_M,
     );
 
-    // Sync puff uniforms (pre-normalize key direction on CPU)
+    // Sync puff uniforms
     const pu = this.puffMat.uniforms;
     pu.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z).normalize();
     pu.uLitColor.value.setRGB(L.lit.r, L.lit.g, L.lit.b);
     pu.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);
     pu.uBaseColor.value.setRGB(L.base.r, L.base.g, L.base.b);
     pu.uRimColor.value.setRGB(L.rim.r, L.rim.g, L.rim.b);
+    pu.uUnderlitColor.value.setRGB(L.underlit.r, L.underlit.g, L.underlit.b);
+    pu.uTopShadowColor.value.setRGB(L.topShadow.r, L.topShadow.g, L.topShadow.b);
+    pu.uHighLitColor.value.setRGB(L.highLit.r, L.highLit.g, L.highLit.b);
+    pu.uHighShadowColor.value.setRGB(L.highShadow.r, L.highShadow.g, L.highShadow.b);
     pu.uRimStrength.value = L.rimStrength;
+    pu.uUnderlightStrength.value = L.underlightStrength;
+    pu.uTwilightFactor.value = L.twilightFactor;
     pu.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     pu.uCamPos.value.copy(cameraPos);
     pu.uWindOffset.value.set(weather.cloudOffsetX, weather.cloudOffsetZ);
     pu.uTime.value = this.simTime;
-    pu.uKeepRatio.value = Math.max(0.35, this.qualityCfg.puffDetailRatio);
+    pu.uKeepRatio.value = Math.max(0.52, this.qualityCfg.puffDetailRatio);
     pu.uDistantStormAmt.value = distantBankAmt;
     pu.uDistantStormDir.value.copy(this.distantDir);
     pu.uCloudFlash.value = cloudFlash;
@@ -1630,7 +1755,11 @@ export class CloudLayers {
     iu.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);
     iu.uBaseColor.value.setRGB(L.base.r, L.base.g, L.base.b);
     iu.uRimColor.value.setRGB(L.rim.r, L.rim.g, L.rim.b);
+    iu.uUnderlitColor.value.setRGB(L.underlit.r, L.underlit.g, L.underlit.b);
+    iu.uTopShadowColor.value.setRGB(L.topShadow.r, L.topShadow.g, L.topShadow.b);
     iu.uRimStrength.value = L.rimStrength;
+    iu.uUnderlightStrength.value = L.underlightStrength;
+    iu.uTwilightFactor.value = L.twilightFactor;
     iu.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     iu.uCamPos.value.copy(cameraPos);
     iu.uDistantStormAmt.value = distantBankAmt;
@@ -1639,32 +1768,42 @@ export class CloudLayers {
     iu.uLightningIsDistant.value = isDistantFlash;
     iu.uOvercastAmt.value = overcastAmt;
 
-    // Sync rolling stratocumulus / sea-of-clouds / overcast deck
+    // Sync rolling stratocumulus / twilight cloud-bars / sea-of-clouds deck
+    const shapes = twilight?.cloudShapes;
+    const stratoBarMix = shapes ? shapes.stratoBars : 0.25;
+    const deckTwilightBoost = L.twilightFactor * stratoBarMix * 0.34;
     const deckOpFromAbove = this.qualityCfg.showSeaOfClouds ? this.lastImmersion.seaAboveFactor : 0;
     const deckOpFromBelow =
       this.qualityCfg.showStratocumulusDeck
-        ? Math.max(clamp((this.lastRegime.weights.stratocumulus - 0.34) * 1.15, 0, 0.72), smoothstep(0.05, 0.55, overcastAmt) * 0.99)
+        ? Math.max(
+            clamp((this.lastRegime.weights.stratocumulus - 0.30) * 1.15 + deckTwilightBoost, 0, 0.78),
+            smoothstep(0.05, 0.55, overcastAmt) * 0.99,
+          )
         : smoothstep(0.08, 0.65, overcastAmt) * 0.95;
     const isAbove = cameraPos.y > baseElevM + 1950 ? 1 : 0;
     const deckOp = Math.max(deckOpFromAbove, deckOpFromBelow * (1 - isAbove * 0.25));
     const du = this.deckMat.uniforms;
     du.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000072 * 0.92) % 1,
-      (weather.cloudOffsetZ * 0.000072 * 0.92) % 1,
+      (weather.cloudOffsetX * 0.000064 * 0.92) % 1,
+      (weather.cloudOffsetZ * 0.000064 * 0.92) % 1,
     );
     du.uCoverage.value = clamp(
-      lerp(weather.cloudCoverage * 0.9 + this.lastImmersion.seaAboveFactor * 0.16, 1.0, overcastAmt),
+      lerp(weather.cloudCoverage * 0.9 + this.lastImmersion.seaAboveFactor * 0.16 + deckTwilightBoost * 0.35, 1.0, overcastAmt),
       0,
       1,
     );
     du.uOpacity.value = deckOp;
     du.uIsAbove.value = isAbove;
+    du.uBarMix.value = stratoBarMix;
     du.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
     du.uLitColor.value.setRGB(L.lit.r, L.lit.g, L.lit.b);
     du.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);
     du.uBaseColor.value.setRGB(L.base.r, L.base.g, L.base.b);
     du.uRimColor.value.setRGB(L.rim.r, L.rim.g, L.rim.b);
+    du.uUnderlitColor.value.setRGB(L.underlit.r, L.underlit.g, L.underlit.b);
     du.uRimStrength.value = L.rimStrength;
+    du.uUnderlightStrength.value = L.underlightStrength;
+    du.uTwilightFactor.value = L.twilightFactor;
     du.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     du.uCamPos.value.copy(cameraPos);
     du.uDistantStormAmt.value = distantBankAmt;
@@ -1673,36 +1812,63 @@ export class CloudLayers {
     du.uLightningIsDistant.value = isDistantFlash;
     du.uOvercastAmt.value = overcastAmt;
 
-    // Sync cirrus streak layers (hide quietly behind solid overcast)
-    const cirrusW = this.lastRegime.weights.cirrus;
+    // Sync mid-altitude Altocumulus / Mackerel-Sky sheet (4.25 km)
     const cirrusVis = 1 - smoothstep(0.35, 0.85, overcastAmt);
+    const mackW = shapes ? shapes.mackerelLayer : 0.25;
+    const lentW = shapes ? shapes.lenticularVeil : 0.25;
+    const altoCov = clamp(this.lastRegime.weights.altocumulus * 0.78 + mackW * 0.24, 0, 0.90);
+    const altoOp = clamp((0.20 + mackW * 0.44 + lentW * 0.22) * (0.55 + L.twilightFactor * 0.55), 0, 0.72) * cirrusVis;
+    const au = this.altoDeckMat.uniforms;
+    au.uWindOffset.value.set(
+      (weather.cloudOffsetX * 0.000084 * 1.15 + 0.19) % 1,
+      (weather.cloudOffsetZ * 0.000084 * 1.15 + 0.43) % 1,
+    );
+    au.uCoverage.value = altoCov;
+    au.uOpacity.value = altoOp;
+    au.uChannelWeights.value.set(0.14, 0.25 + mackW * 0.95, 0.18 + lentW * 0.65);
+    au.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
+    au.uLitColor.value.setRGB(L.highLit.r, L.highLit.g, L.highLit.b);
+    au.uShadowColor.value.setRGB(L.highShadow.r, L.highShadow.g, L.highShadow.b);
+    au.uRimColor.value.setRGB(L.rim.r, L.rim.g, L.rim.b);
+    au.uRimStrength.value = L.rimStrength;
+    au.uTwilightFactor.value = L.twilightFactor;
+    au.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
+    au.uCamPos.value.copy(cameraPos);
+
+    // Sync cirrus streak layers (6.8 km and 8.8 km)
+    const cirrusW = this.lastRegime.weights.cirrus;
+    const sweepW = shapes ? shapes.sweepingCirrus : 0.55;
     const cLow = this.cirrusLowMat.uniforms;
     cLow.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000095 * 1.35) % 1,
-      (weather.cloudOffsetZ * 0.000095 * 1.35) % 1,
+      (weather.cloudOffsetX * 0.000072 * 1.35) % 1,
+      (weather.cloudOffsetZ * 0.000072 * 1.35) % 1,
     );
     cLow.uCoverage.value = Math.min(0.88, cirrusW * 0.95 + 0.08);
-    cLow.uOpacity.value = 0.52 * cirrusVis;
+    cLow.uOpacity.value = clamp(0.42 + sweepW * 0.24, 0.28, 0.68) * cirrusVis;
+    cLow.uChannelWeights.value.set(0.40 + sweepW * 0.75, 0.15 + mackW * 0.35, 0.18 + lentW * 0.45);
     cLow.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
-    cLow.uLitColor.value.setRGB(L.lit.r, L.lit.g, L.lit.b);
-    cLow.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);
+    cLow.uLitColor.value.setRGB(L.highLit.r, L.highLit.g, L.highLit.b);
+    cLow.uShadowColor.value.setRGB(L.highShadow.r, L.highShadow.g, L.highShadow.b);
     cLow.uRimColor.value.setRGB(L.rim.r, L.rim.g, L.rim.b);
     cLow.uRimStrength.value = L.rimStrength;
+    cLow.uTwilightFactor.value = L.twilightFactor;
     cLow.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     cLow.uCamPos.value.copy(cameraPos);
 
     const cHigh = this.cirrusHighMat.uniforms;
     cHigh.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000062 * 1.65 + 0.37) % 1,
-      (weather.cloudOffsetZ * 0.000062 * 1.65 + 0.53) % 1,
+      (weather.cloudOffsetX * 0.000048 * 1.65 + 0.37) % 1,
+      (weather.cloudOffsetZ * 0.000048 * 1.65 + 0.53) % 1,
     );
-    cHigh.uCoverage.value = Math.min(0.78, cirrusW * 0.85 + 0.06);
-    cHigh.uOpacity.value = 0.42 * cirrusVis;
+    cHigh.uCoverage.value = Math.min(0.82, cirrusW * 0.88 + 0.06);
+    cHigh.uOpacity.value = clamp(0.34 + lentW * 0.26, 0.24, 0.62) * cirrusVis;
+    cHigh.uChannelWeights.value.set(0.35 + sweepW * 0.55, 0.10 + mackW * 0.25, 0.30 + lentW * 0.75);
     cHigh.uKeyDir.value.set(L.keyDir.x, L.keyDir.y, L.keyDir.z);
-    cHigh.uLitColor.value.setRGB(L.lit.r, L.lit.g, L.lit.b);
-    cHigh.uShadowColor.value.setRGB(L.shadow.r, L.shadow.g, L.shadow.b);
+    cHigh.uLitColor.value.setRGB(L.highLit.r, L.highLit.g, L.highLit.b);
+    cHigh.uShadowColor.value.setRGB(L.highShadow.r, L.highShadow.g, L.highShadow.b);
     cHigh.uRimColor.value.setRGB(L.rim.r, L.rim.g, L.rim.b);
     cHigh.uRimStrength.value = L.rimStrength;
+    cHigh.uTwilightFactor.value = L.twilightFactor;
     cHigh.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     cHigh.uCamPos.value.copy(cameraPos);
 
@@ -1728,6 +1894,8 @@ export class CloudLayers {
     this.impostorMat.dispose();
     this.deckMesh.geometry.dispose();
     this.deckMat.dispose();
+    this.altoDeckMesh.geometry.dispose();
+    this.altoDeckMat.dispose();
     this.cirrusLowMesh.geometry.dispose();
     this.cirrusLowMat.dispose();
     this.cirrusHighMesh.geometry.dispose();

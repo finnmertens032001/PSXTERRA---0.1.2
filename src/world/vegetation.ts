@@ -11,6 +11,7 @@ import type { AppConfig } from '../config';
 import { clamp, lerp } from '../core/math';
 import { hash2D } from '../core/noise';
 import type { HeightSampler } from '../terrain/heightSampler';
+import { BIOME_ROCK, BIOME_SAND, BIOME_WATER } from '../terrain/mapTypes';
 import type { FoliageTextureSet } from '../textures/foliage';
 import type { BlobCaster } from './blobShadows';
 import type { TorchRockCollider, TorchStumpCollider } from './torchPlacement';
@@ -28,6 +29,7 @@ import {
   SPECIES_DWARF_PINE,
   SPECIES_MTN_SAPLING,
   SPECIES_PINE,
+  SPECIES_RED_ALDER,
   SPECIES_WILLOW,
   type ForestField,
   type ForestInstance,
@@ -131,8 +133,27 @@ export interface GroundContext {
   nearRottingWood?: boolean;
 }
 
-const GROUND_RADIUS_M = 58;
-const MICRO_RADIUS_M = 46;
+const GROUND_RADIUS_M = 118;
+const MICRO_RADIUS_M = 86;
+const FAR_GRASS_CELL_M = 128;
+const FAR_GRASS_RADIUS_M = 500;
+
+interface FarGrassCell {
+  key: string;
+  cellX: number;
+  cellZ: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  radius: number;
+  stale?: boolean;
+  grass: Float32Array;
+  grassCol: Float32Array;
+  tallGrass: Float32Array;
+  tallGrassCol: Float32Array;
+  wildflowers: Float32Array;
+  wildflowersCol: Float32Array;
+}
 
 interface CachedCell {
   key: string;
@@ -260,6 +281,7 @@ interface BandUniforms {
   uNearRadius: THREE.IUniform<number>;
   uGroundRadius: THREE.IUniform<number>;
   uMicroRadius: THREE.IUniform<number>;
+  uFarGrassRadius: THREE.IUniform<number>;
   uGladeGolden: THREE.IUniform<number>;
   uGladeCount: THREE.IUniform<number>;
   uGladeCenters: THREE.IUniform<THREE.Vector4[]>;
@@ -847,17 +869,17 @@ function makeFoliageBandMaterial(
   map: THREE.Texture,
   u: BandUniforms,
   swayAmp: number,
-  fadeMode: 'near' | 'shrub' | 'micro' | 'trunk',
+  fadeMode: 'near' | 'shrub' | 'micro' | 'trunk' | 'farGrass',
   leafFlutterAmp = 0.0,
   isDeciduous = false,
 ): THREE.MeshLambertMaterial {
   const isTrunk = fadeMode === 'trunk';
-  const isGroundCard = fadeMode === 'shrub' || fadeMode === 'micro';
+  const isGroundCard = fadeMode === 'shrub' || fadeMode === 'micro' || fadeMode === 'farGrass';
   const hasLeafFlutter = !isTrunk && leafFlutterAmp > 0;
   const mat = new THREE.MeshLambertMaterial({
     map,
     color: 0xffffff,
-    alphaTest: isTrunk ? 0.0 : 0.48,
+    alphaTest: isTrunk ? 0.0 : fadeMode === 'farGrass' ? 0.42 : 0.48,
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
@@ -870,6 +892,7 @@ function makeFoliageBandMaterial(
     shader.uniforms.uNearRadius = u.uNearRadius;
     shader.uniforms.uGroundRadius = u.uGroundRadius;
     shader.uniforms.uMicroRadius = u.uMicroRadius;
+    shader.uniforms.uFarGrassRadius = u.uFarGrassRadius;
     shader.uniforms.uGladeGolden = u.uGladeGolden;
     shader.uniforms.uGladeCount = u.uGladeCount;
     shader.uniforms.uGladeCenters = u.uGladeCenters;
@@ -900,6 +923,7 @@ function makeFoliageBandMaterial(
         uniform float uNearRadius;
         uniform float uGroundRadius;
         uniform float uMicroRadius;
+        uniform float uFarGrassRadius;
         varying vec3 vVegWorldPos;
         varying float vInstJitter;
         varying float vCamDist;
@@ -920,10 +944,12 @@ function makeFoliageBandMaterial(
           vCamDist = length(_vgInstXZ - uCameraPos.xz);
           ${
             fadeMode === 'micro'
-              ? `_vgCulled = vCamDist > uMicroRadius * (0.86 + vInstJitter * 0.18) + 2.0;`
+              ? `_vgCulled = vCamDist > uMicroRadius * (0.82 + vInstJitter * 0.20) + 2.5;`
               : fadeMode === 'shrub'
-                ? `_vgCulled = vCamDist > uGroundRadius * (0.64 + vInstJitter * 0.40) + 2.5;`
-                : `_vgCulled = vCamDist > uNearRadius * 1.04 + 12.0;`
+                ? `_vgCulled = vCamDist > uGroundRadius * (0.80 + vInstJitter * 0.24) + 3.0;`
+                : fadeMode === 'farGrass'
+                  ? `_vgCulled = vCamDist < uGroundRadius * 0.44 || vCamDist > uFarGrassRadius * (0.86 + vInstJitter * 0.16) + 8.0;`
+                  : `_vgCulled = vCamDist > uNearRadius * 1.04 + 12.0;`
           }
           ${hasLeafFlutter ? 'vVegInstXZ = _vgInstXZ;' : ''}
         #endif`,
@@ -996,15 +1022,23 @@ function makeFoliageBandMaterial(
         : fadeMode === 'micro'
           ? `
           float camD = vCamDist;
-          float fadeStart = uMicroRadius * (0.62 + vInstJitter * 0.18);
-          float fadeEnd = uMicroRadius * (0.86 + vInstJitter * 0.18);
+          float fadeStart = uMicroRadius * (0.56 + vInstJitter * 0.24);
+          float fadeEnd = uMicroRadius * (0.82 + vInstJitter * 0.20);
           float fadeVis = 1.0 - smoothstep(fadeStart, fadeEnd, camD);
           if (fadeVis <= bayer4Threshold(gl_FragCoord.xy) + 0.02) discard;
         `
-          : `
+          : fadeMode === 'farGrass'
+            ? `
           float camD = vCamDist;
-          float fadeStart = uGroundRadius * (0.40 + vInstJitter * 0.36);
-          float fadeEnd = uGroundRadius * (0.64 + vInstJitter * 0.40);
+          float fadeIn = smoothstep(uGroundRadius * (0.48 + vInstJitter * 0.14), uGroundRadius * (0.82 + vInstJitter * 0.16), camD);
+          float fadeOut = 1.0 - smoothstep(uFarGrassRadius * (0.66 + vInstJitter * 0.14), uFarGrassRadius * (0.86 + vInstJitter * 0.16), camD);
+          float fadeVis = fadeIn * fadeOut;
+          if (fadeVis <= bayer4Threshold(gl_FragCoord.xy) + 0.02) discard;
+        `
+            : `
+          float camD = vCamDist;
+          float fadeStart = uGroundRadius * (0.56 + vInstJitter * 0.24);
+          float fadeEnd = uGroundRadius * (0.80 + vInstJitter * 0.24);
           float fadeVis = 1.0 - smoothstep(fadeStart, fadeEnd, camD);
           if (fadeVis <= bayer4Threshold(gl_FragCoord.xy) + 0.02) discard;
         `;
@@ -1017,6 +1051,7 @@ function makeFoliageBandMaterial(
         uniform float uNearRadius;
         uniform float uGroundRadius;
         uniform float uMicroRadius;
+        uniform float uFarGrassRadius;
         uniform float uGladeGolden;
         uniform float uGladeCount;
         uniform vec4 uGladeCenters[${MAX_ACTIVE_GLADES}];
@@ -1307,6 +1342,11 @@ export class VegetationSystem {
   private readonly nearCells = new Map<string, CachedCell>();
   private readonly buildQueue: Array<{ key: string; cellX: number; cellZ: number; distSq: number }> = [];
   private readonly buildQueuedKeys = new Set<string>();
+  private readonly farGrassCells = new Map<string, FarGrassCell>();
+  private readonly farGrassQueue: Array<{ key: string; cellX: number; cellZ: number; distSq: number }> = [];
+  private readonly farGrassQueuedKeys = new Set<string>();
+  private lastPackedFarSig = '';
+  private farPackDirty = true;
   private readonly sampler: HeightSampler;
   private cfg: AppConfig;
   private undergrowthOnly = false;
@@ -1321,6 +1361,7 @@ export class VegetationSystem {
     uNearRadius: { value: 150 },
     uGroundRadius: { value: GROUND_RADIUS_M },
     uMicroRadius: { value: MICRO_RADIUS_M },
+    uFarGrassRadius: { value: FAR_GRASS_RADIUS_M },
     uGladeGolden: { value: 0 },
     uGladeCount: { value: 0 },
     uGladeCenters: {
@@ -1430,6 +1471,9 @@ export class VegetationSystem {
   private readonly hardyWhiteFlowerMat: THREE.MeshLambertMaterial;
   private readonly snowStoneMat: THREE.MeshLambertMaterial;
   private readonly snowJuniperMat: THREE.MeshLambertMaterial;
+  private readonly farGrassMat: THREE.MeshLambertMaterial;
+  private readonly farTallGrassMat: THREE.MeshLambertMaterial;
+  private readonly farWildflowerMat: THREE.MeshLambertMaterial;
 
   private readonly foliageRef: FoliageTextureSet;
   private readonly depthMats: THREE.Material[] = [];
@@ -1523,6 +1567,9 @@ export class VegetationSystem {
   private nearHardyWhiteFlowers!: PooledBucket;
   private nearSnowStones!: PooledBucket;
   private nearSnowJunipers!: PooledBucket;
+  private farGrass!: PooledBucket;
+  private farTallGrass!: PooledBucket;
+  private farWildflowers!: PooledBucket;
 
   private lastScanX = Infinity;
   private lastScanZ = Infinity;
@@ -1634,6 +1681,9 @@ export class VegetationSystem {
     this.hardyWhiteFlowerMat = makeFoliageBandMaterial(foliage.hardyWhiteFlower, this.uniforms, 0.085, 'micro');
     this.snowStoneMat = makeFoliageBandMaterial(foliage.snowStone, this.uniforms, 0.0, 'shrub');
     this.snowJuniperMat = makeFoliageBandMaterial(foliage.snowJuniper, this.uniforms, 0.028, 'shrub');
+    this.farGrassMat = makeFoliageBandMaterial(foliage.grassTuft, this.uniforms, 0.085, 'farGrass');
+    this.farTallGrassMat = makeFoliageBandMaterial(foliage.tallGrass, this.uniforms, 0.105, 'farGrass');
+    this.farWildflowerMat = makeFoliageBandMaterial(foliage.wildflower, this.uniforms, 0.080, 'farGrass');
 
     this.foliageRef = foliage;
     this.coniferDepthMat = makeVegSwayDepthMaterial(this.foliageRef.conifer, this.uniforms, 0.0);
@@ -1764,6 +1814,9 @@ export class VegetationSystem {
     this.disposeBucket(this.nearHardyWhiteFlowers);
     this.disposeBucket(this.nearSnowStones);
     this.disposeBucket(this.nearSnowJunipers);
+    this.disposeBucket(this.farGrass);
+    this.disposeBucket(this.farTallGrass);
+    this.disposeBucket(this.farWildflowers);
 
     const nearCap = Math.max(256, this.cfg.MAX_NEAR_TREES);
 
@@ -1785,12 +1838,12 @@ export class VegetationSystem {
     this.nearBushes = this.makeBucket(this.cardGeo, this.bushMat, Math.ceil(nearCap * 0.55), true, true, true, this.bushDepthMat);
     this.nearFerns = this.makeBucket(this.cardGeo, this.fernMat, Math.ceil(nearCap * 0.72), true);
     this.nearFernsShade = this.makeBucket(this.cardGeo, this.fernShadeMat, Math.ceil(nearCap * 0.65), true);
-    this.nearGrass = this.makeBucket(this.cardGeo, this.grassMat, Math.ceil(nearCap * 3.20), true);
-    this.nearBroadGrass = this.makeBucket(this.cardGeo, this.broadGrassMat, Math.ceil(nearCap * 1.60), true);
-    this.nearTallGrass = this.makeBucket(this.cardGeo, this.tallGrassMat, Math.ceil(nearCap * 2.00), true);
-    this.nearDryTufts = this.makeBucket(this.cardGeo, this.dryTuftMat, Math.ceil(nearCap * 0.70), true);
-    this.nearWildflowers = this.makeBucket(this.cardGeo, this.wildflowerMat, Math.ceil(nearCap * 1.10), true);
-    this.nearWildflowersCool = this.makeBucket(this.cardGeo, this.wildflowerCoolMat, Math.ceil(nearCap * 0.85), true);
+    this.nearGrass = this.makeBucket(this.cardGeo, this.grassMat, Math.ceil(nearCap * 5.20), true);
+    this.nearBroadGrass = this.makeBucket(this.cardGeo, this.broadGrassMat, Math.ceil(nearCap * 2.60), true);
+    this.nearTallGrass = this.makeBucket(this.cardGeo, this.tallGrassMat, Math.ceil(nearCap * 3.20), true);
+    this.nearDryTufts = this.makeBucket(this.cardGeo, this.dryTuftMat, Math.ceil(nearCap * 1.20), true);
+    this.nearWildflowers = this.makeBucket(this.cardGeo, this.wildflowerMat, Math.ceil(nearCap * 1.80), true);
+    this.nearWildflowersCool = this.makeBucket(this.cardGeo, this.wildflowerCoolMat, Math.ceil(nearCap * 1.40), true);
     this.nearStones = this.makeBucket(this.boulderGeo, this.stoneMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearReeds = this.makeBucket(this.cardGeo, this.reedMat, Math.ceil(nearCap * 0.30));
     this.nearSedges = this.makeBucket(this.cardGeo, this.sedgeMat, Math.ceil(nearCap * 0.30));
@@ -1842,6 +1895,9 @@ export class VegetationSystem {
     this.nearHardyWhiteFlowers = this.makeBucket(this.cardGeo, this.hardyWhiteFlowerMat, Math.ceil(nearCap * 0.30));
     this.nearSnowStones = this.makeBucket(this.cardGeo, this.snowStoneMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearSnowJunipers = this.makeBucket(this.cardGeo, this.snowJuniperMat, Math.ceil(nearCap * 0.40), false, true, true, this.snowJuniperDepthMat);
+    this.farGrass = this.makeBucket(this.cardGeo, this.farGrassMat, 12000, true, false, false);
+    this.farTallGrass = this.makeBucket(this.cardGeo, this.farTallGrassMat, 6500, true, false, false);
+    this.farWildflowers = this.makeBucket(this.cardGeo, this.farWildflowerMat, 3000, true, false, false);
   }
 
   /** Shifts savanna grasses between dry golden straw/copper and wet-season fresh green (zero shader recompile). */
@@ -1997,9 +2053,14 @@ export class VegetationSystem {
     this.nearCells.clear();
     this.buildQueue.length = 0;
     this.buildQueuedKeys.clear();
+    this.farGrassCells.clear();
+    this.farGrassQueue.length = 0;
+    this.farGrassQueuedKeys.clear();
     this.lastScanX = Infinity;
     this.lastPackedCellSig = '';
+    this.lastPackedFarSig = '';
     this.packDirty = true;
+    this.farPackDirty = true;
   }
 
   private invalidateRegion(minX: number, minZ: number, sizeM: number, markStale: boolean): void {
@@ -2012,8 +2073,18 @@ export class VegetationSystem {
         else this.nearCells.delete(k);
       }
     }
+    for (const [k, c] of this.farGrassCells.entries()) {
+      const half = FAR_GRASS_CELL_M * 0.5;
+      if (c.cx + half >= minX && c.cx - half <= maxX && c.cz + half >= minZ && c.cz - half <= maxZ) {
+        if (markStale) c.stale = true;
+        else this.farGrassCells.delete(k);
+      }
+    }
     this.lastScanX = Infinity;
-    if (!markStale) this.packDirty = true;
+    if (!markStale) {
+      this.packDirty = true;
+      this.farPackDirty = true;
+    }
   }
 
   sampleForestAt(wx: number, wz: number): ForestSample | null {
@@ -2448,7 +2519,7 @@ export class VegetationSystem {
             : gk === 'stone'
               ? 1.4
               : Math.max(this.waterMarginM, 3.2)
-          : inst.species === SPECIES_WILLOW || inst.species === SPECIES_ALDER
+          : inst.species === SPECIES_WILLOW || inst.species === SPECIES_ALDER || inst.species === SPECIES_RED_ALDER
             ? Math.max(4.0, this.waterMarginM * 0.58)
             : inst.species === SPECIES_BIRCH || inst.species === SPECIES_ASPEN
               ? Math.max(5.0, this.waterMarginM * 0.78)
@@ -2988,7 +3059,261 @@ export class VegetationSystem {
   }
 
   private getEffectiveGroundRadius(): number {
-    return clamp(GROUND_RADIUS_M * this.qualityRadiusScale, 36, 72);
+    return clamp(GROUND_RADIUS_M * this.qualityRadiusScale, 56, 140);
+  }
+
+  private getEffectiveFarGrassRadius(): number {
+    return clamp(FAR_GRASS_RADIUS_M * this.qualityRadiusScale, 260, 560);
+  }
+
+  private buildFarGrassCell(cellX: number, cellZ: number): FarGrassCell | null {
+    const cellSize = FAR_GRASS_CELL_M;
+    const cx = (cellX + 0.5) * cellSize;
+    const cz = (cellZ + 0.5) * cellSize;
+    const centerH = this.sampler.heightAt(cx, cz);
+    if (centerH === null) return null;
+
+    const effDensity = clamp(this.cfg.FOREST_DENSITY_SCALE * this.qualityDensityScale, 0.0, 2.0);
+    if (effDensity <= 0.01) {
+      const empty = new Float32Array(0);
+      return {
+        key: `far:${cellX},${cellZ}`,
+        cellX,
+        cellZ,
+        cx,
+        cy: centerH,
+        cz,
+        radius: cellSize * 0.72,
+        grass: empty,
+        grassCol: empty,
+        tallGrass: empty,
+        tallGrassCol: empty,
+        wildflowers: empty,
+        wildflowersCol: empty,
+      };
+    }
+
+    const grass: number[] = [];
+    const grassCol: number[] = [];
+    const tallGrass: number[] = [];
+    const tallGrassCol: number[] = [];
+    const wildflowers: number[] = [];
+    const wildflowersCol: number[] = [];
+
+    const step = 10.5;
+    const stepsPerSide = Math.floor(cellSize / step);
+    const startX = cellX * cellSize;
+    const startZ = cellZ * cellSize;
+    const ctx = this._groundCtx;
+    let minY = centerH;
+    let maxY = centerH;
+
+    for (let gz = 0; gz < stepsPerSide; gz++) {
+      for (let gx = 0; gx < stepsPerSide; gx++) {
+        const hx = Math.floor((startX + gx * step) * 0.5);
+        const hz = Math.floor((startZ + gz * step) * 0.5);
+        const jx = hash2D(hx, hz, 7103 + this.mapSeed);
+        const jz = hash2D(hx, hz, 7211 + this.mapSeed);
+        const rKeep = hash2D(hx, hz, 7309 + this.mapSeed);
+        if (rKeep > clamp(0.72 * effDensity, 0.08, 0.92)) continue;
+
+        const wx = startX + (gx + 0.14 + jx * 0.72) * step;
+        const wz = startZ + (gz + 0.14 + jz * 0.72) * step;
+
+        const sample = this.sampleForestAt(wx, wz);
+        const density = sample?.density ?? 0;
+        if (density > 0.36) continue;
+
+        if (this.waterSdfFn && this.waterSdfFn(wx, wz) < 3.4) continue;
+
+        ctx.biomeCode = undefined;
+        ctx.moisture = undefined;
+        ctx.altRatio = undefined;
+        ctx.snowCoverage = undefined;
+        ctx.season = undefined;
+        ctx.isExcluded = undefined;
+        ctx.nearRottingWood = undefined;
+        if (this.groundContextProvider) {
+          this.groundContextProvider(wx, wz, ctx);
+          if (ctx.isExcluded) continue;
+          if (
+            ctx.biomeCode === BIOME_WATER ||
+            ctx.biomeCode === BIOME_SAND ||
+            ctx.biomeCode === BIOME_ROCK
+          ) {
+            continue;
+          }
+          if ((ctx.snowCoverage ?? 0) > 0.38) continue;
+        }
+
+        const h = this.sampler.heightAt(wx, wz);
+        if (h === null || !shouldPlaceOnTerrainSlope(this.sampler, wx, wz, h, true, 'grass')) continue;
+        if (h < minY) minY = h;
+        if (h + 1.2 > maxY) maxY = h + 1.2;
+
+        const rKind = hash2D(hx, hz, 7417 + this.mapSeed);
+        const rSize = hash2D(hx, hz, 7523 + this.mapSeed);
+        const yaw = hash2D(hx, hz, 7639 + this.mapSeed) * Math.PI * 2;
+        const isGlade = sample?.forestType === FOREST_TYPE_SUNNY_GLADE;
+        const isFlower =
+          ctx.season !== 'winter' &&
+          (ctx.snowCoverage ?? 0) <= 0.08 &&
+          (isGlade ? rKind > 0.56 : rKind > 0.88);
+        const isTall = !isFlower && rKind > 0.44;
+
+        const widthM = isFlower ? 2.1 + rSize * 1.4 : isTall ? 2.6 + rSize * 1.7 : 2.8 + rSize * 1.9;
+        const heightM = isFlower ? 0.52 + rSize * 0.28 : isTall ? 0.72 + rSize * 0.42 : 0.54 + rSize * 0.32;
+
+        _pos.set(wx, h - 0.10, wz);
+        _euler.set(0, yaw, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(widthM, heightM, widthM);
+        _m4.compose(_pos, _quat, _scale);
+
+        // Soft tint matching close-up turf/grass palette
+        const tn = hash2D(Math.round(wx * 0.5), Math.round(wz * 0.5), 9923);
+        const baseB = 0.86 + tn * 0.18;
+        const warmShift = isFlower ? 0.3 : 0;
+        let r = baseB + warmShift * 0.08;
+        let g = baseB;
+        let bl = baseB - warmShift * 0.06;
+        if (density > 0.10) {
+          const s = clamp((density - 0.10) / 0.35, 0, 1);
+          r *= lerp(1.0, 0.72, s);
+          g *= lerp(1.0, 0.70, s);
+          bl *= lerp(1.0, 0.66, s);
+        }
+        const moist = ctx.moisture ?? 0.52;
+        if (moist < 0.42) {
+          const d = clamp((0.42 - moist) / 0.30, 0, 1);
+          r *= lerp(1.0, 1.12, d);
+          g *= lerp(1.0, 0.98, d);
+          bl *= lerp(1.0, 0.76, d);
+        }
+        const sc = ctx.snowCoverage ?? 0;
+        if (sc > 0.05) {
+          const f = clamp((sc - 0.05) / 0.55, 0, 0.72);
+          r = lerp(r, 0.92, f);
+          g = lerp(g, 0.97, f);
+          bl = lerp(bl, 1.08, f);
+        }
+
+        const dst = isFlower ? wildflowers : isTall ? tallGrass : grass;
+        const dstCol = isFlower ? wildflowersCol : isTall ? tallGrassCol : grassCol;
+        for (let k = 0; k < 16; k++) dst.push(_m4.elements[k]);
+        dstCol.push(clamp(r, 0.36, 1.14), clamp(g, 0.36, 1.12), clamp(bl, 0.34, 1.12));
+      }
+    }
+
+    const halfH = Math.max(8, (maxY - minY) * 0.5);
+    return {
+      key: `far:${cellX},${cellZ}`,
+      cellX,
+      cellZ,
+      cx,
+      cy: (minY + maxY) * 0.5,
+      cz,
+      radius: Math.hypot(cellSize * 0.72, halfH),
+      grass: new Float32Array(grass),
+      grassCol: new Float32Array(grassCol),
+      tallGrass: new Float32Array(tallGrass),
+      tallGrassCol: new Float32Array(tallGrassCol),
+      wildflowers: new Float32Array(wildflowers),
+      wildflowersCol: new Float32Array(wildflowersCol),
+    };
+  }
+
+  private scanFarGrassCells(px: number, pz: number): void {
+    const farR = this.getEffectiveFarGrassRadius();
+    const keepR = farR + FAR_GRASS_CELL_M * 1.1;
+
+    for (const [k, c] of this.farGrassCells.entries()) {
+      if (Math.hypot(c.cx - px, c.cz - pz) > keepR) {
+        this.farGrassCells.delete(k);
+        this.farPackDirty = true;
+      }
+    }
+
+    const gx0 = Math.floor((px - farR) / FAR_GRASS_CELL_M);
+    const gx1 = Math.floor((px + farR) / FAR_GRASS_CELL_M);
+    const gz0 = Math.floor((pz - farR) / FAR_GRASS_CELL_M);
+    const gz1 = Math.floor((pz + farR) / FAR_GRASS_CELL_M);
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cx = (gx + 0.5) * FAR_GRASS_CELL_M;
+        const cz = (gz + 0.5) * FAR_GRASS_CELL_M;
+        const d = Math.hypot(cx - px, cz - pz);
+        if (d > farR + FAR_GRASS_CELL_M * 0.65) continue;
+        const k = `far:${gx},${gz}`;
+        const existingCell = this.farGrassCells.get(k);
+        if ((existingCell && !existingCell.stale) || this.farGrassQueuedKeys.has(k)) continue;
+        if (this.sampler.heightAt(cx, cz) === null) continue;
+        this.farGrassQueuedKeys.add(k);
+        this.farGrassQueue.push({ key: k, cellX: gx, cellZ: gz, distSq: d * d });
+      }
+    }
+
+    this.farGrassQueue.sort((a, b) => a.distSq - b.distSq);
+  }
+
+  private pumpFarGrassBuilds(budgetMs = 2.0): void {
+    if (this.farGrassQueue.length === 0) return;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let builtAny = false;
+
+    while (this.farGrassQueue.length > 0) {
+      const next = this.farGrassQueue.shift()!;
+      this.farGrassQueuedKeys.delete(next.key);
+      const cell = this.buildFarGrassCell(next.cellX, next.cellZ);
+      if (cell) {
+        this.farGrassCells.set(next.key, cell);
+        this.farPackDirty = true;
+      }
+      builtAny = true;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (builtAny && now - t0 >= budgetMs) break;
+    }
+  }
+
+  private packVisibleFarGrass(px: number, pz: number, forcePack = false): void {
+    const farR = this.getEffectiveFarGrassRadius();
+    const minDist = Math.max(0, this.getEffectiveGroundRadius() * 0.42 - FAR_GRASS_CELL_M * 0.75);
+    const maxSq = (farR + FAR_GRASS_CELL_M * 0.85) ** 2;
+
+    const visible: Array<{ cell: FarGrassCell; distSq: number }> = [];
+    for (const c of this.farGrassCells.values()) {
+      const dx = c.cx - px;
+      const dz = c.cz - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > maxSq) continue;
+      if (dSq < minDist * minDist) continue;
+      if (dSq > FAR_GRASS_CELL_M * FAR_GRASS_CELL_M) {
+        _sphere.set(_pos.set(c.cx, c.cy, c.cz), c.radius);
+        if (!_frustum.intersectsSphere(_sphere)) continue;
+      }
+      visible.push({ cell: c, distSq: dSq });
+    }
+    visible.sort((a, b) => a.distSq - b.distSq);
+
+    let sig = `${visible.length}`;
+    for (let i = 0; i < visible.length; i++) {
+      sig += `|${visible[i].cell.key}`;
+    }
+    if (!forcePack && sig === this.lastPackedFarSig) return;
+    this.lastPackedFarSig = sig;
+
+    this.resetBucket(this.farGrass);
+    this.resetBucket(this.farTallGrass);
+    this.resetBucket(this.farWildflowers);
+    for (let i = 0; i < visible.length; i++) {
+      const c = visible[i].cell;
+      this.appendBucket(this.farGrass, c.grass, undefined, c.grassCol);
+      this.appendBucket(this.farTallGrass, c.tallGrass, undefined, c.tallGrassCol);
+      this.appendBucket(this.farWildflowers, c.wildflowers, undefined, c.wildflowersCol);
+    }
+    this.finalizeBucket(this.farGrass);
+    this.finalizeBucket(this.farTallGrass);
+    this.finalizeBucket(this.farWildflowers);
   }
 
   private scanNeededCells(px: number, pz: number): void {
@@ -3340,7 +3665,8 @@ export class VegetationSystem {
     this.uniforms.uCameraPos.value.copy(camera.position);
     this.uniforms.uNearRadius.value = this.getEffectiveNearRadius();
     this.uniforms.uGroundRadius.value = this.getEffectiveGroundRadius();
-    this.uniforms.uMicroRadius.value = clamp(MICRO_RADIUS_M * this.qualityRadiusScale, 28, 56);
+    this.uniforms.uMicroRadius.value = clamp(MICRO_RADIUS_M * this.qualityRadiusScale, 48, 104);
+    this.uniforms.uFarGrassRadius.value = this.getEffectiveFarGrassRadius();
 
     if (!isTerrain || !this.cfg.ENABLE_DENSE_FOREST) {
       this.group.visible = false;
@@ -3357,20 +3683,24 @@ export class VegetationSystem {
       (this.buildQueue.length === 0 && elapsed - this.lastScanTime > 1.2);
     if (needScan) {
       this.scanNeededCells(px, pz);
+      this.scanFarGrassCells(px, pz);
       this.lastScanX = px;
       this.lastScanZ = pz;
       this.lastScanTime = elapsed;
     }
 
     this.pumpCellBuilds(4.5);
+    this.pumpFarGrassBuilds(2.2);
 
     const yaw = camera.rotation.y;
     const pitch = camera.rotation.x;
     const camMoved = !Number.isFinite(this.lastPackX) ? Infinity : Math.hypot(px - this.lastPackX, pz - this.lastPackZ);
     const camTurned = Math.abs(yaw - this.lastPackYaw) + Math.abs(pitch - this.lastPackPitch);
-    if (this.packDirty || camMoved > 1.5 || camTurned > 0.03) {
+    if (this.packDirty || this.farPackDirty || camMoved > 1.5 || camTurned > 0.03) {
       this.packVisibleInstances(camera, px, pz, this.packDirty);
+      this.packVisibleFarGrass(px, pz, this.farPackDirty);
       this.packDirty = false;
+      this.farPackDirty = false;
       this.lastPackX = px;
       this.lastPackZ = pz;
       this.lastPackYaw = yaw;
@@ -3618,6 +3948,9 @@ export class VegetationSystem {
     this.disposeBucket(this.nearHardyWhiteFlowers);
     this.disposeBucket(this.nearSnowStones);
     this.disposeBucket(this.nearSnowJunipers);
+    this.disposeBucket(this.farGrass);
+    this.disposeBucket(this.farTallGrass);
+    this.disposeBucket(this.farWildflowers);
     this.cardGeo.dispose();
     this.matGeo.dispose();
     this.boulderGeo.dispose();
@@ -3699,6 +4032,9 @@ export class VegetationSystem {
     this.hardyWhiteFlowerMat.dispose();
     this.snowStoneMat.dispose();
     this.snowJuniperMat.dispose();
+    this.farGrassMat.dispose();
+    this.farTallGrassMat.dispose();
+    this.farWildflowerMat.dispose();
     for (const dm of this.depthMats) dm.dispose();
     this.group.parent?.remove(this.group);
   }

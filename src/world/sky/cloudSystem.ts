@@ -7,6 +7,7 @@
 
 import { clamp, lerp, smoothstep } from '../../core/math';
 import { hash1D, hash2D } from '../../core/noise';
+import type { TwilightCloudShapeWeights } from './twilightProfiles';
 
 export type CloudKind =
   | 'stratus'
@@ -39,8 +40,8 @@ export const CLOUD_ALTITUDE_BANDS: Readonly<Record<CloudKind, CloudBandRange>> =
   cumulonimbus: { minBaseM: 900, maxBaseM: 1650, minTopM: 6500, maxTopM: 10000 },
 };
 
-/** Square wrapping world domain (m) centered on world origin (0, 0) — never on cameraPos. */
-export const CLOUD_DOMAIN_M = 28000;
+/** Square wrapping world domain (m) centered on world origin (0, 0) — larger 36 km map prevents repetition. */
+export const CLOUD_DOMAIN_M = 36000;
 export const CLOUD_HALF_DOMAIN_M = CLOUD_DOMAIN_M * 0.5;
 
 /** Flight ceiling above local ground (m) so the player can fly well above 10 km cloud tops. */
@@ -54,10 +55,10 @@ export const SKY_DOME_RADIUS_M = 58000;
 export const STAR_FIELD_RADIUS_M = 48000;
 
 /** LOD transition distances (m) with overlap bands for stable world-space dithering. */
-export const CLOUD_LOD_NEAR_END_M = 7500;
-export const CLOUD_LOD_IMPOSTOR_START_M = 6000;
-export const CLOUD_LOD_IMPOSTOR_END_M = 18000;
-export const CLOUD_LOD_FAR_START_M = 14500;
+export const CLOUD_LOD_NEAR_END_M = 7800;
+export const CLOUD_LOD_IMPOSTOR_START_M = 6200;
+export const CLOUD_LOD_IMPOSTOR_END_M = 20500;
+export const CLOUD_LOD_FAR_START_M = 16500;
 
 export interface CloudQualityConfig {
   readonly id: 'off' | ConcreteCloudQuality;
@@ -105,8 +106,8 @@ export const CLOUD_QUALITY_PRESETS: Readonly<Record<'off' | ConcreteCloudQuality
     enabled: true,
     nearEndM: 4800,
     impostorStartM: 3600,
-    impostorEndM: 13500,
-    farStartM: 11000,
+    impostorEndM: 14500,
+    farStartM: 11500,
     puffDetailRatio: 0.58,
     showCirrusLow: true,
     showCirrusHigh: false,
@@ -139,10 +140,10 @@ export const CLOUD_QUALITY_PRESETS: Readonly<Record<'off' | ConcreteCloudQuality
   high: {
     id: 'high',
     enabled: true,
-    nearEndM: 10500,
-    impostorStartM: 8500,
-    impostorEndM: 24500,
-    farStartM: 19000,
+    nearEndM: 10800,
+    impostorStartM: 8800,
+    impostorEndM: 26500,
+    farStartM: 20500,
     puffDetailRatio: 1.0,
     showCirrusLow: true,
     showCirrusHigh: true,
@@ -152,7 +153,7 @@ export const CLOUD_QUALITY_PRESETS: Readonly<Record<'off' | ConcreteCloudQuality
     showWisps: true,
     shadowEnabled: true,
     lightUpdateIntervalS: 0.08,
-    labelHint: 'High (full 3D cauliflower clusters to 10.5 km)',
+    labelHint: 'High (full 3D cauliflower clusters to 10.8 km)',
   },
 };
 
@@ -197,6 +198,11 @@ export interface WorldCloudAnchor {
   z: number;
   /** Horizontal footprint radius (m). */
   radiusM: number;
+  /** Anisotropic X/Z stretch factors for elongated bars, lenticular shelves, and cirrus plumes. */
+  stretchX: number;
+  stretchZ: number;
+  /** Distant impostor atlas tile (0..3). */
+  impostorTile: number;
   /** Wind drift multiplier (higher clouds move faster / sheared). */
   windFactor: number;
   /** Rotation in radians around Y axis. */
@@ -305,19 +311,22 @@ export function selectCloudLod(distM: number, cfg: CloudQualityConfig = CLOUD_QU
 }
 
 /**
- * Computes weather, season, and time-of-day cloud regime.
+ * Computes weather, season, time-of-day, and twilight-style cloud regime.
  * - Low coverage yields crisp clear-sky days (sparse fair-weather cumulus/cirrus).
  * - Warm summer afternoons favor cauliflower cumulus, towering cumulus & storms.
  * - Cool mornings favor low stratus / valley fog layers.
  * - Autumn/winter favor broad stratocumulus & overcast sheets.
+ * - Twilight cloud styles shift the emphasis between stratocumulus bars,
+ *   dappled altocumulus mackerel ripples, sweeping cirrus, and towers.
  */
 export function resolveCloudRegime(
   baseCoverage: number,
   dayOfYear: number,
   latDeg: number,
   hourLocal: number,
+  twilightShapes?: TwilightCloudShapeWeights,
 ): CloudRegime {
-  const cov = clamp(baseCoverage, 0, 1);
+  const cov = clamp(baseCoverage + (twilightShapes?.coverageBias ?? 0) * (1 - smoothstep(0.65, 0.95, baseCoverage)), 0, 1);
   // Hemisphere-aware season phase (0 = winter solstice, 0.5 = summer solstice)
   const rawPhase = ((dayOfYear - 355 + 365) % 365) / 365;
   const seasonPhase = latDeg < 0 ? (rawPhase + 0.5) % 1 : rawPhase;
@@ -337,13 +346,18 @@ export function resolveCloudRegime(
   const stormFactor =
     smoothstep(0.56, 0.90, cov) * (0.45 + warmth * 0.35 + afternoonConvect * 0.35);
 
+  const stratoBarGain = twilightShapes ? 0.85 + twilightShapes.stratoBars * 0.45 : 1.0;
+  const mackerelGain = twilightShapes ? 0.80 + twilightShapes.mackerelLayer * 0.55 : 1.0;
+  const cirrusGain = twilightShapes ? 0.78 + twilightShapes.sweepingCirrus * 0.52 : 1.0;
+  const towerGain = twilightShapes ? twilightShapes.towerBoost : 1.0;
+
   const stratusWeight = clamp(
-    cov * (0.28 + morningFog * 0.72 + (1 - warmth) * 0.32) - clearSkyFactor * 0.35,
+    cov * (0.28 + morningFog * 0.72 + (1 - warmth) * 0.32 + (twilightShapes?.lenticularVeil ?? 0) * 0.22) - clearSkyFactor * 0.35,
     0,
     1,
   );
   const stratocumulusWeight = clamp(
-    cov * (0.42 + (1 - warmth) * 0.45 + smoothstep(0.45, 0.85, cov) * 0.25) - clearSkyFactor * 0.40,
+    (cov * (0.42 + (1 - warmth) * 0.45 + smoothstep(0.45, 0.85, cov) * 0.25) - clearSkyFactor * 0.40) * stratoBarGain,
     0,
     1,
   );
@@ -353,17 +367,17 @@ export function resolveCloudRegime(
     1,
   );
   const towerWeight = clamp(
-    smoothstep(0.26, 0.78, cov) * (0.42 + warmth * 0.32 + afternoonConvect * 0.42),
+    smoothstep(0.26, 0.78, cov) * (0.42 + warmth * 0.32 + afternoonConvect * 0.42) * towerGain,
     0,
     1,
   );
   const altocumulusWeight = clamp(
-    smoothstep(0.14, 0.68, cov) * (0.55 + (1 - Math.abs(seasonPhase - 0.75) * 2.0) * 0.18),
+    smoothstep(0.10, 0.65, cov) * (0.55 + (1 - Math.abs(seasonPhase - 0.75) * 2.0) * 0.18) * mackerelGain,
     0,
     1,
   );
   const cirrusWeight = clamp(
-    (0.16 + cov * 0.64) * (1 - stormFactor * 0.25),
+    (0.18 + cov * 0.64) * (1 - stormFactor * 0.25) * cirrusGain,
     0,
     1,
   );
@@ -434,12 +448,11 @@ export function evaluateCloudLifeState(
 
 /** Computes organic, jittered non-grid (x, z) coordinates inside [-half, +half]. */
 function sampleJitteredPos(idx: number, total: number, seed: number, half: number): { x: number; z: number } {
-  // Golden-angle spiral base + multi-hash perturbation avoids any square grid or rows
   const frac = (idx + 0.37 + (hash1D(idx, seed + 11) - 0.5) * 0.48) / Math.max(1, total);
   const r = Math.sqrt(clamp(frac, 0.015, 1)) * half * 0.96;
   const angle = idx * 2.399963229728653 + (hash1D(idx, seed + 29) - 0.5) * 1.35;
-  const jx = (hash2D(idx, 1, seed + 47) - 0.5) * 2300;
-  const jz = (hash2D(idx, 2, seed + 61) - 0.5) * 2300;
+  const jx = (hash2D(idx, 1, seed + 47) - 0.5) * 2800;
+  const jz = (hash2D(idx, 2, seed + 61) - 0.5) * 2800;
   return {
     x: wrapCloudCoord(Math.cos(angle) * r + jx),
     z: wrapCloudCoord(Math.sin(angle) * r + jz),
@@ -455,12 +468,12 @@ function buildClusterPuffs(
   const puffs: CloudPuffSeed[] = [];
 
   if (kind === 'stratus') {
-    const count = 4 + Math.floor(hash1D(seed, 101) * 3);
+    const count = 5 + Math.floor(hash1D(seed, 101) * 3);
     for (let i = 0; i < count; i++) {
       const a = hash1D(i, seed + 13) * Math.PI * 2;
-      const d = hash1D(i, seed + 31) * radiusM * 0.68;
-      const sx = radiusM * (0.44 + hash1D(i, seed + 43) * 0.40);
-      const sz = radiusM * (0.34 + hash1D(i, seed + 59) * 0.36);
+      const d = hash1D(i, seed + 31) * radiusM * 0.72;
+      const sx = radiusM * (0.46 + hash1D(i, seed + 43) * 0.42);
+      const sz = radiusM * (0.30 + hash1D(i, seed + 59) * 0.34);
       const sy = Math.max(40, heightM * (0.45 + hash1D(i, seed + 71) * 0.35));
       puffs.push({
         ox: Math.cos(a) * d,
@@ -479,13 +492,12 @@ function buildClusterPuffs(
   }
 
   if (kind === 'stratocumulus') {
-    // Broad rolling flat-bottomed lumpy blanket clusters
-    const count = 6 + Math.floor(hash1D(seed, 163) * 4);
+    const count = 7 + Math.floor(hash1D(seed, 163) * 4);
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + (hash1D(i, seed + 17) - 0.5) * 0.9;
-      const d = (0.14 + hash1D(i, seed + 29) * 0.72) * radiusM;
-      const sx = radiusM * (0.34 + hash1D(i, seed + 43) * 0.28);
-      const sz = radiusM * (0.30 + hash1D(i, seed + 57) * 0.26);
+      const d = (0.14 + hash1D(i, seed + 29) * 0.74) * radiusM;
+      const sx = radiusM * (0.36 + hash1D(i, seed + 43) * 0.30);
+      const sz = radiusM * (0.28 + hash1D(i, seed + 57) * 0.24);
       const sy = Math.max(75, heightM * (0.38 + hash1D(i, seed + 73) * 0.28));
       puffs.push({
         ox: Math.cos(a) * d,
@@ -504,7 +516,6 @@ function buildClusterPuffs(
   }
 
   if (kind === 'cumulus') {
-    // Fair-weather cumulus: crisp flat base + rounded sunlit crowns
     const count = 6 + Math.floor(hash1D(seed, 211) * 4);
     for (let i = 0; i < count; i++) {
       const isCrown = i >= count - 2;
@@ -533,11 +544,10 @@ function buildClusterPuffs(
   }
 
   if (kind === 'cumulus_tower') {
-    // Towering cauliflower cumulus congestus: wide flat base + stacked swelling lobes
     const tiers = 4;
     for (let t = 0; t < tiers; t++) {
       const hFrac = t / (tiers - 1);
-      const count = t === 0 ? 4 : t === tiers - 1 ? 3 : 3;
+      const count = t === 0 ? 4 : 3;
       const spread = t === 0 ? radiusM * 0.56 : radiusM * (0.36 - hFrac * 0.14);
       for (let i = 0; i < count; i++) {
         const a = (i / count) * Math.PI * 2 + hash1D(t * 19 + i, seed + 29) * 0.85;
@@ -563,16 +573,16 @@ function buildClusterPuffs(
   }
 
   if (kind === 'altocumulus') {
-    const count = 4 + Math.floor(hash1D(seed, 313) * 3);
+    const count = 5 + Math.floor(hash1D(seed, 313) * 3);
     for (let i = 0; i < count; i++) {
       const a = hash1D(i, seed + 17) * Math.PI * 2;
-      const d = hash1D(i, seed + 29) * radiusM * 0.65;
-      const sx = radiusM * (0.32 + hash1D(i, seed + 47) * 0.28);
-      const sz = radiusM * (0.26 + hash1D(i, seed + 61) * 0.24);
-      const sy = Math.max(68, heightM * (0.40 + hash1D(i, seed + 73) * 0.28));
+      const d = hash1D(i, seed + 29) * radiusM * 0.72;
+      const sx = radiusM * (0.34 + hash1D(i, seed + 47) * 0.30);
+      const sz = radiusM * (0.24 + hash1D(i, seed + 61) * 0.22);
+      const sy = Math.max(60, heightM * (0.38 + hash1D(i, seed + 73) * 0.26));
       puffs.push({
         ox: Math.cos(a) * d,
-        oy: hash1D(i, seed + 87) * heightM * 0.36 + sy * 0.38,
+        oy: hash1D(i, seed + 87) * heightM * 0.34 + sy * 0.36,
         oz: Math.sin(a) * d,
         sx,
         sy,
@@ -587,7 +597,6 @@ function buildClusterPuffs(
   }
 
   if (kind === 'cumulonimbus') {
-    // Broad flat dark storm base + towering column + spreading anvil crown reaching up to 10 km
     const tiers = 5;
     for (let t = 0; t < tiers; t++) {
       const hFrac = t / (tiers - 1);
@@ -621,19 +630,23 @@ function buildClusterPuffs(
     return puffs;
   }
 
-  // Fallback cirrus tuft cluster
-  puffs.push({
-    ox: 0,
-    oy: 0,
-    oz: 0,
-    sx: radiusM * 0.9,
-    sy: Math.max(40, heightM * 0.5),
-    sz: radiusM * 0.35,
-    rotY: hash1D(seed, 503) * Math.PI * 2,
-    shadeBias: 0.15,
-    importance: 0.1,
-    morphOffset: hash1D(seed, 509),
-  });
+  // Cirrus 3D feathery tuft cluster
+  const cCount = 4 + Math.floor(hash1D(seed, 501) * 3);
+  for (let i = 0; i < cCount; i++) {
+    const t = i / Math.max(1, cCount - 1) - 0.5;
+    puffs.push({
+      ox: t * radiusM * 1.15,
+      oy: (hash1D(i, seed + 511) - 0.5) * heightM * 0.4,
+      oz: (hash1D(i, seed + 521) - 0.5) * radiusM * 0.36,
+      sx: radiusM * (0.48 + hash1D(i, seed + 531) * 0.34),
+      sy: Math.max(36, heightM * (0.36 + hash1D(i, seed + 541) * 0.25)),
+      sz: radiusM * (0.20 + hash1D(i, seed + 551) * 0.18),
+      rotY: hash1D(i, seed + 561) * Math.PI * 2,
+      shadeBias: 0.15,
+      importance: i < 2 ? 0.12 : i / cCount,
+      morphOffset: hash1D(i, seed + 571),
+    });
+  }
   return puffs;
 }
 
@@ -669,32 +682,65 @@ export function buildWorldCloudLayout(seed = 4111): WorldCloudLayout {
       const baseY = band.minBaseM + hash1D(i, s + 3) * (band.maxBaseM - band.minBaseM);
       const rawHeight =
         kind === 'cumulonimbus'
-          ? 5600 + hash1D(i, s + 7) * 2900
+          ? 5200 + hash1D(i, s + 7) * 2600
           : kind === 'cumulus_tower'
-            ? 1850 + hash1D(i, s + 7) * 2050
+            ? 1650 + hash1D(i, s + 7) * 1550
             : kind === 'cumulus'
-              ? 340 + hash1D(i, s + 7) * 780
+              ? 320 + hash1D(i, s + 7) * 600
               : kind === 'stratocumulus'
                 ? 240 + hash1D(i, s + 7) * 320
                 : kind === 'altocumulus'
-                  ? 180 + hash1D(i, s + 7) * 280
-                  : 100 + hash1D(i, s + 7) * 220;
+                  ? 200 + hash1D(i, s + 7) * 260
+                  : kind === 'cirrus'
+                    ? 150 + hash1D(i, s + 7) * 200
+                    : 130 + hash1D(i, s + 7) * 210;
       const topY = Math.min(band.maxTopM, baseY + rawHeight);
       const radiusM = minR + hash1D(i, s + 15) * (maxR - minR);
       const puffs = buildClusterPuffs(kind, radiusM, Math.max(80, topY - baseY), s + 31);
-      // Stagger appear thresholds so weather & coverage bring clouds in/out organically
+
+      // Shape diversity kept compact so stretched clouds never break into separated blobs
+      let stretchX = 1.0;
+      let stretchZ = 1.0;
+      let impostorTile = 0;
+      if (kind === 'stratocumulus') {
+        stretchX = 1.18 + hash1D(i, s + 81) * 0.42;
+        stretchZ = 0.80 + hash1D(i, s + 83) * 0.25;
+        impostorTile = 1;
+      } else if (kind === 'stratus') {
+        stretchX = 1.24 + hash1D(i, s + 81) * 0.46;
+        stretchZ = 0.78 + hash1D(i, s + 83) * 0.26;
+        impostorTile = 1;
+      } else if (kind === 'altocumulus') {
+        stretchX = 1.10 + hash1D(i, s + 81) * 0.34;
+        stretchZ = 0.82 + hash1D(i, s + 83) * 0.24;
+        impostorTile = 3;
+      } else if (kind === 'cirrus') {
+        stretchX = 1.28 + hash1D(i, s + 81) * 0.44;
+        stretchZ = 0.72 + hash1D(i, s + 83) * 0.24;
+        impostorTile = 3;
+      } else if (kind === 'cumulus_tower' || kind === 'cumulonimbus') {
+        stretchX = 0.94 + hash1D(i, s + 81) * 0.20;
+        stretchZ = 0.92 + hash1D(i, s + 83) * 0.20;
+        impostorTile = 2;
+      } else {
+        stretchX = 0.92 + hash1D(i, s + 81) * 0.32;
+        stretchZ = 0.88 + hash1D(i, s + 83) * 0.28;
+        impostorTile = hash1D(i, s + 85) > 0.65 ? 1 : 0;
+      }
+
       const appearThreshold =
         kind === 'cumulonimbus'
           ? 0.25 + hash1D(i, s + 41) * 0.55
           : kind === 'cumulus_tower'
             ? 0.14 + hash1D(i, s + 41) * 0.65
             : kind === 'stratus'
-              ? 0.16 + hash1D(i, s + 41) * 0.68
+              ? 0.14 + hash1D(i, s + 41) * 0.66
               : kind === 'stratocumulus'
-                ? 0.14 + hash1D(i, s + 41) * 0.68
-                : hash1D(i, s + 41) * 0.85;
+                ? 0.12 + hash1D(i, s + 41) * 0.66
+                : kind === 'cirrus'
+                  ? 0.08 + hash1D(i, s + 41) * 0.68
+                  : hash1D(i, s + 41) * 0.85;
       const lifePeriodS = minLifeS + hash1D(i, s + 71) * (maxLifeS - minLifeS);
-      // Distribute initial phases so sky starts richly populated instead of empty
       const lifePhase0 = 0.18 + hash1D(i, s + 73) * 0.50;
       anchors.push({
         id: id++,
@@ -704,6 +750,9 @@ export function buildWorldCloudLayout(seed = 4111): WorldCloudLayout {
         topY,
         z: pos.z,
         radiusM,
+        stretchX,
+        stretchZ,
+        impostorTile,
         windFactor,
         yaw: hash1D(i, s + 53) * Math.PI * 2,
         appearThreshold,
@@ -716,18 +765,20 @@ export function buildWorldCloudLayout(seed = 4111): WorldCloudLayout {
     }
   };
 
-  // Fog / low stratus (0.2 - 1.0 km)
-  addBatch('stratus', 16, seed + 1009, 540, 1280, 0.72, 220, 420);
-  // Rolling stratocumulus blanket patches (0.65 - 2.35 km)
-  addBatch('stratocumulus', 24, seed + 1511, 680, 1450, 0.86, 200, 380);
+  // Fog / low stratus & horizon twilight shelves (0.2 - 1.0 km)
+  addBatch('stratus', 22, seed + 1009, 640, 1420, 0.72, 220, 420);
+  // Rolling stratocumulus blanket bars (0.65 - 2.35 km)
+  addBatch('stratocumulus', 34, seed + 1511, 780, 1620, 0.86, 200, 380);
   // Main fair-weather cumulus field (base 0.8 - 2.0 km)
-  addBatch('cumulus', 52, seed + 2027, 360, 1020, 1.0, 160, 320);
-  // Towering cauliflower cumulus congestus (base 0.85 - 1.8 km, tops up to 5.8 km)
-  addBatch('cumulus_tower', 14, seed + 2539, 520, 980, 0.96, 180, 360);
+  addBatch('cumulus', 62, seed + 2027, 420, 1120, 1.0, 160, 320);
+  // Towering cauliflower cumulus congestus (base 0.85 - 1.8 km, broad grounded tops up to 5.0 km)
+  addBatch('cumulus_tower', 18, seed + 2539, 640, 1240, 0.96, 180, 360);
   // Mid-altitude altocumulus banks (2 - 6 km)
-  addBatch('altocumulus', 34, seed + 3049, 480, 1180, 1.18, 220, 420);
-  // Towering cumulonimbus anvil stacks (base ~1.1 km, tops up to 10 km)
-  addBatch('cumulonimbus', 6, seed + 4073, 820, 1420, 0.90, 260, 480);
+  addBatch('altocumulus', 44, seed + 3049, 540, 1280, 1.18, 220, 420);
+  // High-altitude 3D cirrus tuft plumes (6 - 9.5 km)
+  addBatch('cirrus', 22, seed + 3571, 660, 1380, 1.38, 240, 460);
+  // Towering cumulonimbus anvil stacks (base ~1.1 km, massive grounded bases, tops up to 10 km)
+  addBatch('cumulonimbus', 8, seed + 4073, 1050, 1800, 0.90, 260, 480);
 
   return { anchors, totalPuffs, countsByKind };
 }
@@ -761,7 +812,6 @@ export function evaluateCloudImmersion(
     if (!life.active) continue;
 
     const w = evaluateCloudWorldPos(a, windOffsetX, windOffsetZ, baseElevM, domainM);
-    // Wrapped shortest horizontal offset
     let dx = w.x - camPos.x;
     let dz = w.z - camPos.z;
     if (dx > half) dx -= domainM;
@@ -769,12 +819,11 @@ export function evaluateCloudImmersion(
     if (dz > half) dz -= domainM;
     else if (dz < -half) dz += domainM;
 
-    const rEff = a.radiusM * life.scale * 1.12;
+    const rEff = a.radiusM * Math.max(a.stretchX, a.stretchZ) * life.scale * 1.12;
     const hBase = w.y;
     const hSpan = Math.max(120, (a.topY - a.baseY) * life.heightScale);
     const hTop = hBase + hSpan;
 
-    // Fast bounding reject
     const pad = rEff * 0.45 + 160;
     if (Math.abs(dx) > rEff + pad || Math.abs(dz) > rEff + pad) continue;
     if (camPos.y < hBase - 140 || camPos.y > hTop + 160) continue;
@@ -799,7 +848,6 @@ export function evaluateCloudImmersion(
     }
   }
 
-  // Sea of clouds emerges as camera climbs above the main cumulus/stratocumulus deck (~2.0..3.6 km)
   const altAboveGround = camPos.y - baseElevM;
   const deckPresence = clamp(
     regime.weights.stratocumulus * 0.55 + regime.weights.cumulus * 0.65 + regime.weights.stratus * 0.35,

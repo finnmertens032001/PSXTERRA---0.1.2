@@ -56,6 +56,23 @@ import {
   warmSpeciesTrunkRadius,
 } from '../world/warmBiomeData';
 import {
+  evaluateRegionalEcologyAt,
+  isPnwSpecies,
+  isRegionalBroadleaf,
+  isRegionalConifer,
+  isRegionalSpecies,
+  pickRegionalIdentityForTree,
+  pickRegionalTreeSpecies,
+  regionalSpeciesCanopyColorRgb,
+  regionalSpeciesTrunkRadius,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_RED_ALDER,
+  SPECIES_SIBERIAN_SPRUCE,
+  SPECIES_SITKA_SPRUCE,
+  SPECIES_WESTERN_HEMLOCK,
+  SPECIES_WESTERN_REDCEDAR,
+} from '../world/regionalEcology';
+import {
   ageWidthMultiplierForSpecies,
   classifyTreeAgeStage,
   decodeTreeHeightM,
@@ -272,6 +289,7 @@ export function speciesCrownBaseFrac(_sp: ForestSpeciesCode): number {
 export function speciesTrunkRadius(sp: ForestSpeciesCode, heightM: number): number {
   if (isMediterraneanSpecies(sp)) return medSpeciesTrunkRadius(sp, heightM);
   if (isWarmBiomeSpecies(sp)) return warmSpeciesTrunkRadius(sp, heightM);
+  if (isRegionalSpecies(sp)) return regionalSpeciesTrunkRadius(sp, heightM);
   if (sp === SPECIES_DWARF_PINE) return 0.16;
   if (sp === SPECIES_MTN_SAPLING) return clamp(heightM * 0.02, 0.10, 0.20);
   if (sp === SPECIES_OLD_OAK) return clamp(heightM * 0.036, 0.52, 0.96);
@@ -296,6 +314,9 @@ export function speciesCanopyColorRgb(sp: ForestSpeciesCode): readonly [number, 
   if (isWarmBiomeSpecies(sp)) {
     const rgb = warmSpeciesCanopyColorRgb(sp);
     return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
+  }
+  if (isRegionalSpecies(sp)) {
+    return regionalSpeciesCanopyColorRgb(sp);
   }
   switch (sp) {
     case SPECIES_CONIFER:
@@ -350,7 +371,8 @@ export function isConiferLikeSpecies(sp: ForestSpeciesCode): boolean {
     sp === SPECIES_DWARF_PINE ||
     sp === SPECIES_LARCH ||
     isMtnConiferSpecies(sp) ||
-    isMediterraneanConifer(sp)
+    isMediterraneanConifer(sp) ||
+    isRegionalConifer(sp)
   );
 }
 
@@ -366,7 +388,8 @@ export function isBroadleafLikeSpecies(sp: ForestSpeciesCode): boolean {
     sp === SPECIES_ASPEN ||
     isMediterraneanBroadleaf(sp) ||
     isWarmBroadleafSpecies(sp) ||
-    isWarmPalmSpecies(sp)
+    isWarmPalmSpecies(sp) ||
+    isRegionalBroadleaf(sp)
   );
 }
 
@@ -486,6 +509,26 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
 
   const reportEvery = Math.max(1, Math.floor(cols / 16));
   const weightsScratch = new Float32Array(FOREST_WEIGHT_COUNT);
+  const regionalIdentity = forestField.regionalIdentity;
+  const regSpeciesCodes = {
+    conifer: SPECIES_CONIFER,
+    pine: SPECIES_PINE,
+    larch: SPECIES_LARCH,
+    broadleaf: SPECIES_BROADLEAF,
+    beech: SPECIES_BEECH,
+    maple: SPECIES_MAPLE,
+    birch: SPECIES_BIRCH,
+    aspen: SPECIES_ASPEN,
+    alder: SPECIES_ALDER,
+    willow: SPECIES_WILLOW,
+    oldOak: SPECIES_OLD_OAK,
+    dwarfPine: SPECIES_DWARF_PINE,
+    mtnSpruceNarrow: SPECIES_MTN_SPRUCE_NARROW,
+    mtnSpruceFull: SPECIES_MTN_SPRUCE_FULL,
+    mtnFir: SPECIES_MTN_FIR,
+    mtnPine: SPECIES_MTN_PINE,
+    mtnSapling: SPECIES_MTN_SAPLING,
+  };
 
   for (let gz = 0; gz < cols; gz++) {
     if (input.onProgress && gz % reportEvery === 0) {
@@ -816,6 +859,69 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         }
       }
 
+      // Apply regional ecological identity smoothly across temperate/boreal/PNW/alpine regions
+      // (preserves warm biomes, glades, pure alpine krummholz, and wetland/riparian corridors)
+      let inRegionalPnw = false;
+      const cellElevPre = regionalIdentity
+        ? sampleHeightfieldWorld(heights, gridSize, sizeM, wx, wz)
+        : 0;
+      const cellAltRatio = clamp(cellElevPre / Math.max(120, treeLineM), 0, 1.2);
+      if (
+        regionalIdentity &&
+        regionalIdentity.dominantId !== 'temperate_default' &&
+        !insideGladeRing &&
+        !inMtnConiferStand &&
+        !isMediterraneanSpecies(instSpecies) &&
+        !isWarmBiomeSpecies(instSpecies) &&
+        instSpecies !== SPECIES_DWARF_PINE &&
+        instSpecies !== SPECIES_DEAD_TREE &&
+        instSpecies !== SPECIES_MTN_DEAD_CONIFER
+      ) {
+        const regWarmSum = sampleWeights
+          ? (sampleWeights[8] ?? 0) +
+            (sampleWeights[9] ?? 0) +
+            (sampleWeights[10] ?? 0) +
+            (sampleWeights[11] ?? 0) +
+            (sampleWeights[12] ?? 0) +
+            (sampleWeights[13] ?? 0) +
+            (sampleWeights[14] ?? 0)
+          : 0;
+        const isRipOrWet =
+          sampleWeights && ((sampleWeights[5] ?? 0) > 0.55 || (sampleWeights[7] ?? 0) > 0.55);
+        if (regWarmSum < 0.25 && !isRipOrWet) {
+          const sdfHint =
+            waterTileMeta && waterTileMap
+              ? sampleWaterTilesWithMargin(waterTileMeta, waterTileMap, wx, wz, 22)
+              : hasWaterSdf && waterSdf
+                ? sampleWaterSdfWorld(waterSdf, waterSdfSize, sizeM, wx, wz)
+                : Infinity;
+          const localRegW = evaluateRegionalEcologyAt(regionalIdentity, cellAltRatio, 0);
+          const regRoll = hashId01(id, seed ^ 0x41c6ce57);
+          const regId = pickRegionalIdentityForTree(localRegW, regRoll);
+          if (regId !== 'temperate_default') {
+            const effMoist = clamp(
+              0.42 + regionalIdentity.moistureBias + (sdfHint < 45 ? 0.22 : 0) + (groveNoise - 0.5) * 0.20,
+              0,
+              1,
+            );
+            instSpecies = pickRegionalTreeSpecies({
+              identity: regId,
+              groveNoise,
+              varC,
+              varD,
+              altRatio: cellAltRatio,
+              moisture: effMoist,
+              waterDistM: sdfHint,
+              isRegrowth: isRegrowthPatch,
+              isEdge: sampleDensity < 0.38,
+              eurasianBoreal01: regionalIdentity.eurasianBoreal01,
+              speciesCodes: regSpeciesCodes,
+            }) as ForestSpeciesCode;
+            if (regId === 'pacific_northwest') inRegionalPnw = true;
+          }
+        }
+      }
+
       if (inMtnConiferStand) {
         // Under 2% rust-coloured dead conifers, clustered tightly in small natural pockets
         if (!insideMtnGladeRing && sampleDensity > 0.24) {
@@ -832,6 +938,18 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         }
       } else if (isWarmBiomeSpecies(instSpecies)) {
         // Keep warm-belt species authentic (no temperate autumn/pine/dead swaps)
+      } else if (inRegionalPnw || isPnwSpecies(instSpecies)) {
+        // Authentic PNW conifers & red alder: keep species intact, only occasional dead snags
+        const deadPocket = fbm2D(wx * 0.036, wz * 0.036, 2, seed + 8123);
+        const deadChance = sampleDensity > 0.62 ? (deadPocket > 0.68 ? 0.065 : 0.022) : 0.012;
+        if (!insideGladeRing && varD < deadChance && sampleDensity > 0.20) {
+          instSpecies = varC > 0.35 ? SPECIES_MTN_DEAD_CONIFER : SPECIES_DEAD_TREE;
+        }
+      } else if (instSpecies === SPECIES_SIBERIAN_SPRUCE) {
+        // Preserve distinct Siberian spruce spires (only rare cold-taiga snag)
+        if (!insideGladeRing && sampleDensity > 0.30 && varD < 0.028) {
+          instSpecies = SPECIES_MTN_DEAD_CONIFER;
+        }
       } else {
         // Clustered blowdown/deadwood pockets + rare ancient oak sentinels + independent autumn broadleaf ratio
         const deadPocket = fbm2D(wx * 0.036, wz * 0.036, 2, seed + 8123);
@@ -864,10 +982,25 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
             ? 1.12 + ((ageSample - 0.84) / 0.16) * 0.22 // old / dominant canopy trees
             : 0.74 + ((ageSample - 0.18) / 0.66) * 0.38; // mature forest body
 
+      const regHMult =
+        regionalIdentity &&
+        regionalIdentity.dominantId !== 'temperate_default' &&
+        !isMediterraneanSpecies(instSpecies) &&
+        !isWarmBiomeSpecies(instSpecies)
+          ? regionalIdentity.heightMult
+          : 1.0;
       const treeH = inMtnConiferStand
         ? instSpecies === SPECIES_MTN_SAPLING
           ? clamp(3.4 + varB * 4.8, 3.0, 8.2)
           : clamp(sampleHeightM * (0.50 + ageSample * 0.86) * mtnGladeEdgeHeightMul, 4.2, 38.0)
+        : isPnwSpecies(instSpecies)
+          ? instSpecies === SPECIES_RED_ALDER
+            ? clamp(9.0 + ageSample * 12.0, 8.0, 21.0)
+            : instSpecies === SPECIES_DOUGLAS_FIR
+              ? clamp(18.0 + ageSample * 26.5, 16.0, MAX_BAKED_TREE_HEIGHT_M)
+              : clamp(14.0 + ageSample * 28.0, 12.0, MAX_BAKED_TREE_HEIGHT_M)
+          : instSpecies === SPECIES_SIBERIAN_SPRUCE
+            ? clamp(12.0 + ageSample * 21.0, 10.0, 34.0)
         : isWarmPalmSpecies(instSpecies)
           ? varB < 0.28
             ? clamp(3.2 + (varB / 0.28) * 4.2, 3.2, 7.6) // short bushy young palms & offshoots
@@ -880,7 +1013,7 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
               ? clamp(6.5 + varB * 7.0, 6.5, 13.5) // flat-crown umbrella thorn acacias
               : instSpecies === SPECIES_OLD_OAK
                 ? clamp(sampleHeightM * (1.02 + varB * 0.28), 14.0, 28.0)
-                : clamp(sampleHeightM * ageHeightFactor, 2.2, MAX_BAKED_TREE_HEIGHT_M);
+                : clamp(sampleHeightM * ageHeightFactor * regHMult, 2.2, MAX_BAKED_TREE_HEIGHT_M);
 
       // Final heightfield elevation & wavy alpine treeline check
       const h = sampleHeightfieldWorld(heights, gridSize, sizeM, wx, wz);
@@ -912,7 +1045,7 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       if (!Number.isNaN(activeWaterSurface[hIdx])) continue;
 
       const bw = bankWeight[hIdx];
-      const isWetRiparian = instSpecies === SPECIES_WILLOW || instSpecies === SPECIES_ALDER;
+      const isWetRiparian = instSpecies === SPECIES_WILLOW || instSpecies === SPECIES_ALDER || instSpecies === SPECIES_RED_ALDER;
       const isMoistRiparian = isWetRiparian || instSpecies === SPECIES_BIRCH || instSpecies === SPECIES_ASPEN;
       const hardBw = isWetRiparian ? 185 : isMoistRiparian ? 145 : 118;
       if (bw > hardBw) continue;

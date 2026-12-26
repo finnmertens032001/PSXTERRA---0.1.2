@@ -198,7 +198,8 @@ export interface FindGladeSitesOptions {
  * Rarity rule: ~35% chance on a small 1-2km map, typically 0..2 glades across a 4-7km map.
  */
 export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite[] {
-  const maxSites = Math.min(MAX_ACTIVE_GLADES, opts.maxSites ?? 2);
+  // Hard cap: at most 1–2 Sunny Glades across the entire map regardless of map size
+  const maxSites = Math.min(2, MAX_ACTIVE_GLADES, opts.maxSites ?? 2);
   const seedA = Math.round(opts.seedLat * 1000);
   const seedB = Math.round(opts.seedLon * 1000);
   const margin = Math.min(220, opts.halfM * 0.25);
@@ -209,17 +210,17 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
   const baseCw = estimateClimateWeights(opts.seedLat, opts.seedLon, 0.1);
   if (baseCw.tropicalParadise > 0.25) return [];
 
-  // Rarity gate scaled by map area so small maps often have 0 or 1, large maps rarely have >2
+  // Reduced rarity rate: maximum 1–2 spots per map regardless of map size
   const absLat = Math.abs(opts.seedLat);
   const isColdNorthRegion = absLat >= 58;
   const rarityRoll = hash2D(seedA, seedB, 9403);
-  // Very rare in cold/northern biomes (~12% chance)
+  // Very rare in cold/northern biomes (~8% chance, max 1)
   const spawnThreshold = isColdNorthRegion
-    ? 0.12
-    : clamp(0.32 + sizeKm * 0.08, 0.25, 0.85);
+    ? 0.08
+    : clamp(0.18 + sizeKm * 0.03, 0.18, 0.42);
   const targetCount =
     rarityRoll <= spawnThreshold
-      ? !isColdNorthRegion && sizeKm >= 4.5 && hash2D(seedA + 13, seedB + 7, 9419) > 0.58
+      ? !isColdNorthRegion && sizeKm >= 5.0 && hash2D(seedA + 13, seedB + 7, 9419) > 0.78
         ? 2
         : 1
       : 0;

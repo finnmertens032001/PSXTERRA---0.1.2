@@ -181,10 +181,10 @@ function makeMockFoliage(): FoliageTextureSet {
 }
 
 describe('Complete Tree Ecosystem (Step 1)', () => {
-  it('exposes 33 active species with distinct silhouettes, heights, trunk radii, and canopy colors', () => {
-    expect(ALL_ACTIVE_TREE_SPECIES.length).toBe(33);
+  it('exposes 39 active species with distinct silhouettes, heights, trunk radii, and canopy colors', () => {
+    expect(ALL_ACTIVE_TREE_SPECIES.length).toBe(39);
     const uniqueCodes = new Set(ALL_ACTIVE_TREE_SPECIES);
-    expect(uniqueCodes.size).toBe(33);
+    expect(uniqueCodes.size).toBe(39);
 
     const widthRatios = new Set<number>();
     const canopyHexes = new Set<string>();
@@ -206,7 +206,7 @@ describe('Complete Tree Ecosystem (Step 1)', () => {
 
     // Distinct species silhouettes and colors across the ecosystem
     expect(widthRatios.size).toBeGreaterThanOrEqual(12);
-    expect(canopyHexes.size).toBe(33);
+    expect(canopyHexes.size).toBe(39);
 
     // Relative species proportions
     expect(speciesWidthRatio(SPECIES_ASPEN)).toBeLessThan(speciesWidthRatio(SPECIES_BROADLEAF));
@@ -225,8 +225,8 @@ describe('Complete Tree Ecosystem (Step 1)', () => {
 
     // Atlas & map format contracts preserved
     expect(MAP_DATA_VERSION).toBe(13);
-    expect(BILLBOARD_SNOW_ROW_OFFSET).toBe(33);
-    expect(BILLBOARD_ATLAS_ROWS).toBe(66);
+    expect(BILLBOARD_SNOW_ROW_OFFSET).toBe(39);
+    expect(BILLBOARD_ATLAS_ROWS).toBe(78);
   });
 
   it('locks canopy width proportions to species-specific age stages', () => {
@@ -418,7 +418,7 @@ describe('Complete Tree Ecosystem (Step 1)', () => {
 
     const group = scene.getObjectByName('baked-trees') as THREE.Group;
     const instanced = group.children.filter((c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh);
-    expect(instanced.length).toBe(39);
+    expect(instanced.length).toBe(45);
     renderer.dispose();
   });
 
